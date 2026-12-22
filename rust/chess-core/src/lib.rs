@@ -364,14 +364,20 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairM
 
 
 fn srgb_to_linear(channel: u8) -> f32 {
-    let value = channel as f32 / 255.0;
-    if value <= 0.04045 { value / 12.92 }
-    else { ((value + 0.055) / 1.055).powf(2.4) }
+    // Match the Kotlin LUT's double-precision transfer curve before narrowing to f32.
+    let value = channel as f64 / 255.0;
+    if value <= 0.04045 { (value / 12.92) as f32 }
+    else { (((value + 0.055) / 1.055).powf(2.4)) as f32 }
 }
 
 fn lab_curve(value: f32) -> f32 {
-    if value > 0.008856 { value.cbrt() }
-    else { 7.787 * value + 16.0 / 116.0 }
+    // Match CieLabConverter.F_LUT: floor(value * 4096), then evaluate at that LUT entry.
+    if value <= 0.0 { return 16.0 / 116.0; }
+    if value >= 1.0 { return value.cbrt(); }
+    let index = ((value * 4096.0) as usize).min(4096);
+    let lut_value = index as f32 / 4096.0;
+    if lut_value > 0.008856 { lut_value.cbrt() }
+    else { 7.787 * lut_value + 16.0 / 116.0 }
 }
 
 fn argb_to_lab(argb: i32) -> [f32; 3] {
