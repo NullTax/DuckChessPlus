@@ -42,6 +42,7 @@ The universal release package is approximately **100 MB** when it includes the o
 - **Adaptive native hash:** Maximum targets 52% and Ultra 78% of Android's memory-class value, subject to a reserve of at least 96 MB or 25% of memory class (whichever is larger) and a 1,024 MB ceiling.
 - **Dynamic resource safeguards:** Low-RAM devices, battery saver and Android thermal status reduce the CPU/hash budget. Resource settings are recalculated when a new board search starts.
 - **Single principal variation:** Maximum and Ultra retain MultiPV 1 so search effort stays focused on the top line.
+- **WASM fallback limits:** Full/Lite WebAssembly remains single-threaded with a 128 MB maximum hash; its hash table is retained between positions and resized only when the profile changes.
 
 ## Fixes in v2.10
 
@@ -51,6 +52,7 @@ The universal release package is approximately **100 MB** when it includes the o
 ## Improvements and extra behavior in v2.10
 
 - Ultra reaches the device's reported CPU-core limit on cool, non-power-save devices instead of sharing Maximum's thread count.
+- WebAssembly hash settings are cached so consecutive live positions do not repeatedly resize the table and discard useful transposition data.
 - Maximum leaves additional CPU headroom for simultaneous screen recognition and overlay drawing.
 - Elevated thermal status and battery saver lower the requested workload to help avoid sustained thermal pressure. Android exposes thermal status through the [PowerManager thermal APIs](https://developer.android.com/reference/android/os/PowerManager#getCurrentThermalStatus()).
 - The overlay displays the active backend and native thread/hash configuration alongside the live depth/evaluation status.
