@@ -31,6 +31,18 @@ internal object RustChessCore {
         }
     }
 
+    fun verifyCachedRegion(argb: IntArray, width: Int, height: Int, left: Int, top: Int, size: Int): Boolean? {
+        if (!available || width < 160 || height < 160 || left < 0 || top < 0 || size < 120) return null
+        if (left.toLong() + size > width || top.toLong() + size > height || argb.size.toLong() < width.toLong() * height) return null
+        return try {
+            nativeVerifyCachedRegion(argb, width, height, left, top, size)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun matchesMoveGeometry(board: CharArray?, piece: Char, from: Int, to: Int): Boolean? {
         if (!available) return null
         val cells = board ?: CharArray(64) { '.' }
@@ -95,6 +107,9 @@ internal object RustChessCore {
             null
         }
     }
+
+    @JvmStatic
+    private external fun nativeVerifyCachedRegion(argb: IntArray, width: Int, height: Int, left: Int, top: Int, size: Int): Boolean
 
     @JvmStatic
     private external fun nativeLocateBoard(argb: IntArray, width: Int, height: Int): IntArray

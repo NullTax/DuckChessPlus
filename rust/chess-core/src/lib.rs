@@ -775,6 +775,136 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateB
     output.into_raw()
 }
 
+
+const TILE_OFFSETS_RUST: [f32; 6] = [0.18,0.31,0.44,0.56,0.69,0.82];
+const STRIP_NEAR_RUST: [f32; 2] = [0.09,0.17];
+const STRIP_FAR_RUST: [f32; 2] = [0.83,0.91];
+const STRIP_CROSS_RUST: [f32; 4] = [0.24,0.41,0.59,0.76];
+
+fn median_slice_rust(values:&mut [f32])->f32 {
+    values.sort_by(f32::total_cmp);
+    let mid=values.len()/2;
+    if values.len()%2==0 {0.5*(values[mid-1]+values[mid])} else {values[mid]}
+}
+fn sample_rgb_offsets(
+    pixels:&[i32],w:usize,h:usize,left:usize,top:usize,cell:f32,row:usize,col:usize,
+    ys:&[f32],xs:&[f32]
+)->[f32;3] {
+    let mut sum=[0.0f32;3];
+    for oy in ys { for ox in xs {
+        let py=((top as f32+row as f32*cell+oy*cell) as usize).min(h-1);
+        let px=((left as f32+col as f32*cell+ox*cell) as usize).min(w-1);
+        let p=pixels[py*w+px] as u32;
+        sum[0]+=((p>>16)&255) as f32;sum[1]+=((p>>8)&255) as f32;sum[2]+=(p&255) as f32;
+    }}
+    let scale=1.0/(ys.len()*xs.len()) as f32;
+    [sum[0]*scale,sum[1]*scale,sum[2]*scale]
+}
+fn edge_parity_rust(
+    rr:&[f32;64],gg:&[f32;64],bb:&[f32;64],r0:f32,g0:f32,b0:f32,denom:f32,
+    row:Option<usize>,col:Option<usize>
+)->f32 {
+    let (mut er,mut eg,mut eb,mut or0,mut og,mut ob)=(0.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32);
+    for i in 0..8 {
+        let idx=if let Some(r)=row {r*8+i} else {i*8+col.unwrap_or(0)};
+        let r=idx/8;let c=idx%8;
+        if ((r+c)&1)==0 {er+=rr[idx];eg+=gg[idx];eb+=bb[idx];}
+        else {or0+=rr[idx];og+=gg[idx];ob+=bb[idx];}
+    }
+    (((er-or0)*0.25)*r0+((eg-og)*0.25)*g0+((eb-ob)*0.25)*b0)/denom
+}
+fn strip_parity_rust(
+    pixels:&[i32],w:usize,h:usize,left:usize,top:usize,cell:f32,
+    horizontal:bool,offsets:&[f32],r0:f32,g0:f32,b0:f32,denom:f32
+)->f32 {
+    let mut even=[0.0f32;3];let mut odd=[0.0f32;3];
+    for r in 0..8 {for c in 0..8 {
+        let v=if horizontal {
+            sample_rgb_offsets(pixels,w,h,left,top,cell,r,c,offsets,&STRIP_CROSS_RUST)
+        } else {
+            sample_rgb_offsets(pixels,w,h,left,top,cell,r,c,&STRIP_CROSS_RUST,offsets)
+        };
+        let target=if ((r+c)&1)==0 {&mut even} else {&mut odd};
+        for k in 0..3 {target[k]+=v[k];}
+    }}
+    let dr=(even[0]-odd[0])/32.0;let dg=(even[1]-odd[1])/32.0;let db=(even[2]-odd[2])/32.0;
+    (dr*r0+dg*g0+db*b0)/denom
+}
+fn verify_cached_region_rust(pixels:&[i32],w:usize,h:usize,left:usize,top:usize,size:usize)->bool {
+    if w<160 || h<160 || w.checked_mul(h).map_or(true,|n|n>pixels.len()) ||
+       size<120 || left.checked_add(size).map_or(true,|v|v>w) || top.checked_add(size).map_or(true,|v|v>h) {return false;}
+    let cell=size as f32/8.0;
+    let mut tr=[0.0f32;64];let mut tg=[0.0f32;64];let mut tb=[0.0f32;64];
+    let (mut lr,mut lg,mut lb,mut dr,mut dg,mut db)=([0.0f32;32],[0.0f32;32],[0.0f32;32],[0.0f32;32],[0.0f32;32],[0.0f32;32]);
+    let(mut li,mut di)=(0usize,0usize);
+    for r in 0..8 {for c in 0..8 {
+        let v=sample_rgb_offsets(pixels,w,h,left,top,cell,r,c,&TILE_OFFSETS_RUST,&TILE_OFFSETS_RUST);
+        let idx=r*8+c;tr[idx]=v[0];tg[idx]=v[1];tb[idx]=v[2];
+        if ((r+c)&1)==0 {lr[li]=v[0];lg[li]=v[1];lb[li]=v[2];li+=1;}
+        else {dr[di]=v[0];dg[di]=v[1];db[di]=v[2];di+=1;}
+    }}
+    let fc0=median32(&lr);let fc1=median32(&lg);let fc2=median32(&lb);
+    let sc0=median32(&dr);let sc1=median32(&dg);let sc2=median32(&db);
+    let (r0,g0,b0)=(fc0-sc0,fc1-sc1,fc2-sc2);
+    let between=(r0*r0+g0*g0+b0*b0).sqrt();
+    if between<14.0{return false;}
+    let mut d0=[0.0f32;32];let mut d1=[0.0f32;32];
+    for i in 0..32 {
+        d0[i]=((lr[i]-fc0).powi(2)+(lg[i]-fc1).powi(2)+(lb[i]-fc2).powi(2)).sqrt();
+        d1[i]=((dr[i]-sc0).powi(2)+(dg[i]-sc1).powi(2)+(db[i]-sc2).powi(2)).sqrt();
+    }
+    d0.sort_by(f32::total_cmp);d1.sort_by(f32::total_cmp);
+    let med=0.5*(0.5*(d0[15]+d0[16])+0.5*(d1[15]+d1[16]));
+    let p75=0.5*(d0[24]+d1[24]);
+    let w_comb=0.6*med+0.4*p75;
+    let denom=between*between+1e-5;
+
+    // Piece-resistant background samples: near strip plus the two central side strips.
+    let near=[0.09f32,0.17f32];let side_y=[0.32f32,0.50f32];let side_x=[0.09f32,0.91f32];
+    let mut br=[0.0f32;64];let mut bg=[0.0f32;64];let mut bb=[0.0f32;64];
+    for r in 0..8 {for c in 0..8 {
+        let a=sample_rgb_offsets(pixels,w,h,left,top,cell,r,c,&near,&STRIP_CROSS_RUST);
+        let b=sample_rgb_offsets(pixels,w,h,left,top,cell,r,c,&side_y,&side_x);
+        let idx=r*8+c;
+        br[idx]=(a[0]*8.0+b[0]*4.0)/12.0;
+        bg[idx]=(a[1]*8.0+b[1]*4.0)/12.0;
+        bb[idx]=(a[2]*8.0+b[2]*4.0)/12.0;
+    }}
+    let edge0=edge_parity_rust(&tr,&tg,&tb,r0,g0,b0,denom,Some(0),None)
+        .max(edge_parity_rust(&br,&bg,&bb,r0,g0,b0,denom,Some(0),None));
+    let edge7=edge_parity_rust(&tr,&tg,&tb,r0,g0,b0,denom,Some(7),None)
+        .max(edge_parity_rust(&br,&bg,&bb,r0,g0,b0,denom,Some(7),None));
+    let col0=edge_parity_rust(&tr,&tg,&tb,r0,g0,b0,denom,None,Some(0))
+        .max(edge_parity_rust(&br,&bg,&bb,r0,g0,b0,denom,None,Some(0)));
+    let col7=edge_parity_rust(&tr,&tg,&tb,r0,g0,b0,denom,None,Some(7))
+        .max(edge_parity_rust(&br,&bg,&bb,r0,g0,b0,denom,None,Some(7)));
+    let min_edge=edge0.min(edge7).min(col0).min(col7);
+    if min_edge<0.22{return false;}
+    let edge_factor=(min_edge/0.22).clamp(0.04,1.0).powi(2);
+    let raw=(between/(5.0+w_comb))*edge_factor;
+    if raw<1.18{return false;}
+    let top_strip=strip_parity_rust(pixels,w,h,left,top,cell,true,&STRIP_NEAR_RUST,r0,g0,b0,denom);
+    let bottom_strip=strip_parity_rust(pixels,w,h,left,top,cell,true,&STRIP_FAR_RUST,r0,g0,b0,denom);
+    let left_strip=strip_parity_rust(pixels,w,h,left,top,cell,false,&STRIP_NEAR_RUST,r0,g0,b0,denom);
+    let right_strip=strip_parity_rust(pixels,w,h,left,top,cell,false,&STRIP_FAR_RUST,r0,g0,b0,denom);
+    top_strip.min(bottom_strip).min(left_strip).min(right_strip)>=0.22
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeVerifyCachedRegion(
+    mut env:JNIEnv<'_>,_class:JClass,pixels:JIntArray,width:jint,height:jint,left:jint,top:jint,size:jint
+)->jboolean {
+    if width<160 || height<160 || left<0 || top<0 || size<120{return JNI_FALSE;}
+    let(w,h)=(width as usize,height as usize);
+    let count=match w.checked_mul(h){Some(n) if n<=32_000_000=>n,_=>return JNI_FALSE};
+    if (env.get_array_length(&pixels).unwrap_or(-1) as usize)<count{return JNI_FALSE;}
+    let(mut x,mut y,mut s)=(left as usize,top as usize,size as usize);
+    if x.checked_add(s).map_or(true,|v|v>w) || y.checked_add(s).map_or(true,|v|v>h){return JNI_FALSE;}
+    let mut raw=vec![0i32;count];
+    if env.get_int_array_region(&pixels,0,&mut raw).is_err(){return JNI_FALSE;}
+    if verify_cached_region_rust(&raw,w,h,x,y,s){JNI_TRUE}else{JNI_FALSE}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

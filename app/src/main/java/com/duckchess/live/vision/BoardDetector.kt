@@ -270,6 +270,9 @@ object BoardDetector {
         val size = region.size
         if (size < 120 || left < 0 || top < 0 || left + size > origW || top + size > origH) return false
 
+        // Cached-region parity checks execute in Rust; retain Kotlin as the no-native fallback.
+        RustChessCore.verifyCachedRegion(pixels, origW, origH, left, top, size)?.let { return it }
+
         val cell = size / 8f
         val tileR = FloatArray(64)
         val tileG = FloatArray(64)
