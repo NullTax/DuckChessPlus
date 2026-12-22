@@ -2,6 +2,7 @@ package com.duckchess.live.vision
 
 import kotlin.math.cbrt
 import kotlin.math.pow
+import com.duckchess.live.chess.RustChessCore
 
 /**
  * Fast lookup-table sRGB -> OpenCV-compatible CIE LAB converter.
@@ -50,6 +51,17 @@ object CieLabConverter {
         out[offset] = (lStar * (255f / 100f)).coerceIn(0f, 255f)
         out[offset + 1] = (aStar + 128f).coerceIn(0f, 255f)
         out[offset + 2] = (bStar + 128f).coerceIn(0f, 255f)
+    }
+
+    /**
+     * Converts a complete ARGB frame in one native call when Rust is available.
+     * The existing LUT implementation remains the exact compatibility fallback.
+     */
+    fun rgbPixelsToLab(argb: IntArray): FloatArray {
+        RustChessCore.rgbToLabBatch(argb)?.let { return it }
+        val out = FloatArray(argb.size * 3)
+        for (i in argb.indices) rgbToLab(argb[i], out, i * 3)
+        return out
     }
 
     fun rgbToLuma(argb: Int): Float {
