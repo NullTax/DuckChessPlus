@@ -41,6 +41,9 @@ class ChessPosition private constructor(
     val queensBitboard: Long
     val kingsBitboard: Long
 
+    private val rustWhiteAttackMap: Long? by lazy(LazyThreadSafetyMode.PUBLICATION) { RustChessCore.attackMap(rawBoard, true) }
+    private val rustBlackAttackMap: Long? by lazy(LazyThreadSafetyMode.PUBLICATION) { RustChessCore.attackMap(rawBoard, false) }
+
     init {
         var w = 0L
         var b = 0L
@@ -212,6 +215,9 @@ class ChessPosition private constructor(
     }
 
     fun isAttackedBy(sq: Int, byWhite: Boolean): Boolean {
+        if (sq !in 0..63) return false
+        val nativeMap = if (byWhite) rustWhiteAttackMap else rustBlackAttackMap
+        if (nativeMap != null) return (nativeMap and (1L shl sq)) != 0L
         val targetRank = sq shr 3
         val targetFile = sq and 7
 
