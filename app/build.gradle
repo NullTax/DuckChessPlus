@@ -6,8 +6,11 @@ plugins {
 def keystoreProps = new Properties()
 def userHomeSigningFile = new File(System.getProperty("user.home"), ".android/duckchess-signing.properties")
 def localKeystorePropsFile = rootProject.file("keystore.properties")
+def signingFolderPropsFile = rootProject.file("signing/keystore.properties")
 if (userHomeSigningFile.exists()) {
     userHomeSigningFile.withInputStream { keystoreProps.load(it) }
+} else if (signingFolderPropsFile.exists()) {
+    signingFolderPropsFile.withInputStream { keystoreProps.load(it) }
 } else if (localKeystorePropsFile.exists()) {
     localKeystorePropsFile.withInputStream { keystoreProps.load(it) }
 }
