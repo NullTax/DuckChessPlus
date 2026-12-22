@@ -70,7 +70,8 @@ internal object RustChessCore {
         whiteBitboard: Long,
         blackBitboard: Long,
         occupiedBitboard: Long,
-        blackOrientation: Boolean
+        blackOrientation: Boolean,
+        maskAllowed: Boolean
     ): FloatArray? {
         if (!available || signatures.size != 64 || signatures.any { it.size != 2592 } ||
             prototypeClasses.size != 13 || prototypeCounts.size != 13 ||
@@ -80,7 +81,7 @@ internal object RustChessCore {
             val flat = FloatArray(64 * 2592)
             for (i in 0 until 64) signatures[i].copyInto(flat, i * 2592)
             nativeClassifyPieceSignatures(flat, prototypeClasses, prototypeCounts, prototypeData,
-                arrowMask ?: BooleanArray(0), whiteBitboard, blackBitboard, occupiedBitboard, blackOrientation)
+                arrowMask ?: BooleanArray(0), whiteBitboard, blackBitboard, occupiedBitboard, blackOrientation, maskAllowed)
                 .takeIf { it.size == 1 + 64 + 64 + 64 * 13 }
         } catch (_: NullPointerException) {
             null

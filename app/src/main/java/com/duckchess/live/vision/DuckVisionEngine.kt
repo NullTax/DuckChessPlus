@@ -734,7 +734,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             whiteBitboard = whiteBb,
             blackBitboard = blackBb,
             occupiedBitboard = occBb,
-            blackOrientation = orientation == "black"
+            blackOrientation = orientation == "black",
+            maskAllowed = protos != null
         )
         if (nativeRecognition != null && nativeRecognition.size == 1 + 64 + 64 + 64 * MAX_PROTO_CLASSES) {
             confSum = nativeRecognition[0]

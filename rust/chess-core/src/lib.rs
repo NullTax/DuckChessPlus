@@ -1755,7 +1755,7 @@ fn masked_shift_search_mse_rust(a:&[f32],b:&[f32],mask:&[u8;1296])->f32 {
 }
 fn classify_piece_signatures_rust(
     signatures:&[f32],class_codes:&[i32],counts:&[i32],prototypes:&[f32],
-    mask:&[u8],white_bb:u64,black_bb:u64,occ_bb:u64,black_orientation:bool
+    mask:&[u8],white_bb:u64,black_bb:u64,occ_bb:u64,black_orientation:bool,mask_allowed:bool
 )->Option<Vec<f32>> {
     const SIG_LEN:usize=2592;
     const CLASSES:usize=13;
@@ -1780,8 +1780,8 @@ fn classify_piece_signatures_rust(
         let sq=if black_orientation {row*8+(7-col)} else {(7-row)*8+col};
         let bit=1u64<<sq;
         let mask_frac=if mask.is_empty(){0.0}else{square_mask_fraction_rust(mask,vis)};
-        let mask36=if !mask.is_empty()&&mask_frac>=0.08&&mask_frac<=0.88{Some(build_mask36_rust(mask,vis))}else{None};
         let candidates:Vec<usize>;
+        let mut use_mask=false;
         let empty_gate=occ_bb!=0&&mask_frac<0.88&&(occ_bb&bit)==0;
         if empty_gate {
             result[1+vis]=b'.' as u8 as f32;
@@ -1789,10 +1789,13 @@ fn classify_piece_signatures_rust(
             continue;
         }
         if occ_bb!=0&&mask_frac<0.88 {
-            candidates=if (white_bb&bit)!=0{if !white.is_empty(){white.clone()}else{all.clone()}}
-                else if (black_bb&bit)!=0{if !black.is_empty(){black.clone()}else{all.clone()}}
-                else{all.clone()};
+            if (white_bb&bit)!=0&&!white.is_empty(){candidates=white.clone();use_mask=true;}
+            else if (black_bb&bit)!=0&&!black.is_empty(){candidates=black.clone();use_mask=true;}
+            else{candidates=all.clone();}
         } else {candidates=all.clone();}
+        let mask36=if mask_allowed&&use_mask&&!mask.is_empty()&&mask_frac>=0.08&&mask_frac<=0.88 {
+            Some(build_mask36_rust(mask,vis))
+        } else {None};
         let a=&signatures[vis*SIG_LEN..(vis+1)*SIG_LEN];
         let(mut best_class,mut best_dist,mut second_dist)=(b'.' as u8 as f32,f32::MAX,f32::MAX);
         for c in candidates {
@@ -1825,7 +1828,7 @@ fn classify_piece_signatures_rust(
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyPieceSignatures(
     mut env:JNIEnv<'_>,_class:JClass,signatures:JFloatArray,class_codes:JIntArray,counts:JIntArray,
-    prototypes:JFloatArray,arrow_mask:JBooleanArray,white_bb:jlong,black_bb:jlong,occ_bb:jlong,black_orientation:jboolean
+    prototypes:JFloatArray,arrow_mask:JBooleanArray,white_bb:jlong,black_bb:jlong,occ_bb:jlong,black_orientation:jboolean,mask_allowed:jboolean
 )->jfloatArray {
     let expected_sig=64*2592;let expected_proto=13*8*2592;
     if (env.get_array_length(&signatures).unwrap_or(-1) as usize)!=expected_sig||
@@ -1843,7 +1846,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
        env.get_int_array_region(&counts,0,&mut ncounts).is_err()||
        env.get_float_array_region(&prototypes,0,&mut proto).is_err()||
        (!mask.is_empty()&&env.get_boolean_array_region(&arrow_mask,0,&mut mask).is_err()){return std::ptr::null_mut();}
-    let Some(result)=classify_piece_signatures_rust(&sig,&codes,&ncounts,&proto,&mask,white_bb as u64,black_bb as u64,occ_bb as u64,black_orientation==JNI_TRUE) else{return std::ptr::null_mut();};
+    let Some(result)=classify_piece_signatures_rust(&sig,&codes,&ncounts,&proto,&mask,white_bb as u64,black_bb as u64,occ_bb as u64,black_orientation==JNI_TRUE,mask_allowed==JNI_TRUE) else{return std::ptr::null_mut();};
     let out=match env.new_float_array(result.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
     if env.set_float_array_region(&out,0,&result).is_err(){return std::ptr::null_mut();}
     out.into_raw()
@@ -2094,7 +2097,7 @@ mod tests {
             protos[proto_b+i]=if i<1296{0.85}else{0.2};
             sig[i]=protos[proto_a+i];
         }
-        let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false).unwrap();
+        let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false,true).unwrap();
         assert_eq!(result[1],b'P' as u8 as f32);
         assert_eq!(result.len(),1+64+64+64*13);
     }
@@ -2112,7 +2115,7 @@ mod tests {
             protos[7*8*2592+i]=if i<1296{0.85}else{0.2};
             sig[i]=protos[8*2592+i];
         }
-        let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false).unwrap();
+        let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false,true).unwrap();
         let confidence=result[1+64];
         let piece_distance=result[1+64+64+1];
         let enemy_distance=result[1+64+64+7];
