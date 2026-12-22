@@ -1975,6 +1975,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     LiveStateRepository.update {
                         it.copy(
                             analysis = liveSnap,
+                            engineStatus = stockfish.engineStatus,
                             statusMessage = "Opponent's turn · Live search · Depth ${liveSnap.depth}"
                         )
                     }
@@ -2043,6 +2044,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     val moveTxt = if (promoVi != null) "$baseMoveTxt ($promoVi)" else baseMoveTxt
                     it.copy(
                         analysis = finalSnap,
+                        engineStatus = stockfish.engineStatus,
                         statusMessage = if (isPlayerTurn) {
                             when {
                                 topReason.contains("Alien Gambit") -> "$topReason: $moveTxt"
