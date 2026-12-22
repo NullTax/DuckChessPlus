@@ -187,6 +187,7 @@ class StockfishUciEngine(private val context: Context) {
         } else {
             currentSettings.engineMode
         }
+        wasmEngine.setPreferFullEngine(selectedMode == "full")
         if (selectedMode != activeEngineMode) {
             activeEngineMode = selectedMode
             nativeFailed = false
