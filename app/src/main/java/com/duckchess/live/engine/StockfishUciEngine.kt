@@ -82,6 +82,7 @@ class StockfishUciEngine(private val context: Context) {
     private var nativeFailed = false
     @Volatile private var activeEngineMode: String? = null
     @Volatile private var activeBackendStatus: String = "Engine idle"
+    @Volatile private var activeNativeEngineName: String = "Stockfish native"
 
     val engineStatus: String
         get() = activeBackendStatus
@@ -189,7 +190,7 @@ class StockfishUciEngine(private val context: Context) {
             batteryLimited -> " · battery-saver profile"
             else -> ""
         }
-        return "$levelLabel · Stockfish 19 Full · Native ARM64 · ${profile.first}T/${profile.second}MB" + cap
+        return "$levelLabel · $activeNativeEngineName · Native ARM64 · ${profile.first}T/${profile.second}MB" + cap
     }
 
     private fun getCachedAnalysis(key: AnalysisCacheKey): AnalysisSnapshot? {
@@ -364,10 +365,14 @@ class StockfishUciEngine(private val context: Context) {
 
             sendCommand("uci")
             var gotUciOk = false
+            var detectedEngineName: String? = null
             val uciDeadline = System.currentTimeMillis() + 1800L
             withNativeWatchdog(proc, uciDeadline) {
                 while (System.currentTimeMillis() < uciDeadline) {
                     val line = readBoundedNativeLine(r, uciDeadline) ?: break
+                    if (line.startsWith("id name ")) {
+                        detectedEngineName = line.removePrefix("id name ").trim().take(100)
+                    }
                     if (line.trim() == "uciok") {
                         gotUciOk = true
                         break
@@ -378,6 +383,8 @@ class StockfishUciEngine(private val context: Context) {
                 destroyProcess()
                 return false
             }
+            activeNativeEngineName = detectedEngineName?.takeIf { it.isNotBlank() }
+                ?: "Unidentified Stockfish native"
             val profile = resourceProfile()
             sendCommand("setoption name Threads value ${profile.first}")
             sendCommand("setoption name Hash value ${profile.second}")
