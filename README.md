@@ -2,14 +2,14 @@
 
 <img src="app/src/main/res/drawable-nodpi/duckchess_logo.png" alt="DuckChess+ logo" width="96" />
 
-# DuckChess+ — Android Live Analyzer (v2.7)
+# DuckChess+ — Android Live Analyzer (v2.8)
 
 **Android chessboard recognition and live Stockfish analysis.**
 
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Version](https://img.shields.io/badge/Version-v2.7-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-v2.8-blue?style=flat-square)
 
 </div>
 
@@ -33,6 +33,7 @@ This section records additions and modifications made during our DuckChess → D
 
 - **Stockfish 19 Lite / Full selector:** Lite uses the Stockfish.js WebAssembly engine; Full uses the official Stockfish 19 Android ARM64 Universal native executable. A WASM Full fallback is used where supported if native ARM64 execution is unavailable.
 - **Four thinking levels:** Fast, Balanced, Maximum, and Ultra.
+- **v2.8 engine reliability work:** Hardened continuous-search cancellation, removed stale queued analysis requests, and separated Maximum/Ultra native resource budgets.
 - **Ultra mode:** Added as the highest unrestricted analysis level, with continuous search, up to 12 native threads, and an adaptive native hash ceiling of 878 MB.
 - **Rust hybrid core:** Added a Rust library with JNI integration for board plausibility validation, movement geometry checks, and bitboard attack maps.
 - **Manual Android CI:** Build workflow changed to manual dispatch so ordinary pushes do not automatically trigger costly Android builds.
@@ -45,7 +46,8 @@ This section records additions and modifications made during our DuckChess → D
 - **Engine upgrade:** Replaced the older Stockfish.js integration with Stockfish 19 while preserving the UCI analysis workflow and the ability to use a lightweight WASM engine.
 - **Strength control:** Updated the Teaching Elo slider to approximately 200–3200. The 3200 endpoint is a UI handicap setting, not a certified or guaranteed real-world engine rating.
 - **Thinking-level behavior:** Fast uses short, lightweight searches; Balanced uses configured thinking time and candidate count; Maximum and Ultra use continuous unrestricted search instead of a fixed short timer.
-- **Maximum mode:** Changed to continuous search with up to 8 native threads and an adaptive native hash ceiling of 878 MB.
+- **Maximum mode:** Continuous search with up to 8 native threads and an adaptive native hash budget based on one-third of Android's reported memory class (clamped to 96–512 MB).
+- **Ultra mode:** Continuous search with up to 12 native threads and an adaptive native hash budget based on half of Android's reported memory class (clamped to 128–878 MB).
 - **Resource limits:** Native hash is adaptive and capped at 878 MB; WASM hash is capped at 128 MB and remains single-threaded.
 - **Focused deep-search output:** Maximum and Ultra use one principal variation; other supported multi-line modes can show multiple candidate lines/arrows.
 - **Repository:** Moved ongoing Android development into the dedicated [NullTax/DuckChessPlus](https://github.com/NullTax/DuckChessPlus) repository on `main`.
@@ -65,6 +67,9 @@ This section records additions and modifications made during our DuckChess → D
 ### Improvements and extra behavior
 
 - Added continuous UCI search for Maximum and Ultra. Search information can stream into the HUD while the engine is still thinking, including updated evaluation, depth, suggested move, and best-move arrow.
+- Fixed a stop-before-go race in both native and WASM search startup: if a newer position/settings request arrives while a search is being started, the newly issued search is immediately stopped instead of being left running and blocking newer work.
+- Coalesced queued analysis requests so stale board positions do not build up behind a long-running continuous search; the latest recognized position takes priority.
+- Split Maximum and Ultra native hash budgets so Ultra can use a larger adaptive hash ceiling while Maximum leaves more memory headroom for Android, the overlay, and the host chess app.
 - A newly recognized board position stops the previous continuous search and starts analysis for the new position, preventing stale analysis from being treated as current.
 - Added Rust-side validation for board size and piece symbols, exactly one king per side, piece/pawn count limits, pawn-rank restrictions, promotion-count feasibility, and non-adjacent kings.
 - Added Rust movement-geometry checks for knight, bishop, rook, queen, pawn, and king movement, including sliding-piece obstruction.
@@ -86,10 +91,10 @@ The Teaching Elo slider and thinking level are separate controls. The slider is 
 | :--- | :--- | :--- |
 | **Fast** | Short player-turn search (about 200 ms), one principal variation | 1 native thread, 16 MB hash |
 | **Balanced** | Uses configured thinking time and candidate count | Moderate CPU/hash allocation |
-| **Maximum** | Continuous unrestricted search on the player's turn; one principal variation | Up to 8 native threads; adaptive native hash up to 878 MB |
-| **Ultra** | Continuous unrestricted search on the player's turn; one principal variation | Up to 12 native threads; adaptive native hash up to 878 MB |
+| **Maximum** | Continuous unrestricted search on the player's turn; one principal variation | Up to 8 native threads; adaptive native hash 96–512 MB |
+| **Ultra** | Continuous unrestricted search on the player's turn; one principal variation | Up to 12 native threads; adaptive native hash 128–878 MB |
 
-Maximum and Ultra stream search updates while running. A newly detected board position cancels/restarts the search. **878 MB is a ceiling, not a forced reservation**; actual native hash depends on Android's reported memory class and the engine profile. WASM is single-threaded and capped at 128 MB. Deep continuous analysis can increase battery use and device temperature.
+Maximum and Ultra stream search updates while running. A newly detected board position cancels/restarts the search. **512 MB (Maximum) and 878 MB (Ultra) are ceilings, not forced reservations**; actual native hash depends on Android's reported memory class and the engine profile. WASM is single-threaded and capped at 128 MB. Deep continuous analysis can increase battery use and device temperature.
 
 The **3200** slider endpoint is a UI strength setting, not a claim that the engine is rated 3200 Elo. Maximum and Ultra remove the Teaching Elo handicap and request unrestricted search.
 
