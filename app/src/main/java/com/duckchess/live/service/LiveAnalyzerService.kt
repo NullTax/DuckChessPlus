@@ -1355,6 +1355,21 @@ class LiveAnalyzerService : Service(), SettingsListener {
             // Mid-game 100% auto sync: preserve current Black/White side when auto-resyncing mid-game
             val preferredOri = if (wasSynced && !isManualUserSync) vision.orientation else null
             var rec = vision.recognizeBestOrientation(canonical, null, preferredOri)
+            // Never let a structurally impossible visual read mutate the tracked game. Keep the
+            // last trusted position and wait for a clearer frame instead of feeding bad FEN to
+            // reconciliation (especially important after captures, promotions and sparse endgames).
+            val recognizedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
+            if (recognizedPosition == null || !recognizedPosition.isPlausiblePieceCounts()) {
+                if (isManualUserSync) {
+                    mainHandler.post {
+                        LiveStateRepository.update {
+                            it.copy(statusMessage = "Recognition uncertain — hold board steady and sync again")
+                        }
+                        floatingHudView?.render(LiveStateRepository.current)
+                    }
+                }
+                return
+            }
             val reconciled = gameTracker.reconcilePiecePlacement(
                 observedBoardFen = rec.boardFen,
                 highlightedSquares = rec.highlightedPair,
