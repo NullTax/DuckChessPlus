@@ -1,7 +1,9 @@
 package com.duckchess.live.engine
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.model.AnalysisSnapshot
@@ -79,6 +81,10 @@ class StockfishUciEngine(private val context: Context) {
 
     private var nativeFailed = false
     @Volatile private var activeEngineMode: String? = null
+    @Volatile private var activeBackendStatus: String = "Engine idle"
+
+    val engineStatus: String
+        get() = activeBackendStatus
     private var configuredElo: Int? = Int.MIN_VALUE
     private var configuredNativeThreads: Int = -1
     private var configuredNativeHashMb: Int = -1
@@ -96,23 +102,88 @@ class StockfishUciEngine(private val context: Context) {
     private fun resourceProfile(): Pair<Int, Int> {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
-        return when (level) {
-            "fast" -> 1 to 16
-            "maximum", "ultra" -> {
-                val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
-                    ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
-                // Leave a fixed reserve for the Android app, vision pipeline and overlay. Maximum
-                // and Ultra both use every reported core; Ultra spends more of the safe memory
-                // budget on Stockfish's transposition table.
-                val safeHashCeiling = (memoryClassMb - 64).coerceAtLeast(32).coerceAtMost(1024)
-                val fraction = if (level == "ultra") 0.70 else 0.55
-                val hashMb = (memoryClassMb * fraction).toInt()
-                    .coerceAtMost(safeHashCeiling)
-                    .coerceAtLeast(32)
-                availableCores to hashMb
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memoryClassMb = (activityManager?.memoryClass ?: 256).coerceAtLeast(64)
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val powerSave = powerManager?.isPowerSaveMode == true
+        val lowRam = activityManager?.isLowRamDevice == true
+        val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
+            } catch (_: Throwable) {
+                PowerManager.THERMAL_STATUS_NONE
             }
-            else -> min(2, availableCores) to 32
+        } else {
+            PowerManager.THERMAL_STATUS_NONE
         }
+
+        if (level == "fast") return 1 to 16
+        if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
+
+        // Maximum leaves CPU headroom for screen capture, recognition and Android UI. Ultra
+        // uses every reported core (up to 16) while the device is cool and not in battery saver.
+        var threads = if (level == "ultra") {
+            availableCores
+        } else {
+            max(1, (availableCores * 3) / 4)
+        }
+
+        if (lowRam || powerSave) {
+            threads = min(threads, max(1, availableCores / 2))
+        }
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {
+            threads = min(threads, max(1, (availableCores * 3) / 4))
+        }
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+            threads = min(threads, min(2, availableCores))
+        }
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) {
+            threads = 1
+        }
+
+        // Reserve at least 96 MB or 25% of the memory class (whichever is greater) for the
+        // app's capture/vision/UI work and the rest of Android. Stockfish's hash is capped again
+        // at 1 GB. Ultra gets the larger share; the profile shrinks under memory/thermal pressure.
+        val reserveMb = max(96, memoryClassMb / 4)
+        val safeHashCeiling = (memoryClassMb - reserveMb).coerceAtLeast(32).coerceAtMost(1024)
+        var hashFraction = if (level == "ultra") 0.78 else 0.52
+        if (lowRam) hashFraction = min(hashFraction, 0.50)
+        if (powerSave) hashFraction = min(hashFraction, 0.55)
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {
+            hashFraction = min(hashFraction, 0.65)
+        }
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+            hashFraction = min(hashFraction, 0.50)
+        }
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) {
+            hashFraction = min(hashFraction, 0.40)
+        }
+        val hashMb = (memoryClassMb * hashFraction).toInt()
+            .coerceAtMost(safeHashCeiling)
+            .coerceAtLeast(32)
+        return threads.coerceIn(1, availableCores) to hashMb
+    }
+
+    private fun nativeBackendLabel(profile: Pair<Int, Int>): String {
+        val level = SettingsStore.get(context).settings.thinkingLevel
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val thermalLimited = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                (powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >=
+                    PowerManager.THERMAL_STATUS_MODERATE
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            false
+        }
+        val batteryLimited = powerManager?.isPowerSaveMode == true
+        val cap = when {
+            thermalLimited -> " · thermal-aware"
+            batteryLimited -> " · battery-saver profile"
+            else -> ""
+        }
+        return "Stockfish 19 Full · Native ARM64 · ${profile.first}T/${profile.second}MB" + cap
     }
 
     private fun getCachedAnalysis(key: AnalysisCacheKey): AnalysisSnapshot? {
@@ -201,22 +272,32 @@ class StockfishUciEngine(private val context: Context) {
         if (!continuous) getCachedAnalysis(cacheKey)?.let { return it }
 
         if (selectedMode == "full" && !nativeFailed && ensureStarted()) {
+            val profile = resourceProfile()
+            activeBackendStatus = nativeBackendLabel(profile)
             try {
                 return runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
             } catch (_: Exception) {
+                activeBackendStatus = "Native Full failed · switching to WebAssembly"
                 destroyProcess()
                 nativeFailed = true
             }
-        } else {
+        } else if (selectedMode == "full") {
             nativeFailed = true
         }
 
+        val fullWasmAvailable = selectedMode == "full" &&
+            StockfishEngineAssets.isFullInstalled(context)
         val wasReady = wasmEngine.isReady
         if (wasmEngine.ensureStarted()) {
             if (!wasReady) {
                 configuredWasmSkill = -1
                 pendingWasmBestMoves = 0
                 consecutiveWasmTimeouts = 0
+            }
+            activeBackendStatus = when {
+                fullWasmAvailable -> "Stockfish 19 Full · WASM · 1T/128MB"
+                selectedMode == "full" -> "Stockfish 19 Lite · WASM fallback · Full unavailable"
+                else -> "Stockfish 19 Lite · WASM · 1T/128MB"
             }
             try {
                 val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
@@ -233,6 +314,7 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
         }
+        activeBackendStatus = "Fallback tactical analyzer · Stockfish unavailable"
         return fallback.analyze(pos, clampedCacheMovetime, requestedPv)
     }
 
