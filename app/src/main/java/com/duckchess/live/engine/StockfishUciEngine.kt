@@ -89,6 +89,7 @@ class StockfishUciEngine(private val context: Context) {
     private var configuredNativeThreads: Int = -1
     private var configuredNativeHashMb: Int = -1
     private var configuredWasmSkill: Int = -1
+    private var configuredWasmHashMb: Int = -1
     private var pendingNativeBestMoves: Int = 0
     private var pendingWasmBestMoves: Int = 0
     private var consecutiveWasmTimeouts: Int = 0
@@ -302,6 +303,7 @@ class StockfishUciEngine(private val context: Context) {
         if (wasmEngine.ensureStarted()) {
             if (!wasReady) {
                 configuredWasmSkill = -1
+                configuredWasmHashMb = -1
                 pendingWasmBestMoves = 0
                 consecutiveWasmTimeouts = 0
             }
@@ -320,6 +322,7 @@ class StockfishUciEngine(private val context: Context) {
                 if (fatalError || consecutiveWasmTimeouts >= 2) {
                     consecutiveWasmTimeouts = 0
                     configuredWasmSkill = -1
+                    configuredWasmHashMb = -1
                     pendingWasmBestMoves = 0
                     wasmEngine.destroy()
                 }
@@ -515,6 +518,7 @@ class StockfishUciEngine(private val context: Context) {
             configuredNativeThreads = profile.first
             configuredNativeHashMb = profile.second
         }
+        activeBackendStatus = nativeBackendLabel(profile)
 
         if (elo != configuredElo) {
             if (elo == null) {
@@ -712,7 +716,10 @@ class StockfishUciEngine(private val context: Context) {
 
         val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
-        wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
+        if (wasmHashMb != configuredWasmHashMb) {
+            wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
+            configuredWasmHashMb = wasmHashMb
+        }
         wasmEngine.sendCommand("setoption name MultiPV value $searchPv")
         wasmEngine.sendCommand("position fen ${pos.toFen()}")
         val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
