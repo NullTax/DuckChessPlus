@@ -30,6 +30,14 @@
 
 5. **Stockfish 19 engine selection**: Choose **Lite** (compact Stockfish.js WASM) or **Full** (official Stockfish 19 Android ARM64 Universal native executable with CPU-feature auto-detection). Full is packaged for ARM64 devices; non-ARM64 emulators use the WASM engine and can optionally download the Stockfish.js Full fallback. The native Full executable is verified by SHA-256 during the build.
 
+6. **Thinking levels — Fast / Balanced / Maximum / Ultra**:
+   - **Fast** keeps analysis responsive with a lightweight resource profile.
+   - **Balanced** uses the configured thinking time and candidate lines.
+   - **Maximum** removes the Elo handicap and uses the unrestricted engine profile.
+   - **Ultra** removes the Elo handicap, searches one principal variation for up to 120 seconds on the player's turn, and increases thread/hash budgets according to Android's reported app memory class. Actual performance depends on device hardware, available memory, and thermal throttling; higher settings do not guarantee a higher playing rating.
+
+7. **Rust hybrid core**: Rust provides native board validation, move-geometry checks, and cached bitboard attack maps through JNI. Kotlin retains a fallback when the native library is unavailable. Stockfish remains responsible for chess search and move selection.
+
 ---
 
 ## What's New & Key Features (`v2.4`)
