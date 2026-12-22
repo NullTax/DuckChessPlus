@@ -41,8 +41,11 @@ class ChessPosition private constructor(
     val queensBitboard: Long
     val kingsBitboard: Long
 
-    private val rustWhiteAttackMap: Long? by lazy(LazyThreadSafetyMode.PUBLICATION) { RustChessCore.attackMap(rawBoard, true) }
-    private val rustBlackAttackMap: Long? by lazy(LazyThreadSafetyMode.PUBLICATION) { RustChessCore.attackMap(rawBoard, false) }
+    // One cached JNI assessment supplies both attack maps and the recognition plausibility result.
+    // Kotlin's existing implementations remain the fallback when Rust is not packaged/available.
+    private val rustPositionAnalysis: RustPositionAnalysis? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        RustChessCore.analyzePosition(rawBoard)
+    }
 
     init {
         var w = 0L
@@ -100,7 +103,7 @@ class ChessPosition private constructor(
     }
 
     fun isPlausiblePieceCounts(): Boolean {
-        RustChessCore.isPlausiblePosition(rawBoard)?.let { return it }
+        rustPositionAnalysis?.let { return it.plausible }
         var wk = 0
         var bk = 0
         var wkSq = -1
@@ -216,7 +219,9 @@ class ChessPosition private constructor(
 
     fun isAttackedBy(sq: Int, byWhite: Boolean): Boolean {
         if (sq !in 0..63) return false
-        val nativeMap = if (byWhite) rustWhiteAttackMap else rustBlackAttackMap
+        val nativeMap = rustPositionAnalysis?.let {
+            if (byWhite) it.whiteAttacks else it.blackAttacks
+        }
         if (nativeMap != null) return (nativeMap and (1L shl sq)) != 0L
         val targetRank = sq shr 3
         val targetFile = sq and 7
