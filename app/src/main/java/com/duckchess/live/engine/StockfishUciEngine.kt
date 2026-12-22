@@ -104,7 +104,7 @@ class StockfishUciEngine(private val context: Context) {
                 val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 12)
                 val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
                     ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
-                cores to (memoryClassMb / 2).coerceIn(128, 1024)
+                cores to (memoryClassMb / 3).coerceIn(96, 512)
             }
             else -> min(2, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)) to 32
         }
