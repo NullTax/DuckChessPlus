@@ -80,6 +80,8 @@ class StockfishUciEngine(private val context: Context) {
     private var nativeFailed = false
     @Volatile private var activeEngineMode: String? = null
     private var configuredElo: Int? = Int.MIN_VALUE
+    private var configuredNativeThreads: Int = -1
+    private var configuredNativeHashMb: Int = -1
     private var configuredWasmSkill: Int = -1
     private var pendingNativeBestMoves: Int = 0
     private var pendingWasmBestMoves: Int = 0
@@ -92,23 +94,24 @@ class StockfishUciEngine(private val context: Context) {
     private var wasmSearchActive = false
 
     private fun resourceProfile(): Pair<Int, Int> {
-        return when (SettingsStore.get(context).settings.thinkingLevel) {
+        val level = SettingsStore.get(context).settings.thinkingLevel
+        val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
+        return when (level) {
             "fast" -> 1 to 16
-            "maximum" -> {
-                val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+            "maximum", "ultra" -> {
                 val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
                     ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
-                // Keep Maximum powerful but leave more headroom for the analyzer, overlay and host app.
-                cores to (memoryClassMb / 3).coerceIn(96, 512)
+                // Leave a fixed reserve for the Android app, vision pipeline and overlay. Maximum
+                // and Ultra both use every reported core; Ultra spends more of the safe memory
+                // budget on Stockfish's transposition table.
+                val safeHashCeiling = (memoryClassMb - 64).coerceAtLeast(32).coerceAtMost(1024)
+                val fraction = if (level == "ultra") 0.70 else 0.55
+                val hashMb = (memoryClassMb * fraction).toInt()
+                    .coerceAtMost(safeHashCeiling)
+                    .coerceAtLeast(32)
+                availableCores to hashMb
             }
-            "ultra" -> {
-                val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 12)
-                val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
-                    ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
-                // Ultra gets the larger adaptive native hash budget; this is a ceiling, not a reservation.
-                cores to (memoryClassMb / 2).coerceIn(128, 878)
-            }
-            else -> min(2, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)) to 32
+            else -> min(2, availableCores) to 32
         }
     }
 
@@ -175,8 +178,15 @@ class StockfishUciEngine(private val context: Context) {
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null
     ): AnalysisSnapshot {
         val currentSettings = SettingsStore.get(context).settings
-        val selectedMode = currentSettings.engineMode
         val thinkingLevel = currentSettings.thinkingLevel
+        // Maximum and Ultra are explicitly full-strength modes: prefer the official native
+        // Stockfish 19 executable even when the saved lightweight mode is Lite. Unsupported
+        // ABIs still fall back through the existing WASM engine path.
+        val selectedMode = if (thinkingLevel == "maximum" || thinkingLevel == "ultra") {
+            "full"
+        } else {
+            currentSettings.engineMode
+        }
         if (selectedMode != activeEngineMode) {
             activeEngineMode = selectedMode
             nativeFailed = false
@@ -274,10 +284,16 @@ class StockfishUciEngine(private val context: Context) {
             val profile = resourceProfile()
             sendCommand("setoption name Threads value ${profile.first}")
             sendCommand("setoption name Hash value ${profile.second}")
-            if (!awaitNativeReady(proc, r, 1500L)) {
+            sendCommand("setoption name Skill Level value 20")
+            sendCommand("setoption name UCI_LimitStrength value false")
+            sendCommand("setoption name MultiPV value 1")
+            sendCommand("setoption name Ponder value false")
+            if (!awaitNativeReady(proc, r, 2500L)) {
                 destroyProcess()
                 return false
             }
+            configuredNativeThreads = profile.first
+            configuredNativeHashMb = profile.second
             configuredElo = Int.MIN_VALUE
             true
         } catch (_: Exception) {
@@ -394,12 +410,22 @@ class StockfishUciEngine(private val context: Context) {
         }
 
         val profile = resourceProfile()
-        sendCommand("setoption name Threads value ${profile.first}")
-        sendCommand("setoption name Hash value ${profile.second}")
+        // Reconfigure only when the profile actually changes. Re-sending Hash for every
+        // recognized board can resize/clear the transposition table and discard useful work.
+        if (profile.first != configuredNativeThreads || profile.second != configuredNativeHashMb) {
+            sendCommand("setoption name Threads value ${profile.first}")
+            sendCommand("setoption name Hash value ${profile.second}")
+            if (!awaitNativeReady(proc, r, 3500L)) {
+                throw IOException("Native Stockfish resource reconfiguration failed")
+            }
+            configuredNativeThreads = profile.first
+            configuredNativeHashMb = profile.second
+        }
 
         if (elo != configuredElo) {
             if (elo == null) {
                 sendCommand("setoption name UCI_LimitStrength value false")
+                sendCommand("setoption name Skill Level value 20")
             } else {
                 val clamped = elo.coerceIn(1320, 3190)
                 sendCommand("setoption name UCI_LimitStrength value true")
@@ -408,7 +434,9 @@ class StockfishUciEngine(private val context: Context) {
             configuredElo = elo
         }
 
-        val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
+        val fullStrengthLevel = SettingsStore.get(context).settings.thinkingLevel == "maximum" ||
+            SettingsStore.get(context).settings.thinkingLevel == "ultra"
+        val searchPv = if (fullStrengthLevel) 1 else multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
         sendCommand("setoption name MultiPV value $searchPv")
         sendCommand("position fen ${pos.toFen()}")
         val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
@@ -428,17 +456,18 @@ class StockfishUciEngine(private val context: Context) {
             val turnSign = if (pos.whiteToMove) 1 else -1
             var bestMove: String? = null
             var gotBestMove = false
-            val timeoutAt = System.currentTimeMillis() + if (continuous) 86_400_000L else clampedMovetime + 2500L
+            // Continuous searches have no time ceiling: they end only when a newer position,
+            // settings change or explicit stop advances the request generation. The idle watchdog
+            // remains a recovery guard for a genuinely stalled native process.
+            val timeoutAt = if (continuous) Long.MAX_VALUE else System.currentTimeMillis() + clampedMovetime + 2500L
 
             var lastUpdateAt = 0L
-            // Continuous analysis must keep emitting UCI output. Tear down a silent native
-            // process so the single worker cannot remain blocked on read() indefinitely.
             var idleGuard = if (continuous) {
                 armNativeWatchdog(proc, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
             } else null
+            val fixedTimeoutGuard = if (continuous) null else armNativeWatchdog(proc, timeoutAt)
             try {
-                withNativeWatchdog(proc, timeoutAt) {
-                    while (System.currentTimeMillis() < timeoutAt) {
+                    while (continuous || System.currentTimeMillis() < timeoutAt) {
                         if (!sentStop && reqGen != generation.get()) {
                             sendCommand("stop")
                             sentStop = true
@@ -468,9 +497,9 @@ class StockfishUciEngine(private val context: Context) {
                             break
                         }
                     }
-                }
             } finally {
                 idleGuard?.cancel(false)
+                fixedTimeoutGuard?.cancel(false)
             }
 
             if (!gotBestMove && (pvMap.isEmpty() || continuous)) {
@@ -608,11 +637,11 @@ class StockfishUciEngine(private val context: Context) {
             val turnSign = if (pos.whiteToMove) 1 else -1
             var bestMove: String? = null
             var gotBestMove = false
-            val timeoutAt = System.currentTimeMillis() + if (continuous) 86_400_000L else clampedMovetime + 2800L
+            val timeoutAt = if (continuous) Long.MAX_VALUE else System.currentTimeMillis() + clampedMovetime + 2800L
 
             var lastUpdateAt = 0L
             var lastEngineActivityAt = System.currentTimeMillis()
-            while (System.currentTimeMillis() < timeoutAt) {
+            while (continuous || System.currentTimeMillis() < timeoutAt) {
                 if (!sentStop && reqGen != generation.get()) {
                     wasmEngine.sendCommand("stop")
                     sentStop = true
@@ -793,6 +822,9 @@ class StockfishUciEngine(private val context: Context) {
             reader = null
             writer = null
             pendingNativeBestMoves = 0
+            configuredNativeThreads = -1
+            configuredNativeHashMb = -1
+            configuredElo = Int.MIN_VALUE
         }
         synchronized(writeLock) {
             try {
