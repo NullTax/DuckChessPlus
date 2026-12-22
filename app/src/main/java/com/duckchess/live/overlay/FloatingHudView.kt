@@ -118,6 +118,7 @@ class FloatingHudView(
             setTextColor(Color.parseColor("#9DA893"))
             textSize = 9.5f
             maxLines = 3
+            maxWidth = dp(180)
             ellipsize = TextUtils.TruncateAt.END
         }
         infoCol.addView(summaryText)
