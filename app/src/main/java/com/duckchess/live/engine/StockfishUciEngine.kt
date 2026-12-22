@@ -108,7 +108,17 @@ class StockfishUciEngine(private val context: Context) {
         val memoryClassMb = (activityManager?.memoryClass ?: 256).coerceAtLeast(64)
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val powerSave = powerManager?.isPowerSaveMode == true
-        val lowRam = activityManager?.isLowRamDevice == true
+        val lowRamDevice = activityManager?.isLowRamDevice == true
+        val memoryInfo = ActivityManager.MemoryInfo()
+        try {
+            activityManager?.getMemoryInfo(memoryInfo)
+        } catch (_: Throwable) {
+        }
+        val totalRamMb = (memoryInfo.totalMem / (1024L * 1024L))
+            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: memoryClassMb
+        val availableRamMb = (memoryInfo.availMem / (1024L * 1024L))
+            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: memoryClassMb
+        val lowMemory = memoryInfo.lowMemory || lowRamDevice
         val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
@@ -122,47 +132,47 @@ class StockfishUciEngine(private val context: Context) {
         if (level == "fast") return 1 to 16
         if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
 
-        // Maximum leaves CPU headroom for screen capture, recognition and Android UI. Ultra
-        // uses every reported core (up to 16) while the device is cool and not in battery saver.
-        var threads = if (level == "ultra") {
-            availableCores
-        } else {
-            max(1, (availableCores * 3) / 4)
-        }
-
-        if (lowRam || powerSave) {
-            threads = min(threads, max(1, availableCores / 2))
-        }
+        // Ultra uses all logical cores (up to 16) when the device is cool and has memory headroom.
+        // Maximum leaves some CPU capacity for screen capture, recognition and Android UI.
+        var threads = if (level == "ultra") availableCores else max(1, (availableCores * 3) / 4)
+        if (lowMemory || powerSave) threads = min(threads, max(1, availableCores / 2))
         if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {
             threads = min(threads, max(1, (availableCores * 3) / 4))
         }
         if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
             threads = min(threads, min(2, availableCores))
         }
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) {
-            threads = 1
-        }
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) threads = 1
 
-        // Reserve at least 96 MB or 25% of the memory class (whichever is greater) for the
-        // app's capture/vision/UI work and the rest of Android. Stockfish's hash is capped again
-        // at 1 GB. Ultra gets the larger share; the profile shrinks under memory/thermal pressure.
-        val reserveMb = max(96, memoryClassMb / 4)
-        val safeHashCeiling = (memoryClassMb - reserveMb).coerceAtLeast(32).coerceAtMost(1024)
-        var hashFraction = if (level == "ultra") 0.78 else 0.52
-        if (lowRam) hashFraction = min(hashFraction, 0.50)
-        if (powerSave) hashFraction = min(hashFraction, 0.55)
+        // Native Stockfish runs outside the app's managed Java heap. Use Android's physical
+        // memory availability instead of treating Runtime.memoryClass as the device RAM limit.
+        // Keep a system reserve and a separate free-memory reserve, then cap the TT at 1 GB.
+        val totalReserveMb = max(384, totalRamMb / 5)
+        val freeReserveMb = max(256, totalRamMb / 12)
+        val physicalCeiling = min(
+            totalRamMb - totalReserveMb,
+            availableRamMb - freeReserveMb
+        ).coerceAtLeast(32).coerceAtMost(1024)
+
+        var ramFraction = if (level == "ultra") 0.42 else 0.20
+        if (lowMemory) ramFraction = min(ramFraction, 0.18)
+        if (powerSave) ramFraction = min(ramFraction, 0.28)
         if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {
-            hashFraction = min(hashFraction, 0.65)
+            ramFraction = min(ramFraction, 0.32)
         }
         if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
-            hashFraction = min(hashFraction, 0.50)
+            ramFraction = min(ramFraction, 0.24)
         }
         if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) {
-            hashFraction = min(hashFraction, 0.40)
+            ramFraction = min(ramFraction, 0.16)
         }
-        val hashMb = (memoryClassMb * hashFraction).toInt()
-            .coerceAtMost(safeHashCeiling)
+
+        val targetHashMb = (totalRamMb * ramFraction).toInt()
+        // Quantize to 64 MB buckets so small free-memory fluctuations don't keep resizing
+        // Stockfish's transposition table and throwing away useful search information.
+        val hashMb = ((targetHashMb / 64) * 64)
             .coerceAtLeast(32)
+            .coerceAtMost(physicalCeiling)
         return threads.coerceIn(1, availableCores) to hashMb
     }
 
