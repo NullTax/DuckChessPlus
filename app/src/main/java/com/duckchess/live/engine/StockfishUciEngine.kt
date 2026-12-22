@@ -563,7 +563,7 @@ class StockfishUciEngine(private val context: Context) {
         }
 
         val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
-        val wasmHashMb = resourceProfile().second
+        val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
         wasmEngine.sendCommand("setoption name MultiPV value $searchPv")
         wasmEngine.sendCommand("position fen ${pos.toFen()}")
