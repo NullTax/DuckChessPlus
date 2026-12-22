@@ -1909,7 +1909,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             !isPlayerTurn -> 1
             cfg.thinkingLevel == "fast" -> 1
             cfg.thinkingLevel == "ultra" -> 1
-            cfg.thinkingLevel == "maximum" -> 6
+            cfg.thinkingLevel == "maximum" -> 1
             else -> cfg.moveCount
         }
         // Maximum deliberately bypasses the teaching-strength cap; Fast uses a lower resource profile.
