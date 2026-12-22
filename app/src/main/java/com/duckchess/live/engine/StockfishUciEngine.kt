@@ -473,8 +473,8 @@ class StockfishUciEngine(private val context: Context) {
                 idleGuard?.cancel(false)
             }
 
-            if (!gotBestMove && pvMap.isEmpty()) {
-                throw IOException("Native Stockfish terminated before producing analysis")
+            if (!gotBestMove && (pvMap.isEmpty() || continuous)) {
+                throw IOException("Native Stockfish ended continuous search before a clean bestmove")
             }
 
             val snapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
@@ -653,8 +653,8 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
 
-            if (!gotBestMove && pvMap.isEmpty()) {
-                throw IOException("WASM Stockfish timed out")
+            if (!gotBestMove && (pvMap.isEmpty() || continuous)) {
+                throw IOException("WASM Stockfish ended continuous search before a clean bestmove")
             }
 
             val snapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
