@@ -473,8 +473,8 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         val thinkingOptions = listOf(
             "Fast · Quick analysis, lighter CPU" to "fast",
             "Balanced · Uses configured time and lines" to "balanced",
-            "Maximum · Full strength, deeper analysis, more resources" to "maximum",
-            "Ultra · Deep search, adaptive CPU and larger hash" to "ultra"
+            "Maximum · Full Stockfish, all cores, deep live search" to "maximum",
+            "Ultra · Full Stockfish, all cores, maximum live search" to "ultra"
         )
         val thinkingSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, thinkingOptions.map { it.first })
@@ -482,14 +482,14 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         box.addView(thinkingSpinner)
         box.addView(TextView(this).apply {
-            text = "Maximum removes the Elo limit. Ultra adds up to 120 seconds per move; Full mode also uses adaptive native threads and a larger memory-class-based hash. Performance and heat depend on your device."
+            text = "Maximum and Ultra ignore the Elo handicap and automatically prefer the native Stockfish 19 Full engine on ARM64, using all reported CPU cores, one best line and adaptive hash memory. Both keep live analysis running for either side until the board changes or you stop the overlay. Non-ARM64 devices use the more limited WASM fallback. High sustained load can drain battery and cause heat or thermal throttling."
             setTextColor(Color.parseColor("#9AB37E"))
             textSize = 10.5f
             setPadding(dp(2), dp(2), dp(2), dp(8))
         })
 
         box.addView(makeLabel("STOCKFISH 19 ENGINE"))
-        val engineOptions = listOf("Lite · Included · WASM", "Full · Native ARM64 Universal · ~100 MB")
+        val engineOptions = listOf("Lite · Included · WASM (Fast / Balanced)", "Full · Native ARM64 Universal · ~100 MB")
         val engineSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, engineOptions)
             setSelection(if (cfg.engineMode == "full") 1 else 0)
