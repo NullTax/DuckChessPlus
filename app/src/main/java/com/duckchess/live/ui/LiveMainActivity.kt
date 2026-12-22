@@ -482,7 +482,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         box.addView(thinkingSpinner)
         box.addView(TextView(this).apply {
-            text = "Maximum removes the Elo limit. Ultra adds up to 120 seconds per move, adaptive threads and a larger memory-class-based hash; performance and heat depend on your device."
+            text = "Maximum removes the Elo limit. Ultra adds up to 120 seconds per move; Full mode also uses adaptive native threads and a larger memory-class-based hash. Performance and heat depend on your device."
             setTextColor(Color.parseColor("#9AB37E"))
             textSize = 10.5f
             setPadding(dp(2), dp(2), dp(2), dp(8))
