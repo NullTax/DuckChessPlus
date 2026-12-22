@@ -473,7 +473,8 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         val thinkingOptions = listOf(
             "Fast · Quick analysis, lighter CPU" to "fast",
             "Balanced · Uses configured time and lines" to "balanced",
-            "Maximum · Full strength, deeper analysis, more resources" to "maximum"
+            "Maximum · Full strength, deeper analysis, more resources" to "maximum",
+            "Ultra · Deep search, adaptive CPU and larger hash" to "ultra"
         )
         val thinkingSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, thinkingOptions.map { it.first })
@@ -481,7 +482,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         box.addView(thinkingSpinner)
         box.addView(TextView(this).apply {
-            text = "Maximum overrides the Teaching Elo limit and uses the device's available analysis resources."
+            text = "Maximum removes the Elo limit. Ultra adds up to 120 seconds per move, adaptive threads and a larger memory-class-based hash; performance and heat depend on your device."
             setTextColor(Color.parseColor("#9AB37E"))
             textSize = 10.5f
             setPadding(dp(2), dp(2), dp(2), dp(8))
