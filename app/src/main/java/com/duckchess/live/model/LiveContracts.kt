@@ -146,6 +146,7 @@ data class LiveStatusSnapshot(
     val lastMoveUci: String? = null,
     val checkSquare: String? = null,
     val statusMessage: String = "Open a chess website in the app or enable the floating overlay for live analysis",
+    val engineStatus: String = "Engine idle",
     val analysis: AnalysisSnapshot? = null,
     val learnedThemeCount: Int = 0,
     val boardNormRect: NormalizedRect? = null
