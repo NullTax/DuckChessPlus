@@ -28,8 +28,8 @@ class SettingsStore private constructor(context: Context) {
             ?: DEFAULT_IN_APP_URL
         return LiveSettings(
             elo = if (rawElo >= 3200) null else rawElo.coerceIn(200, 3190),
-            movetimeMs = prefs.getInt(KEY_MOVETIME_MS, 400).coerceIn(100, 30_000),
-            thinkingLevel = prefs.getString(KEY_THINKING_LEVEL, "balanced")?.takeIf { it == "fast" || it == "balanced" || it == "maximum" } ?: "balanced",
+            movetimeMs = prefs.getInt(KEY_MOVETIME_MS, 400).coerceIn(100, 120_000),
+            thinkingLevel = prefs.getString(KEY_THINKING_LEVEL, "balanced")?.takeIf { it == "fast" || it == "balanced" || it == "maximum" || it == "ultra" } ?: "balanced",
             moveCount = prefs.getInt(KEY_MOVE_COUNT, 6).coerceIn(1, 6),
             whiteOpeningKey = prefs.getString(KEY_WHITE_OPENING, "") ?: "",
             blackOpeningKey = prefs.getString(KEY_BLACK_OPENING, "") ?: "",
