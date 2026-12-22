@@ -61,6 +61,26 @@ internal object RustChessCore {
         }
     }
 
+    fun classifyTwoArmyColors(
+        fillLabs: FloatArray,
+        occupiedIndices: IntArray,
+        calibratedWhiteL: Float,
+        calibratedBlackL: Float
+    ): FloatArray? {
+        if (!available || fillLabs.size != 192 || occupiedIndices.size !in 2..64 ||
+            occupiedIndices.any { it !in 0..63 }) return null
+        return try {
+            nativeClassifyTwoArmyColors(fillLabs, occupiedIndices, calibratedWhiteL, calibratedBlackL)
+                .takeIf { it.size == 128 }
+        } catch (_: NullPointerException) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun extractBoardColorFeatures(
         canonical: IntArray,
         signatures: Array<FloatArray>,
@@ -230,6 +250,11 @@ internal object RustChessCore {
             null
         }
     }
+
+    @JvmStatic
+    private external fun nativeClassifyTwoArmyColors(
+        fillLabs: FloatArray, occupiedIndices: IntArray, calibratedWhiteL: Float, calibratedBlackL: Float
+    ): FloatArray
 
     @JvmStatic
     private external fun nativeExtractBoardColorFeatures(

@@ -1725,6 +1725,18 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     }
 
     private fun classifyTwoArmyColors(fillLabs: FloatArray, occupiedIndices: IntArray): Map<Int, Pair<Char, Float>> {
+        RustChessCore.classifyTwoArmyColors(
+            fillLabs, occupiedIndices, calibratedWhiteL, calibratedBlackL
+        )?.let { native ->
+            if (native.size == 128) {
+                val result = HashMap<Int, Pair<Char, Float>>(occupiedIndices.size)
+                for (vi in occupiedIndices) {
+                    val label = native[vi * 2]
+                    if (label != 0f) result[vi] = (if (label > 0f) 'w' else 'b') to native[vi * 2 + 1]
+                }
+                return result
+            }
+        }
         if (occupiedIndices.size < 2) return emptyMap()
         val useSparsePrior = occupiedIndices.size < 6 &&
             !calibratedWhiteL.isNaN() &&

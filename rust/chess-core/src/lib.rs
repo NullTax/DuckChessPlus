@@ -1509,6 +1509,83 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeExtract
     out.into_raw()
 }
 
+
+fn classify_two_army_colors(
+    fill_labs:&[f32],occupied:&[i32],cal_white:f32,cal_black:f32
+)->[f32;128] {
+    let mut output=[0.0f32;128];
+    if fill_labs.len()!=192||occupied.len()<2||occupied.iter().any(|i|*i<0||*i>=64){return output;}
+    let sparse=occupied.len()<6&&cal_white.is_finite()&&cal_black.is_finite()&&(cal_white-cal_black)>=24.0;
+    let(mut dark,mut light)=([0.0f32;3],[0.0f32;3]);
+    if sparse {
+        dark=[cal_black,128.0,128.0];light=[cal_white,128.0,128.0];
+    } else {
+        let mut dark_i=occupied[0] as usize;let mut light_i=dark_i;
+        for vi in occupied.iter().map(|i|*i as usize) {
+            if fill_labs[vi*3]<fill_labs[dark_i*3]{dark_i=vi;}
+            if fill_labs[vi*3]>fill_labs[light_i*3]{light_i=vi;}
+        }
+        dark=[fill_labs[dark_i*3],fill_labs[dark_i*3+1],fill_labs[dark_i*3+2]];
+        light=[fill_labs[light_i*3],fill_labs[light_i*3+1],fill_labs[light_i*3+2]];
+    }
+    let prior=if sparse{1.5f32}else{0.0};
+    for _ in 0..8 {
+        let(mut sum_d,mut sum_l)=([0.0f32;3],[0.0f32;3]);
+        let(mut weight_d,mut weight_l)=(0.0f32,0.0f32);
+        if prior>0.0 {
+            sum_d=[cal_black*prior,128.0*prior,128.0*prior];
+            sum_l=[cal_white*prior,128.0*prior,128.0*prior];
+            weight_d=prior;weight_l=prior;
+        }
+        for vi in occupied.iter().map(|i|*i as usize) {
+            let l=fill_labs[vi*3];let a=fill_labs[vi*3+1];let b=fill_labs[vi*3+2];
+            let chroma=if a>154.0{0.18}else{1.0};
+            let dd=(l-dark[0]).powi(2)+chroma*((a-dark[1]).powi(2)+(b-dark[2]).powi(2));
+            let dl=(l-light[0]).powi(2)+chroma*((a-light[1]).powi(2)+(b-light[2]).powi(2));
+            let eff_a=if a>154.0{128.0+(a-128.0)*0.25}else{a};
+            if dd<=dl {
+                sum_d[0]+=l;sum_d[1]+=eff_a;sum_d[2]+=b;weight_d+=1.0;
+            } else {
+                sum_l[0]+=l;sum_l[1]+=eff_a;sum_l[2]+=b;weight_l+=1.0;
+            }
+        }
+        if weight_d>0.0 {for k in 0..3{dark[k]=sum_d[k]/weight_d;}}
+        if weight_l>0.0 {for k in 0..3{light[k]=sum_l[k]/weight_l;}}
+    }
+    if dark[0]>light[0]{std::mem::swap(&mut dark,&mut light);}
+    let separation=light[0]-dark[0];
+    let min_sep=if sparse{28.0}else{36.0};
+    if separation<min_sep{return output;}
+    let sep_factor=((separation-26.0)/40.0).clamp(0.0,1.0);
+    for vi in occupied.iter().map(|i|*i as usize) {
+        let l=fill_labs[vi*3];let a=fill_labs[vi*3+1];let b=fill_labs[vi*3+2];
+        let chroma=if a>154.0{0.18}else{1.0};
+        let dw=((l-light[0]).powi(2)+chroma*((a-light[1]).powi(2)+(b-light[2]).powi(2))).sqrt();
+        let db=((l-dark[0]).powi(2)+chroma*((a-dark[1]).powi(2)+(b-dark[2]).powi(2))).sqrt();
+        let label=if dw<=db{1.0}else{-1.0};
+        let margin=(db-dw).abs()/dw.max(db).max(1e-6);
+        output[vi*2]=label;
+        output[vi*2+1]=((0.35+0.65*margin)*sep_factor).clamp(0.0,1.0);
+    }
+    output
+}
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyTwoArmyColors(
+    mut env:JNIEnv<'_>,_class:JClass,fill_labs:JFloatArray,occupied:JIntArray,cal_white:jfloat,cal_black:jfloat
+)->jfloatArray {
+    if (env.get_array_length(&fill_labs).unwrap_or(-1) as usize)!=192{return std::ptr::null_mut();}
+    let n=env.get_array_length(&occupied).unwrap_or(-1);
+    if n<2||n>64{return std::ptr::null_mut();}
+    let mut labs=vec![0.0f32;192];
+    let mut indices=vec![0i32;n as usize];
+    if env.get_float_array_region(&fill_labs,0,&mut labs).is_err()||
+       env.get_int_array_region(&occupied,0,&mut indices).is_err(){return std::ptr::null_mut();}
+    let result=classify_two_army_colors(&labs,&indices,cal_white,cal_black);
+    let out=match env.new_float_array(result.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_float_array_region(&out,0,&result).is_err(){return std::ptr::null_mut();}
+    out.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1695,6 +1772,31 @@ mod tests {
         let paths=find_exact_paths(start,true,15,-1,&after,4);
         assert_eq!(paths.len(),1);
         assert_eq!(paths[0],vec![(12,28,0)]);
+    }
+
+
+    #[test]
+    fn rust_two_army_classifier_separates_light_and_dark_pieces() {
+        let mut labs=vec![0.0f32;192];
+        let mut occupied=Vec::new();
+        for i in 0..6 {
+            occupied.push(i);
+            labs[i*3]=if i<3{45.0}else{210.0};
+            labs[i*3+1]=128.0;labs[i*3+2]=128.0;
+        }
+        let result=classify_two_army_colors(&labs,&occupied,f32::NAN,f32::NAN);
+        for i in 0..3{assert_eq!(result[i*2],-1.0);}
+        for i in 3..6{assert_eq!(result[i*2],1.0);}
+    }
+
+    #[test]
+    fn rust_color_feature_extraction_returns_finite_64_square_features() {
+        let pixels=vec![0xff808080u32 as i32;VISION_CANONICAL_PIXELS];
+        let signatures=vec![0.0f32;64*VISION_SIG_STRIDE];
+        let result=vision_extract_color_features(&pixels,&signatures,&[]);
+        let result=result.expect("valid canonical frame");
+        assert!(result.iter().all(|v|v.is_finite()));
+        assert_eq!(result.len(),256);
     }
 
 }
