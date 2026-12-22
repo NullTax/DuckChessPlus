@@ -61,6 +61,36 @@ internal object RustChessCore {
         }
     }
 
+    fun classifyPieceSignatures(
+        signatures: Array<FloatArray>,
+        prototypeClasses: IntArray,
+        prototypeCounts: IntArray,
+        prototypeData: FloatArray,
+        arrowMask: BooleanArray?,
+        whiteBitboard: Long,
+        blackBitboard: Long,
+        occupiedBitboard: Long,
+        blackOrientation: Boolean
+    ): FloatArray? {
+        if (!available || signatures.size != 64 || signatures.any { it.size != 2592 } ||
+            prototypeClasses.size != 13 || prototypeCounts.size != 13 ||
+            prototypeData.size != 13 * 8 * 2592 ||
+            (arrowMask != null && arrowMask.size != 384 * 384)) return null
+        return try {
+            val flat = FloatArray(64 * 2592)
+            for (i in 0 until 64) signatures[i].copyInto(flat, i * 2592)
+            nativeClassifyPieceSignatures(flat, prototypeClasses, prototypeCounts, prototypeData,
+                arrowMask ?: BooleanArray(0), whiteBitboard, blackBitboard, occupiedBitboard, blackOrientation)
+                .takeIf { it.size == 1 + 64 + 64 + 64 * 13 }
+        } catch (_: NullPointerException) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun classifyTwoArmyColors(
         fillLabs: FloatArray,
         occupiedIndices: IntArray,
@@ -266,6 +296,13 @@ internal object RustChessCore {
             null
         }
     }
+
+    @JvmStatic
+    private external fun nativeClassifyPieceSignatures(
+        signatures: FloatArray, prototypeClasses: IntArray, prototypeCounts: IntArray, prototypeData: FloatArray,
+        arrowMask: BooleanArray, whiteBitboard: Long, blackBitboard: Long, occupiedBitboard: Long,
+        blackOrientation: Boolean
+    ): FloatArray
 
     @JvmStatic
     private external fun nativeClassifyTwoArmyColors(

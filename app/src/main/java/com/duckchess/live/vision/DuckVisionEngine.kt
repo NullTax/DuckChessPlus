@@ -706,6 +706,53 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         val sqClassDists = Array(64) { HashMap<Char, Float>(8) }
         var confSum = 0f
 
+        val modelForMatching = protos ?: universalPriors
+        val packedClasses = IntArray(MAX_PROTO_CLASSES)
+        val packedCounts = IntArray(MAX_PROTO_CLASSES)
+        val packedPrototypes = FloatArray(MAX_PROTO_CLASSES * MAX_PROTOS_PER_CLASS * 2 * SIG_AREA)
+        val orderedClasses = modelForMatching.keys.sorted()
+        for ((classIndex, ch) in orderedClasses.withIndex()) {
+            if (classIndex >= MAX_PROTO_CLASSES) break
+            packedClasses[classIndex] = ch.code
+            val vectors = modelForMatching[ch].orEmpty().take(MAX_PROTOS_PER_CLASS)
+            packedCounts[classIndex] = vectors.size
+            for ((prototypeIndex, vector) in vectors.withIndex()) {
+                if (vector.size != 2 * SIG_AREA) continue
+                vector.copyInto(
+                    packedPrototypes,
+                    (classIndex * MAX_PROTOS_PER_CLASS + prototypeIndex) * 2 * SIG_AREA
+                )
+            }
+        }
+
+        val nativeRecognition = RustChessCore.classifyPieceSignatures(
+            signatures = sigs,
+            prototypeClasses = packedClasses,
+            prototypeCounts = packedCounts,
+            prototypeData = packedPrototypes,
+            arrowMask = arrowMask,
+            whiteBitboard = whiteBb,
+            blackBitboard = blackBb,
+            occupiedBitboard = occBb,
+            blackOrientation = orientation == "black"
+        )
+        if (nativeRecognition != null && nativeRecognition.size == 1 + 64 + 64 + 64 * MAX_PROTO_CLASSES) {
+            confSum = nativeRecognition[0]
+            for (visIdx in 0 until 64) {
+                labels[visIdx] = nativeRecognition[1 + visIdx].toInt().toChar()
+                val sq = ChessPosition.visualIndexToSquare(visIdx, orientation)
+                for (classIndex in 0 until MAX_PROTO_CLASSES) {
+                    val ch = packedClasses[classIndex]
+                    if (ch == 0 || ch == '.'.code || packedCounts[classIndex] == 0) continue
+                    val d = nativeRecognition[1 + 64 + visIdx * MAX_PROTO_CLASSES + classIndex]
+                    if (d.isFinite() && d < Float.MAX_VALUE) sqClassDists[sq][ch.toChar()] = d
+                }
+            }
+        } else {
+        val labels = CharArray(64) { '.' }
+        val sqClassDists = Array(64) { HashMap<Char, Float>(8) }
+        var confSum = 0f
+
         if (protos != null) {
             val allClasses = protos.keys.toList()
             val whiteClasses = allClasses.filter { it != '.' && it.isUpperCase() }
@@ -815,6 +862,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 labels[visIdx] = bestChar
                 confSum += (1f / (1f + bestDist * 10f)).coerceIn(0f, 1f)
             }
+        }
+
         }
 
         val activeModel = protos ?: universalPriors

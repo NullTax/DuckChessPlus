@@ -1669,6 +1669,185 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeExtract
     out.into_raw()
 }
 
+
+fn square_mask_fraction_rust(mask:&[u8],vis:usize)->f32 {
+    if mask.len()!=384*384{return 0.0;}
+    let y0=(vis/8)*48;let x0=(vis%8)*48;
+    let(mut masked,mut total)=(0usize,0usize);
+    for dy in (4..44).step_by(2) {let row=(y0+dy)*384+x0;
+        for dx in (4..44).step_by(2){total+=1;if mask[row+dx]!=0{masked+=1;}}
+    }
+    if total>0{masked as f32/total as f32}else{0.0}
+}
+fn build_mask36_rust(mask:&[u8],vis:usize)->[u8;1296] {
+    let y0=(vis/8)*48+2;let x0=(vis%8)*48+2;
+    let mut out=[0u8;1296];
+    let ratio=44.0f32/36.0;
+    for dy in 0..36 {
+        let sy=((dy as f32*ratio) as usize).min(43);
+        let sy_min=sy.saturating_sub(1);let sy_max=(sy+1).min(43);
+        for dx in 0..36 {
+            let sx=((dx as f32*ratio) as usize).min(43);
+            let sx_min=sx.saturating_sub(1);let sx_max=(sx+1).min(43);
+            let mut hit=false;
+            'neighbors: for ny in sy_min..=sy_max {
+                let row=(y0+ny)*384+x0;
+                for nx in sx_min..=sx_max {
+                    if mask[row+nx]!=0{hit=true;break 'neighbors;}
+                }
+            }
+            out[dy*36+dx]=if hit{1}else{0};
+        }
+    }
+    out
+}
+fn shift_mse_rust(a:&[f32],b:&[f32],dy:i32,dx:i32)->f32 {
+    let(mut ch0,mut ch1)=(0.0f32,0.0f32);
+    for y in 0..30usize {
+        let a0=((y as i32+3+dy) as usize)*36+(3+dx) as usize;
+        let b0=(y+3)*36+3;
+        let a1=1296+a0;let b1=1296+b0;
+        for x in 0..30usize {
+            let d0=a[a0+x]-b[b0+x];let d1=a[a1+x]-b[b1+x];
+            ch0+=d0*d0;ch1+=d1*d1;
+        }
+    }
+    (0.28*ch0+0.72*ch1)/900.0
+}
+fn shift_search_mse_rust(a:&[f32],b:&[f32])->f32 {
+    let mut best=shift_mse_rust(a,b,0,0);
+    if best<=0.008{return best;}
+    let(mut best_dy,mut best_dx)=(0i32,0i32);
+    for dy in [-2,0,2] {for dx in [-2,0,2] {
+        if dy==0&&dx==0{continue;}
+        let d=shift_mse_rust(a,b,dy,dx);
+        if d<best{best=d;best_dy=dy;best_dx=dx;}
+    }}
+    for oy in -1..=1 {for ox in -1..=1 {
+        if oy==0&&ox==0{continue;}
+        let sy=(best_dy+oy).clamp(-3,3);
+        let sx=(best_dx+ox).clamp(-3,3);
+        let d=shift_mse_rust(a,b,sy,sx);
+        if d<best{best=d;}
+    }}
+    best
+}
+fn masked_shift_search_mse_rust(a:&[f32],b:&[f32],mask:&[u8;1296])->f32 {
+    let mut best=f32::MAX;
+    for dy in -2..=2 {for dx in -2..=2 {
+        let(mut ch0,mut ch1,mut count)=(0.0f32,0.0f32,0usize);
+        for y in 0..30usize {
+            let a0=((y as i32+3+dy) as usize)*36+(3+dx) as usize;
+            let b0=(y+3)*36+3;
+            let a1=1296+a0;let b1=1296+b0;
+            for x in 0..30usize {
+                if mask[a0+x]!=0{continue;}
+                let d0=a[a0+x]-b[b0+x];let d1=a[a1+x]-b[b1+x];
+                ch0+=d0*d0;ch1+=d1*d1;count+=1;
+            }
+        }
+        if count>=60 {
+            let d=(0.28*ch0+0.72*ch1)/count as f32;
+            if d<best{best=d;}
+        }
+    }}
+    if best<f32::MAX{best}else{shift_search_mse_rust(a,b)}
+}
+fn classify_piece_signatures_rust(
+    signatures:&[f32],class_codes:&[i32],counts:&[i32],prototypes:&[f32],
+    mask:&[u8],white_bb:u64,black_bb:u64,occ_bb:u64,black_orientation:bool
+)->Option<Vec<f32>> {
+    const SIG_LEN:usize=2592;
+    const CLASSES:usize=13;
+    const MAX_PER:usize=8;
+    if signatures.len()!=64*SIG_LEN||class_codes.len()!=CLASSES||counts.len()!=CLASSES||
+       prototypes.len()!=CLASSES*MAX_PER*SIG_LEN||
+       (!mask.is_empty()&&mask.len()!=384*384)||
+       counts.iter().any(|c|*c<0||*c as usize>MAX_PER){return None;}
+    let all:Vec<usize>=(0..CLASSES).filter(|c|counts[*c]>0&&class_codes[*c]!=0).collect();
+    if all.is_empty(){return None;}
+    let mut white=Vec::new();let mut black=Vec::new();
+    for c in &all {
+        let ch=class_codes[*c] as u8;
+        if ch!=b'.'&&ch.is_ascii_uppercase(){white.push(*c);}
+        else if ch!=b'.'&&ch.is_ascii_lowercase(){black.push(*c);}
+    }
+    let mut result=vec![0.0f32;1+64+64+64*13];
+    let mut conf_sum=0.0f32;
+    for vis in 0..64 {
+        let row=vis/8;let col=vis%8;
+        let sq=if black_orientation {row*8+(7-col)} else {(7-row)*8+col};
+        let bit=1u64<<sq;
+        let mask_frac=if mask.is_empty(){0.0}else{square_mask_fraction_rust(mask,vis)};
+        let mask36=if !mask.is_empty()&&mask_frac>=0.08&&mask_frac<=0.88{Some(build_mask36_rust(mask,vis))}else{None};
+        let candidates:Vec<usize>;
+        let empty_gate=occ_bb!=0&&mask_frac<0.88&&(occ_bb&bit)==0;
+        if empty_gate {
+            result[1+vis]=b'.' as u8 as f32;
+            conf_sum+=0.94;
+            continue;
+        }
+        if occ_bb!=0&&mask_frac<0.88 {
+            candidates=if (white_bb&bit)!=0{if !white.is_empty(){white.clone()}else{all.clone()}}
+                else if (black_bb&bit)!=0{if !black.is_empty(){black.clone()}else{all.clone()}}
+                else{all.clone()};
+        } else {candidates=all.clone();}
+        let a=&signatures[vis*SIG_LEN..(vis+1)*SIG_LEN];
+        let(mut best_class,mut best_dist,mut second_dist)=(b'.' as u8 as f32,f32::MAX,f32::MAX);
+        for c in candidates {
+            let base=c*MAX_PER*SIG_LEN;
+            let mut class_min=f32::MAX;
+            for proto_i in 0..counts[c] as usize {
+                let start=base+proto_i*SIG_LEN;
+                let p=&prototypes[start..start+SIG_LEN];
+                let d=if let Some(ref m)=mask36{masked_shift_search_mse_rust(a,p,m)}else{shift_search_mse_rust(a,p)};
+                if d<class_min{class_min=d;}
+            }
+            let label=class_codes[c] as u8;
+            if label!=b'.' {
+                result[1+64+vis*13+c]=class_min;
+            }
+            if class_min<best_dist {
+                second_dist=best_dist;best_dist=class_min;best_class=label as f32;
+            } else if class_min<second_dist {second_dist=class_min;}
+        }
+        result[1+vis]=best_class;
+        let margin=if second_dist>1e-6&&second_dist<f32::MAX{((second_dist-best_dist)/second_dist).max(0.0)}else{1.0};
+        let absolute=1.0/(1.0+best_dist*12.0);
+        let confidence=(0.7*margin+0.3*absolute).clamp(0.0,1.0);
+        result[1+64+vis]=confidence;
+        conf_sum+=confidence;
+    }
+    result[0]=conf_sum;
+    Some(result)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyPieceSignatures(
+    mut env:JNIEnv<'_>,_class:JClass,signatures:JFloatArray,class_codes:JIntArray,counts:JIntArray,
+    prototypes:JFloatArray,arrow_mask:JBooleanArray,white_bb:jlong,black_bb:jlong,occ_bb:jlong,black_orientation:jboolean
+)->jfloatArray {
+    let expected_sig=64*2592;let expected_proto=13*8*2592;
+    if (env.get_array_length(&signatures).unwrap_or(-1) as usize)!=expected_sig||
+       (env.get_array_length(&class_codes).unwrap_or(-1) as usize)!=13||
+       (env.get_array_length(&counts).unwrap_or(-1) as usize)!=13||
+       (env.get_array_length(&prototypes).unwrap_or(-1) as usize)!=expected_proto{return std::ptr::null_mut();}
+    let mask_len=env.get_array_length(&arrow_mask).unwrap_or(-1);
+    if mask_len!=0&&mask_len as usize!=384*384{return std::ptr::null_mut();}
+    let mut sig=vec![0.0f32;expected_sig];
+    let mut codes=vec![0i32;13];let mut ncounts=vec![0i32;13];
+    let mut proto=vec![0.0f32;expected_proto];
+    let mut mask=vec![0u8;mask_len.max(0) as usize];
+    if env.get_float_array_region(&signatures,0,&mut sig).is_err()||
+       env.get_int_array_region(&class_codes,0,&mut codes).is_err()||
+       env.get_int_array_region(&counts,0,&mut ncounts).is_err()||
+       env.get_float_array_region(&prototypes,0,&mut proto).is_err()||
+       (!mask.is_empty()&&env.get_boolean_array_region(&arrow_mask,0,&mut mask).is_err()){return std::ptr::null_mut();}
+    let Some(result)=classify_piece_signatures_rust(&sig,&codes,&ncounts,&proto,&mask,white_bb as u64,black_bb as u64,occ_bb as u64,black_orientation==JNI_TRUE) else{return std::ptr::null_mut();};
+    let out=match env.new_float_array(result.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_float_array_region(&out,0,&result).is_err(){return std::ptr::null_mut();}
+    out.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1896,6 +2075,27 @@ mod tests {
         let result=extract_all_signatures_rust(&pixels,&[]).unwrap();
         assert_eq!(result.len(),64*2592);
         assert!(result.iter().all(|v|v.is_finite()));
+    }
+
+
+    #[test]
+    fn rust_prototype_matcher_selects_exact_template() {
+        let mut sig=vec![0.0f32;64*2592];
+        let mut codes=vec![0i32;13];let mut counts=vec![0i32;13];
+        let mut protos=vec![0.0f32;13*8*2592];
+        // '.' at class 0, white pawn at class 1, black pawn at class 7.
+        codes[0]=b'.' as i32;codes[1]=b'P' as i32;codes[7]=b'p' as i32;
+        counts[0]=1;counts[1]=1;counts[7]=1;
+        let proto_a=1*8*2592;
+        let proto_b=7*8*2592;
+        for i in 0..2592 {
+            protos[proto_a+i]=if i<1296{0.15}else{0.8};
+            protos[proto_b+i]=if i<1296{0.85}else{0.2};
+            sig[i]=protos[proto_a+i];
+        }
+        let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false).unwrap();
+        assert_eq!(result[1],b'P' as u8 as f32);
+        assert_eq!(result.len(),1+64+64+64*13);
     }
 
 }
