@@ -61,6 +61,17 @@ internal object RustChessCore {
         }
     }
 
+    fun rgbToLabBatch(argb: IntArray): FloatArray? {
+        if (!available || argb.isEmpty()) return null
+        return try {
+            nativeRgbToLabBatch(argb).takeIf { it.size == argb.size * 3 }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun repairMaterialOverflow(board: CharArray, costs: FloatArray): CharArray? {
         if (!available || board.size != 64 || costs.size != 64 * 13) return null
         return try {
@@ -73,6 +84,9 @@ internal object RustChessCore {
             null
         }
     }
+
+    @JvmStatic
+    private external fun nativeRgbToLabBatch(argb: IntArray): FloatArray
 
     @JvmStatic
     private external fun nativeAnalyzePosition(board: String): LongArray
