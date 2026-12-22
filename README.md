@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.9-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.10-blue?style=flat-square)
 
 </div>
 
@@ -26,6 +26,34 @@
 ### APK size
 
 The universal release package is approximately **100 MB** when it includes the official Stockfish 19 Android ARM64 Universal native executable (the upstream archive is approximately 99 MB). This is not the size of the app's Kotlin/Rust code alone. The earlier **~1.9 MB** figure was incorrectly mixed into the APK-size note; it is not the universal APK size. Actual package size varies by build and packaging.
+
+---
+
+## New in v2.10
+
+- **Live engine identity in the overlay:** The HUD reports the backend that actually started: Stockfish 19 Full native ARM64, Stockfish 19 Full WASM, Stockfish 19 Lite WASM, or the tactical fallback. Native status includes the configured thread and hash profile.
+- **Player-side quick control:** The overlay settings now offer Auto, White, and Black directly, without leaving the live board.
+- **Mobile-tuned deep search:** Maximum and Ultra now have separate native CPU and hash budgets, with Ultra receiving the stronger cool-device profile.
+
+## Changes in v2.10
+
+- **Maximum CPU profile:** Uses up to 75% of reported logical processors, preserving more CPU headroom for capture, recognition and the Android UI.
+- **Ultra CPU profile:** Uses all reported logical processors, capped at 16, while thermal and battery conditions permit.
+- **Adaptive native hash:** Maximum targets 52% and Ultra 78% of Android's memory-class value, subject to a reserve of at least 96 MB or 25% of memory class (whichever is larger) and a 1,024 MB ceiling.
+- **Dynamic resource safeguards:** Low-RAM devices, battery saver and Android thermal status reduce the CPU/hash budget. Resource settings are recalculated when a new board search starts.
+- **Single principal variation:** Maximum and Ultra retain MultiPV 1 so search effort stays focused on the top line.
+
+## Fixes in v2.10
+
+- **Accurate engine reporting:** The overlay no longer relies only on the saved Lite/Full preference. It reports the backend selected after engine startup, including when native Full fails and the app falls back to WASM or the tactical analyzer.
+- **Overlay side override:** Auto / White / Black can now be changed from the floating HUD's quick settings.
+
+## Improvements and extra behavior in v2.10
+
+- Ultra reaches the device's reported CPU-core limit on cool, non-power-save devices instead of sharing Maximum's thread count.
+- Maximum leaves additional CPU headroom for simultaneous screen recognition and overlay drawing.
+- Elevated thermal status and battery saver lower the requested workload to help avoid sustained thermal pressure. Android exposes thermal status through the [PowerManager thermal APIs](https://developer.android.com/reference/android/os/PowerManager#getCurrentThermalStatus()).
+- The overlay displays the active backend and native thread/hash configuration alongside the live depth/evaluation status.
 
 ---
 
