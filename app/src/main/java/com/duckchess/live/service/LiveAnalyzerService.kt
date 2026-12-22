@@ -1514,6 +1514,24 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val activeMask = if (arrowsTemporarilySuppressed) null else currentArrowMask
         val rec = vision.recognize(canonical, activeMask)
 
+        // Rust-backed structural gate for EVERY live observation, not only initial sync.
+        // Never let an impossible/noisy recognition advance the authoritative game state
+        // or leave arrows from the previous position looking current.
+        val observedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
+        val rustValidatedObservation = observedPosition != null &&
+            observedPosition.isPlausiblePieceCounts() &&
+            (rec.occupiedBitboard == 0L || rec.occupiedBitboard == observedPosition.occupiedBitboard)
+        if (!rustValidatedObservation) {
+            pendingConfirmFen = null
+            needsFollowUpCheck = true
+            consecutiveRejectedLiveFrames++
+            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+                suppressOverlayArrowsForCleanRead()
+            }
+            requestCompositorNudge()
+            return
+        }
+
         // Instant detection of New Game / Board Reset (32 pieces restored after captures)
         val obsCount = java.lang.Long.bitCount(rec.occupiedBitboard)
         val curCount = java.lang.Long.bitCount(gameTracker.position.occupiedBitboard)
