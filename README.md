@@ -27,14 +27,6 @@ The universal release package is approximately **100 MB** when it includes the o
 
 ---
 
-# Version history
-
-The version sections below are intentionally **separate and cumulative only as release history**. Version 2.8 has its own change record above version 2.7. The two versions are not merged into one feature list: v2.7 records the state and work of that release, while v2.8 records the additional changes made after it.
-
-# DuckChess+ v2.8 — current development
-
-This section contains **only v2.8 additions, changes, fixes, and extra behavior** made on top of the v2.7 baseline.
-
 ## New in v2.8
 
 - **Continuous-search reliability safeguards:** Added native and WASM inactivity detection for Maximum and Ultra continuous analysis.
@@ -66,22 +58,7 @@ This section contains **only v2.8 additions, changes, fixes, and extra behavior*
 - The recognition plausibility gate runs before game reconciliation, reducing the chance that an ambiguous visual frame changes the tracked game.
 - Maximum and Ultra now have distinct native hash budgets instead of sharing the same upper ceiling.
 
-## v2.8 verification status
-
-The v2.8 source changes have been committed to the `main` branch. They have **not yet been confirmed by a fresh successful Android CI build or a complete on-device test cycle**. In particular, the following still require verification:
-
-- Maximum remains active and keeps publishing recommendations throughout a full game.
-- Ultra continues streaming analysis and recovers cleanly after a genuine engine stall.
-- Rapid board changes cancel old searches and publish only current-position recommendations.
-- Native and WASM recovery paths work without leaving the analyzer stuck.
-- Recognition safeguards behave correctly around captures, promotions, castling, orientation changes, and sparse endgames.
-- Long-session memory use, device temperature, and battery consumption remain acceptable.
-
 ---
-
-# DuckChess+ v2.7 — previous release baseline
-
-This is the **separate v2.7 record**. It preserves the feature and development details that existed before the v2.8 reliability and resource changes above. Do not interpret v2.8 fixes as if they were already part of v2.7.
 
 ## New in v2.7
 
@@ -141,6 +118,8 @@ The Teaching Elo slider and thinking level are separate controls. The slider is 
 | **Ultra** | Continuous unrestricted search on the player's turn; one principal variation | Up to 12 native threads; adaptive native hash 128–878 MB |
 
 The **3200** slider endpoint is a UI strength setting, not a claim that the engine is rated 3200 Elo. Maximum and Ultra remove the Teaching Elo handicap and request unrestricted search. WASM is single-threaded and capped at 128 MB. Deep continuous analysis can increase battery use and device temperature.
+
+---
 
 ---
 
