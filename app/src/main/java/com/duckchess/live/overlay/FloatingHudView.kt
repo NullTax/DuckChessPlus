@@ -114,7 +114,7 @@ class FloatingHudView(
             text = "Tap ↻ to sync"
             setTextColor(Color.parseColor("#9DA893"))
             textSize = 9.5f
-            maxLines = 1
+            maxLines = 2
         }
         infoCol.addView(summaryText)
         infoCol.addView(statusText)
@@ -332,7 +332,15 @@ class FloatingHudView(
         } else {
             "$evalTxt · $bestTxt"
         }
-        statusText.text = snapshot.statusMessage
+        val sideSettings = settingsStore.settings
+        val playingWhite = when (sideSettings.playerSide) {
+            "white" -> true
+            "black" -> false
+            else -> snapshot.orientation == "white"
+        }
+        val sideLabel = if (playingWhite) "White" else "Black"
+        val sideMode = if (sideSettings.playerSide == "auto") "Auto" else "Manual"
+        statusText.text = "Playing as " + sideLabel + " (" + sideMode + ") · " + snapshot.statusMessage
 
         val shouldShowBanner = !isCollapsed && snapshot.isProtectedBlackFrame && windowManager != null
         val targetVis = if (shouldShowBanner) View.VISIBLE else View.GONE
