@@ -25,7 +25,7 @@
 
 ### APK size
 
-The universal release package is approximately **100 MB** when it includes the official Stockfish 19 Android ARM64 Universal native executable (the upstream archive is approximately 99 MB). This is not the size of the app's Kotlin/Rust code alone. The earlier **~1.9 MB** figure was incorrectly mixed into the APK-size note; it is not the universal APK size. Actual package size varies by build and packaging.
+The universal release package is approximately **100 MB** when it includes the pinned Stockfish development Android ARM64 Universal native executable (the upstream archive is approximately 99.5 MB). This is not the size of the app's Kotlin/Rust code alone. The earlier **~1.9 MB** figure was incorrectly mixed into the APK-size note; it is not the universal APK size. Actual package size varies by build and packaging.
 
 ---
 
@@ -128,7 +128,7 @@ The universal release package is approximately **100 MB** when it includes the o
 
 ## New in v2.7
 
-- **Stockfish 19 Lite / Full selector:** Lite uses the Stockfish.js WebAssembly engine; Full uses the official Stockfish 19 Android ARM64 Universal native executable. A WASM Full fallback is used where supported if native ARM64 execution is unavailable.
+- **Stockfish Lite / Full selector:** Lite uses the Stockfish.js 19 WebAssembly engine; Full uses the pinned official Stockfish development ARM64 Universal native executable on ARM64. A Stockfish 19 Full WASM fallback is used if native ARM64 execution is unavailable.
 - **Four thinking levels:** Fast, Balanced, Maximum, and Ultra.
 - **Ultra mode:** Added as the highest unrestricted analysis level, with continuous search, up to 12 native threads, and an adaptive native hash ceiling of 878 MB.
 - **Rust hybrid core:** Added a Rust library with JNI integration for board plausibility validation, movement geometry checks, and bitboard attack maps.
@@ -194,7 +194,7 @@ The **3200** slider endpoint is a UI strength setting, not a claim that the engi
 ## Stockfish 19 integration
 
 - Lite Stockfish.js 19 WASM is downloaded during Gradle `preBuild`.
-- Full mode downloads the official Stockfish 19 Android ARM64 Universal archive on demand.
+- Full mode downloads the official Stockfish 19 WASM engine on demand; the native ARM64 executable used by Maximum and Ultra is documented separately below.
 - Full native executable path: `app/src/main/jniLibs/arm64-v8a/libstockfish.so`.
 - Full native mode launches the executable on ARM64; supported non-ARM64 configurations use the WASM fallback.
 - Pinned SHA-256:
@@ -202,6 +202,14 @@ The **3200** slider endpoint is a UI strength setting, not a claim that the engi
   - Executable: `ffd8fc2004d3d19f9fdab95d84c92709aea92e8d3af405eda0b281b23cf1daf8`
 - `extractNativeLibs=true` and `useLegacyPackaging=true` are used for native executable packaging.
 
+
+## Native development engine used by v2.10
+
+- ARM64 Maximum and Ultra use the official immutable prerelease `stockfish-dev-20261221-358d1948` from the [official Stockfish release](https://github.com/official-stockfish/Stockfish/releases/tag/stockfish-dev-20261221-358d1948).
+- The Android ARM64 Universal archive is pinned by SHA-256 in `app/build.gradle`; CI verifies the packaged executable matches the extracted binary and checks its AArch64 ELF architecture.
+- The app reads the engine's UCI `id name` line and displays the actual native build identity in the overlay.
+- This upstream build is a prerelease and may contain bugs. Non-ARM64 Full WASM fallback remains on Stockfish 19.
+- Ultra uses up to 16 reported logical processors and physical-RAM-aware hash sizing, capped at 1,024 MB and reduced when Android reports memory pressure, battery saver, or thermal pressure.
 ## Rust hybrid core
 
 The Rust library is in `rust/chess-core` and is accessed from Kotlin through JNI. It handles selected position-validation, movement-geometry, fused White/Black attack-map generation, batched sRGB-to-CIE-LAB image conversion, and constrained material-repair work used by board recognition. Kotlin fallback remains available when the native library cannot load. This is an incremental hybrid component, not a complete legal-move implementation or chess search engine; Stockfish remains responsible for search and move selection.
