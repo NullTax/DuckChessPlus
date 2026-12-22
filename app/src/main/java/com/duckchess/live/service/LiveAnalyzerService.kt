@@ -1915,10 +1915,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // Maximum deliberately bypasses the teaching-strength cap; Fast uses a lower resource profile.
         val targetElo = if (cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra") null else cfg.elo
 
-        stockfish.analyzeAsync(pos, movetime, multipv, targetElo) { rawSnap ->
-            if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) {
-                return@analyzeAsync
-            }
+        val continuousSearch = isPlayerTurn &&
+            (cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra")
+
+        fun publishAnalysis(rawSnap: AnalysisSnapshot, finalResult: Boolean) {
+            if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return
+            if (!isPlayerTurn && !finalResult) return
 
             val finalSnap: AnalysisSnapshot = if (isPlayerTurn) {
                 val withOpening = if (openingKey.isNotEmpty()) {
@@ -1933,20 +1935,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     suggestions = clipped
                 )
             } else {
-                // Opponent's turn: keep EvalBar live + check for smart Premove!
                 val premove = computeSmartPremove(pos, cfg.elo, myGen, expectedFen)
-                if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) {
-                    return@analyzeAsync
-                }
+                if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return
                 val premoveList = if (premove != null) {
-                    listOf(
-                        MoveSuggestion(
-                            move = premove.uci,
-                            san = premove.san,
-                            category = MoveCategory.PREMOVE,
-                            reason = premove.reason
-                        )
-                    )
+                    listOf(MoveSuggestion(
+                        move = premove.uci,
+                        san = premove.san,
+                        category = MoveCategory.PREMOVE,
+                        reason = premove.reason
+                    ))
                 } else emptyList()
                 rawSnap.copy(
                     bestMove = premove?.uci ?: "Waiting for opponent",
@@ -1965,9 +1962,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             )
 
             mainHandler.post {
-                if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) {
-                    return@post
-                }
+                if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
                 boardOverlayView?.updateDisplay(
                     suggestions = finalSnap.suggestions,
                     evaluation = finalSnap.evaluation,
@@ -1991,6 +1986,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             when {
                                 topReason.contains("Alien Gambit") -> "$topReason: $moveTxt"
                                 topReason == "In opening book" -> "Opening book: $moveTxt"
+                                continuousSearch -> "Live search · Depth ${finalSnap.depth} · $moveTxt"
                                 else -> "Suggestion: $moveTxt"
                             }
                         } else if (finalSnap.isPremove) {
@@ -2003,6 +1999,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 floatingHudView?.render(LiveStateRepository.current)
             }
         }
+
+        stockfish.analyzeAsync(
+            pos = pos,
+            movetimeMs = movetime,
+            multipv = multipv,
+            elo = targetElo,
+            continuous = continuousSearch,
+            onUpdate = { liveSnap -> publishAnalysis(liveSnap, finalResult = false) },
+            onResult = { finalSnap -> publishAnalysis(finalSnap, finalResult = true) }
+        )
     }
 
     private fun computeSmartPremove(
