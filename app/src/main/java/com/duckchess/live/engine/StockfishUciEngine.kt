@@ -98,7 +98,7 @@ class StockfishUciEngine(private val context: Context) {
                 val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
                 val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
                     ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
-                cores to (memoryClassMb / 4).coerceIn(64, 256)
+                cores to (memoryClassMb / 2).coerceIn(128, 878)
             }
             "ultra" -> {
                 val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 12)
@@ -181,7 +181,7 @@ class StockfishUciEngine(private val context: Context) {
         val requestedPv = multipv.coerceIn(1, MAX_MULTIPV)
         val clampedCacheMovetime = movetimeMs.coerceIn(50, 120_000)
         val cacheKey = AnalysisCacheKey(pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel)
-        getCachedAnalysis(cacheKey)?.let { return it }
+        if (!continuous) getCachedAnalysis(cacheKey)?.let { return it }
 
         if (selectedMode == "full" && !nativeFailed && ensureStarted()) {
             try {
