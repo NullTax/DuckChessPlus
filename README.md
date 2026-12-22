@@ -33,7 +33,8 @@ This section records additions and modifications made during our DuckChess → D
 
 - **Stockfish 19 Lite / Full selector:** Lite uses the Stockfish.js WebAssembly engine; Full uses the official Stockfish 19 Android ARM64 Universal native executable. A WASM Full fallback is used where supported if native ARM64 execution is unavailable.
 - **Four thinking levels:** Fast, Balanced, Maximum, and Ultra.
-- **v2.8 engine reliability work:** Hardened continuous-search cancellation, removed stale queued analysis requests, and separated Maximum/Ultra native resource budgets.
+- **v2.8 engine reliability work:** Hardened continuous-search cancellation, added native/WASM inactivity watchdogs, rejected incomplete continuous-search results, removed stale queued analysis requests, and separated Maximum/Ultra native resource budgets.
+- **v2.8 recognition safety:** Rejects structurally invalid recognized board positions before they can alter the tracked game state, preserving the last trusted position when a frame is unclear.
 - **Ultra mode:** Added as the highest unrestricted analysis level, with continuous search, up to 12 native threads, and an adaptive native hash ceiling of 878 MB.
 - **Rust hybrid core:** Added a Rust library with JNI integration for board plausibility validation, movement geometry checks, and bitboard attack maps.
 - **Manual Android CI:** Build workflow changed to manual dispatch so ordinary pushes do not automatically trigger costly Android builds.
@@ -55,6 +56,7 @@ This section records additions and modifications made during our DuckChess → D
 ### Fixes
 
 - Corrected cases where White/Black orientation or mid-game synchronization caused the wrong side to be treated as the player.
+- Added a pre-reconciliation plausibility check to reduce false board updates from ambiguous captures, promotions, and sparse endgame frames.
 - Added manual side selection for cases where automatic side detection is wrong or ambiguous.
 - Improved board tracking for portrait layouts and pages where the board shifts while scrolling.
 - Addressed Lichess board recognition for olive-green move highlights and castling.
@@ -69,6 +71,10 @@ This section records additions and modifications made during our DuckChess → D
 - Added continuous UCI search for Maximum and Ultra. Search information can stream into the HUD while the engine is still thinking, including updated evaluation, depth, suggested move, and best-move arrow.
 - Fixed a stop-before-go race in both native and WASM search startup: if a newer position/settings request arrives while a search is being started, the newly issued search is immediately stopped instead of being left running and blocking newer work.
 - Coalesced queued analysis requests so stale board positions do not build up behind a long-running continuous search; the latest recognized position takes priority.
+- Added a 20-second continuous-search inactivity watchdog for native Stockfish. If the native UCI stream goes silent, the process is torn down to release the blocked reader/worker rather than leaving analysis apparently paused.
+- Added matching inactivity detection for the WASM engine; repeated silent polling now triggers engine recovery instead of waiting through the full 24-hour continuous-search ceiling.
+- Prevented a stalled continuous search from publishing a partial snapshot as if it were a clean completed result; continuous searches must receive `bestmove` after stop before being accepted.
+- Added a structural board-recognition gate before game reconciliation. Invalid FEN or implausible piece counts are rejected, and manual sync reports that recognition is uncertain rather than replacing the last trusted game state.
 - Split Maximum and Ultra native hash budgets so Ultra can use a larger adaptive hash ceiling while Maximum leaves more memory headroom for Android, the overlay, and the host chess app.
 - A newly recognized board position stops the previous continuous search and starts analysis for the new position, preventing stale analysis from being treated as current.
 - Added Rust-side validation for board size and piece symbols, exactly one king per side, piece/pawn count limits, pawn-rank restrictions, promotion-count feasibility, and non-adjacent kings.
