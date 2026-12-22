@@ -1782,19 +1782,20 @@ fn classify_piece_signatures_rust(
         let mask_frac=if mask.is_empty(){0.0}else{square_mask_fraction_rust(mask,vis)};
         let candidates:Vec<usize>;
         let mut use_mask=false;
+        let restrict_to_army=if mask_allowed {occ_bb!=0&&mask_frac<0.88}else{occ_bb!=0};
         let empty_gate=if mask_allowed {
-            occ_bb!=0&&mask_frac<0.88&&(occ_bb&bit)==0
+            restrict_to_army&&(occ_bb&bit)==0
         } else {
             (occ_bb&bit)==0
         };
         if empty_gate {
             result[1+vis]=b'.' as u8 as f32;
-            conf_sum+=0.94;
+            conf_sum+=if mask_allowed{0.94}else{0.8};
             continue;
         }
-        if occ_bb!=0&&mask_frac<0.88 {
-            if (white_bb&bit)!=0&&!white.is_empty(){candidates=white.clone();use_mask=true;}
-            else if (black_bb&bit)!=0&&!black.is_empty(){candidates=black.clone();use_mask=true;}
+        if restrict_to_army {
+            if (white_bb&bit)!=0&&!white.is_empty(){candidates=white.clone();use_mask=mask_allowed;}
+            else if (black_bb&bit)!=0&&!black.is_empty(){candidates=black.clone();use_mask=mask_allowed;}
             else{candidates=all.clone();}
         } else {candidates=all.clone();}
         let mask36=if mask_allowed&&use_mask&&!mask.is_empty()&&mask_frac>=0.08&&mask_frac<=0.88 {
@@ -1822,7 +1823,11 @@ fn classify_piece_signatures_rust(
         result[1+vis]=best_class;
         let margin=if second_dist>1e-6&&second_dist<f32::MAX{((second_dist-best_dist)/second_dist).max(0.0)}else{1.0};
         let absolute=1.0/(1.0+best_dist*12.0);
-        let confidence=(0.7*margin+0.3*absolute).clamp(0.0,1.0);
+        let confidence=if mask_allowed {
+            (0.7*margin+0.3*absolute).clamp(0.0,1.0)
+        } else {
+            (1.0/(1.0+best_dist*10.0)).clamp(0.0,1.0)
+        };
         result[1+64+vis]=confidence;
         conf_sum+=confidence;
     }
@@ -2126,6 +2131,21 @@ mod tests {
         assert!(confidence.is_finite()&&confidence>=0.0&&confidence<=1.0);
         assert!(piece_distance.abs()<1e-7);
         assert!(enemy_distance>piece_distance);
+    }
+
+
+    #[test]
+    fn rust_uncalibrated_classifier_keeps_empty_square_confidence() {
+        let mut sig=vec![0.0f32;64*2592];
+        let mut codes=vec![0i32;13];let mut counts=vec![0i32;13];
+        let mut protos=vec![0.0f32;13*8*2592];
+        codes[1]=b'P' as i32;codes[7]=b'p' as i32;
+        counts[1]=1;counts[7]=1;
+        let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false,false).unwrap();
+        for vis in 0..64 {
+            assert_eq!(result[1+vis],b'.' as u8 as f32);
+            assert!((result[1+64+vis]-0.8).abs()<1e-6);
+        }
     }
 
 }
