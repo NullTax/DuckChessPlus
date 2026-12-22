@@ -399,7 +399,7 @@ class StockfishUciEngine(private val context: Context) {
         val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
         sendCommand("setoption name MultiPV value $searchPv")
         sendCommand("position fen ${pos.toFen()}")
-        val clampedMovetime = movetimeMs.coerceIn(50, 30_000)
+        val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
         nativeSearchActive = true
         var sentStop = false
         try {
