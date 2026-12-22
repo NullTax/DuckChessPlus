@@ -1848,6 +1848,10 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     }
 
     private fun extractAllSignatures(canonical: IntArray, arrowMask: BooleanArray?): Array<FloatArray> {
+        RustChessCore.extractAllSignatures(canonical, arrowMask)?.let { native ->
+            if (native.size == 64 && native.all { it.size == 2 * SIG_AREA }) return native
+        }
+
         val step = BOARD_SIZE / 8 // 48
         val margin = 2
         val sqSide = step - 2 * margin // 44

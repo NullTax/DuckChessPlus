@@ -1586,6 +1586,89 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
     out.into_raw()
 }
 
+
+fn rgb_luma_rust(argb:i32)->f32 {
+    let p=argb as u32;
+    (0.299*((p>>16)&255) as f32+0.587*((p>>8)&255) as f32+0.114*(p&255) as f32)/255.0
+}
+fn compute_square_signature_rust(gray:&[f32],side:usize)->Option<[f32;2592]> {
+    if side<8||gray.len()!=side*side{return None;}
+    const K:[f32;5]=[0.0545,0.2442,0.4026,0.2442,0.0545];
+    let mut tmp=vec![0.0f32;side*side];
+    let mut blurred=vec![0.0f32;side*side];
+    for y in 0..side {let row=y*side;for x in 0..side {
+        let mut acc=0.0f32;
+        for k in -2isize..=2 {
+            let sx=(x as isize+k).clamp(0,side as isize-1) as usize;
+            acc+=gray[row+sx]*K[(k+2) as usize];
+        }
+        tmp[row+x]=acc;
+    }}
+    for y in 0..side {for x in 0..side {
+        let mut acc=0.0f32;
+        for k in -2isize..=2 {
+            let sy=(y as isize+k).clamp(0,side as isize-1) as usize;
+            acc+=tmp[sy*side+x]*K[(k+2) as usize];
+        }
+        blurred[y*side+x]=acc;
+    }}
+    let mut signed=vec![0.0f32;side*side];
+    let mut edge=vec![0.0f32;side*side];
+    for i in 0..side*side {
+        let raw=gray[i]-blurred[i];
+        let lc=if raw.abs()<=0.012{0.0}else{raw};
+        signed[i]=(lc*4.0+0.5).clamp(0.0,1.0);
+        edge[i]=(lc.abs()*4.0).clamp(0.0,1.0);
+    }
+    let mut output=[0.0f32;2592];
+    let ratio=side as f32/36.0;
+    for dy in 0..36 {let sy=((dy as f32*ratio) as usize).min(side-1);
+        for dx in 0..36 {let sx=((dx as f32*ratio) as usize).min(side-1);
+            let src=sy*side+sx;let dst=dy*36+dx;
+            output[dst]=signed[src];output[1296+dst]=edge[src];
+        }
+    }
+    Some(output)
+}
+fn extract_all_signatures_rust(canonical:&[i32],mask:&[u8])->Option<Vec<f32>> {
+    if canonical.len()!=384*384||(!mask.is_empty()&&mask.len()!=canonical.len()){return None;}
+    let side=44usize;
+    let mut out=vec![0.0f32;64*2592];
+    let(mut bg_b,mut bg_g,mut bg_r)=(vec![0.0f32;320],vec![0.0f32;320],vec![0.0f32;320]);
+    let mut bg=[0.0f32;3];
+    let mut gray=vec![0.0f32;side*side];
+    for idx in 0..64 {
+        let n=vision_sample_background(canonical,mask,idx,&mut bg,&mut bg_b,&mut bg_g,&mut bg_r);
+        let _=n;
+        let bg_luma=(0.299*bg[2]+0.587*bg[1]+0.114*bg[0])/255.0;
+        let y0=(idx/8)*48;let x0=(idx%8)*48;
+        for dy in 0..side {for dx in 0..side {
+            let gy=y0+2+dy;let gx=x0+2+dx;let pidx=gy*384+gx;
+            gray[dy*side+dx]=if !mask.is_empty()&&mask[pidx]!=0{bg_luma}else{rgb_luma_rust(canonical[pidx])};
+        }}
+        let signature=compute_square_signature_rust(&gray,side)?;
+        let start=idx*2592;
+        out[start..start+2592].copy_from_slice(&signature);
+    }
+    Some(out)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeExtractAllSignatures(
+    mut env:JNIEnv<'_>,_class:JClass,canonical:JIntArray,arrow_mask:JBooleanArray
+)->jfloatArray {
+    if (env.get_array_length(&canonical).unwrap_or(-1) as usize)!=384*384{return std::ptr::null_mut();}
+    let mut pixels=vec![0i32;384*384];
+    if env.get_int_array_region(&canonical,0,&mut pixels).is_err(){return std::ptr::null_mut();}
+    let mask_len=env.get_array_length(&arrow_mask).unwrap_or(-1);
+    if mask_len!=0&&mask_len as usize!=pixels.len(){return std::ptr::null_mut();}
+    let mut mask=vec![0u8;mask_len.max(0) as usize];
+    if !mask.is_empty()&&env.get_boolean_array_region(&arrow_mask,0,&mut mask).is_err(){return std::ptr::null_mut();}
+    let Some(result)=extract_all_signatures_rust(&pixels,&mask) else{return std::ptr::null_mut();};
+    let out=match env.new_float_array(result.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_float_array_region(&out,0,&result).is_err(){return std::ptr::null_mut();}
+    out.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1797,6 +1880,23 @@ mod tests {
         let result=result.expect("valid canonical frame");
         assert!(result.iter().all(|v|v.is_finite()));
         assert_eq!(result.len(),256);
+    }
+
+
+    #[test]
+    fn rust_square_signature_has_expected_shape_and_finite_channels() {
+        let gray=vec![0.5f32;44*44];
+        let sig=compute_square_signature_rust(&gray,44).unwrap();
+        assert_eq!(sig.len(),2592);
+        assert!(sig.iter().all(|v|v.is_finite()&&*v>=0.0&&*v<=1.0));
+    }
+
+    #[test]
+    fn rust_extract_all_signatures_returns_64_signatures() {
+        let pixels=vec![0xff808080u32 as i32;384*384];
+        let result=extract_all_signatures_rust(&pixels,&[]).unwrap();
+        assert_eq!(result.len(),64*2592);
+        assert!(result.iter().all(|v|v.is_finite()));
     }
 
 }

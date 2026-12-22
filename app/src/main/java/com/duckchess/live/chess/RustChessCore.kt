@@ -81,6 +81,22 @@ internal object RustChessCore {
         }
     }
 
+    fun extractAllSignatures(canonical: IntArray, arrowMask: BooleanArray?): Array<FloatArray>? {
+        if (!available || canonical.size != 384 * 384 ||
+            (arrowMask != null && arrowMask.size != canonical.size)) return null
+        return try {
+            val flat = nativeExtractAllSignatures(canonical, arrowMask ?: BooleanArray(0))
+            if (flat.size != 64 * 2592) return null
+            Array(64) { index -> flat.copyOfRange(index * 2592, (index + 1) * 2592) }
+        } catch (_: NullPointerException) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun extractBoardColorFeatures(
         canonical: IntArray,
         signatures: Array<FloatArray>,
@@ -255,6 +271,9 @@ internal object RustChessCore {
     private external fun nativeClassifyTwoArmyColors(
         fillLabs: FloatArray, occupiedIndices: IntArray, calibratedWhiteL: Float, calibratedBlackL: Float
     ): FloatArray
+
+    @JvmStatic
+    private external fun nativeExtractAllSignatures(canonical: IntArray, arrowMask: BooleanArray): FloatArray
 
     @JvmStatic
     private external fun nativeExtractBoardColorFeatures(
