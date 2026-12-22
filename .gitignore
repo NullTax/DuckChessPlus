@@ -1,0 +1,35 @@
+# Gradle & Android Studio
+.gradle/
+build/
+**/build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing keys & secrets (never commit to public repository)
+keystore.properties
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.pk8
+.env
+.env.*
+
+# Compiled packages
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Native Stockfish NNUE binaries (~191 MB total; auto-extracted from Release v2.0 by Gradle on fresh clone)
+app/src/main/jniLibs/**/libstockfish.so
+
+# OS files
+.DS_Store
+Thumbs.db

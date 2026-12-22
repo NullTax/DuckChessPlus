@@ -1,0 +1,212 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+def keystoreProps = new Properties()
+def userHomeSigningFile = new File(System.getProperty("user.home"), ".android/duckchess-signing.properties")
+def localKeystorePropsFile = rootProject.file("keystore.properties")
+if (userHomeSigningFile.exists()) {
+    userHomeSigningFile.withInputStream { keystoreProps.load(it) }
+} else if (localKeystorePropsFile.exists()) {
+    localKeystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+def resolvedStorePath = System.getenv("DUCKCHESS_KEYSTORE_PATH") ?: keystoreProps.getProperty("storeFile")
+def resolvedStoreFile = resolvedStorePath ? file(resolvedStorePath) : null
+def hasReleaseKeystore = resolvedStoreFile != null && resolvedStoreFile.exists()
+
+android {
+    namespace 'com.duckchess.live'
+    compileSdk 35
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ["src/main/jniLibs"]
+        }
+    }
+
+    // Stockfish's native Android executable must be extracted so ProcessBuilder can launch it.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    defaultConfig {
+        applicationId "com.duckchess.plus"
+        minSdk 24
+        targetSdk 34
+        versionCode 25
+        versionName "2.5"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile resolvedStoreFile
+                storePassword(System.getenv("DUCKCHESS_KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword", ""))
+                keyAlias(System.getenv("DUCKCHESS_KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias", ""))
+                keyPassword(System.getenv("DUCKCHESS_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword", ""))
+                enableV1Signing false
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            debuggable false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            applicationIdSuffix ".debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.15.0'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.browser:browser:1.8.0'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+
+// Official Stockfish 19 Android ARM64 Universal executable. The release archive and
+// extracted executable are SHA-256 pinned to the exact official artifact supplied for this upgrade.
+def stockfishNativeUrl = "https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-android-arm64-universal.tar.gz"
+def stockfishArchiveSha256 = "ebb24051aa4a222b4daaf049b882ecf1163d370c128fe02316602643f4d5e426"
+def stockfishBinarySha256 = "ffd8fc2004d3d19f9fdab95d84c92709aea92e8d3af405eda0b281b23cf1daf8"
+def stockfishNativeBinary = file("src/main/jniLibs/arm64-v8a/libstockfish.so")
+def stockfishNativeArchive = file("$buildDir/stockfish19-native/stockfish-android-arm64-universal.tar.gz")
+
+tasks.register("downloadStockfish19Native") {
+    outputs.file(stockfishNativeBinary)
+    outputs.upToDateWhen { false }
+    doLast {
+        def sha256 = { File input ->
+            def digest = java.security.MessageDigest.getInstance("SHA-256")
+            input.withInputStream { stream ->
+                byte[] buffer = new byte[1024 * 1024]
+                int count
+                while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+            }
+            digest.digest().collect { String.format("%02x", it & 0xff) }.join()
+        }
+
+        if (stockfishNativeBinary.isFile() && sha256(stockfishNativeBinary) == stockfishBinarySha256) {
+            logger.lifecycle("Verified official Stockfish 19 ARM64 Universal binary is already present.")
+            return
+        }
+
+        stockfishNativeArchive.parentFile.mkdirs()
+        if (!stockfishNativeArchive.isFile() || sha256(stockfishNativeArchive) != stockfishArchiveSha256) {
+            def partial = new File(stockfishNativeArchive.parentFile, stockfishNativeArchive.name + ".part")
+            partial.delete()
+            logger.lifecycle("Downloading official Stockfish 19 Android ARM64 Universal release...")
+            def connection = new URL(stockfishNativeUrl).openConnection()
+            connection.connectTimeout = 30000
+            connection.readTimeout = 180000
+            connection.setRequestProperty("User-Agent", "DuckChessPlus-Android-Build")
+            try {
+                connection.getInputStream().withCloseable { input ->
+                    partial.withOutputStream { output -> input.transferTo(output) }
+                }
+            } finally {
+                if (connection instanceof HttpURLConnection) connection.disconnect()
+            }
+            if (sha256(partial) != stockfishArchiveSha256) {
+                partial.delete()
+                throw new GradleException("Official Stockfish 19 archive SHA-256 verification failed.")
+            }
+            stockfishNativeArchive.delete()
+            if (!partial.renameTo(stockfishNativeArchive)) {
+                throw new GradleException("Could not finalize Stockfish 19 archive download.")
+            }
+        }
+
+        def extractDir = file("$buildDir/stockfish19-native/extracted")
+        delete extractDir
+        extractDir.mkdirs()
+        ant.untar(src: stockfishNativeArchive, dest: extractDir, compression: "gzip")
+        def extractedBinary = new File(extractDir, "stockfish/stockfish-android-arm64-universal")
+        if (!extractedBinary.isFile() || sha256(extractedBinary) != stockfishBinarySha256) {
+            throw new GradleException("Official Stockfish 19 ARM64 executable is missing or failed SHA-256 verification.")
+        }
+        stockfishNativeBinary.parentFile.mkdirs()
+        java.nio.file.Files.copy(extractedBinary.toPath(), stockfishNativeBinary.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        if (!stockfishNativeBinary.setExecutable(true, false)) {
+            throw new GradleException("Could not mark Stockfish 19 ARM64 executable as executable.")
+        }
+        logger.lifecycle("Installed and verified official Stockfish 19 ARM64 Universal executable.")
+    }
+}
+
+// Stockfish.js 19.0.2: bundle the compact single-threaded WASM engine for Lite and non-ARM fallback.
+// The build downloads the official release artifacts rather than checking binaries into git.
+def stockfish19Dir = file("src/main/assets/engine")
+def stockfish19LiteFiles = [
+    "stockfish-19-lite-single.js": "https://github.com/nmrugg/stockfish.js/releases/download/v19.0.2/stockfish-19-lite-single.js",
+    "stockfish-19-lite-single.wasm": "https://github.com/nmrugg/stockfish.js/releases/download/v19.0.2/stockfish-19-lite-single.wasm",
+    "stockfish-19-asm.js": "https://github.com/nmrugg/stockfish.js/releases/download/v19.0.2/stockfish-19-asm.js",
+    "COPYING-stockfish.js.txt": "https://raw.githubusercontent.com/nmrugg/stockfish.js/v19.0.2/Copying.txt"
+]
+tasks.register("downloadStockfish19Lite") {
+    outputs.files(stockfish19LiteFiles.keySet().collect { new File(stockfish19Dir, it) })
+    doLast {
+        stockfish19Dir.mkdirs()
+        stockfish19LiteFiles.each { name, url ->
+            def target = new File(stockfish19Dir, name)
+            if (!target.exists() || target.length() == 0L) {
+                logger.lifecycle("Downloading Stockfish.js 19.0.2: ${name}")
+                def connection = new URL(url).openConnection()
+                connection.connectTimeout = 20000
+                connection.readTimeout = 120000
+                connection.setRequestProperty("User-Agent", "duckchess-android-build")
+                connection.getInputStream().withCloseable { input ->
+                    target.withOutputStream { output -> input.transferTo(output) }
+                }
+            }
+        }
+        if (new File(stockfish19Dir, "stockfish-19-lite-single.wasm").length() != 1845971L) {
+            throw new GradleException("Stockfish 19 Lite WASM download failed size validation")
+        }
+    }
+}
+tasks.register("buildRustCore", Exec) {
+    // cargo-ndk runs cargo metadata from its working directory; use the Rust crate root.
+    workingDir rootProject.file("rust/chess-core")
+    commandLine "cargo", "ndk",
+        "-t", "arm64-v8a",
+        "-t", "armeabi-v7a",
+        "-t", "x86_64",
+        "-o", file("src/main/jniLibs").absolutePath,
+        "build", "--release",
+        "--manifest-path", rootProject.file("rust/chess-core/Cargo.toml").absolutePath
+}
+tasks.named("preBuild").configure {
+    dependsOn("downloadStockfish19Lite")
+    dependsOn("downloadStockfish19Native")
+    dependsOn("buildRustCore")
+}
