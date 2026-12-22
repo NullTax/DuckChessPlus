@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import androidx.core.util.AtomicFile
 import com.duckchess.live.chess.ChessPosition
+import com.duckchess.live.chess.RustChessCore
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -2384,6 +2385,25 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             board: CharArray,
             costOf: (sq: Int, ch: Char) -> Float
         ): Map<Int, Char> {
+            // The native path performs the same constrained repair without allocating per-square
+            // candidate lists. The Kotlin implementation below remains the compatibility fallback.
+            if (board.size == 64) {
+                val costs = FloatArray(64 * MAX_PROTO_CLASSES)
+                for (sq in 0 until 64) {
+                    for (classIndex in 0 until MAX_PROTO_CLASSES) {
+                        costs[sq * MAX_PROTO_CLASSES + classIndex] = costOf(sq, VALID_PROTO_CHARS[classIndex])
+                    }
+                }
+                val nativeBoard = RustChessCore.repairMaterialOverflow(board, costs)
+                if (nativeBoard != null) {
+                    val nativeFixes = LinkedHashMap<Int, Char>()
+                    for (sq in 0 until 64) {
+                        if (nativeBoard[sq] != board[sq]) nativeFixes[sq] = nativeBoard[sq]
+                    }
+                    return nativeFixes
+                }
+            }
+
             val work = board.copyOf()
             val fixes = LinkedHashMap<Int, Char>()
             repeat(6) {
