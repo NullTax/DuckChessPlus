@@ -98,12 +98,14 @@ class StockfishUciEngine(private val context: Context) {
                 val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
                 val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
                     ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
-                cores to (memoryClassMb / 2).coerceIn(128, 878)
+                // Keep Maximum powerful but leave more headroom for the analyzer, overlay and host app.
+                cores to (memoryClassMb / 3).coerceIn(96, 512)
             }
             "ultra" -> {
                 val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 12)
                 val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
                     ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
+                // Ultra gets the larger adaptive native hash budget; this is a ceiling, not a reservation.
                 cores to (memoryClassMb / 2).coerceIn(128, 878)
             }
             else -> min(2, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)) to 32
@@ -147,6 +149,10 @@ class StockfishUciEngine(private val context: Context) {
     ) {
         val reqGen = generation.incrementAndGet()
         requestActiveSearchStop()
+        // Only the newest board position/settings request is useful. Remove stale queued work so
+        // a rapid stream of screen-recognition updates cannot delay the current analysis.
+        executor.queue.clear()
+        executor.purge()
         try {
             executor.execute {
                 if (reqGen != generation.get()) return@execute
@@ -411,6 +417,12 @@ class StockfishUciEngine(private val context: Context) {
         try {
             pendingNativeBestMoves++
             sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
+            // Close the stop-before-go race: a replacement request can arrive after the caller's
+            // stop command but before this worker has actually issued "go".
+            if (reqGen != generation.get()) {
+                sendCommand("stop")
+                sentStop = true
+            }
 
             val pvMap = HashMap<Int, EngineLine>()
             val turnSign = if (pos.whiteToMove) 1 else -1
@@ -573,6 +585,11 @@ class StockfishUciEngine(private val context: Context) {
         try {
             pendingWasmBestMoves++
             wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
+            // Mirror the native stop-before-go guard for the WASM engine path.
+            if (reqGen != generation.get()) {
+                wasmEngine.sendCommand("stop")
+                sentStop = true
+            }
 
             val pvMap = HashMap<Int, EngineLine>()
             val turnSign = if (pos.whiteToMove) 1 else -1
