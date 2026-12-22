@@ -103,7 +103,7 @@ def stockfishArchiveSha256 = "52e7c12247248d16dabeca42c41a7f91b7d6278d774b45632c
 def stockfishNativeBinary = file("src/main/jniLibs/arm64-v8a/libstockfish.so")
 def stockfishNativeArchive = file("$buildDir/stockfish-dev-20261221-native/stockfish-android-arm64-universal.tar.gz")
 
-tasks.register("downloadStockfish19Native") {
+tasks.register("downloadStockfishDevNative") {
     outputs.file(stockfishNativeBinary)
     outputs.upToDateWhen { false }
     doLast {
@@ -135,11 +135,11 @@ tasks.register("downloadStockfish19Native") {
             }
             if (sha256(partial) != stockfishArchiveSha256) {
                 partial.delete()
-                throw new GradleException("Official Stockfish 19 archive SHA-256 verification failed.")
+                throw new GradleException("Pinned official Stockfish development archive SHA-256 verification failed.")
             }
             stockfishNativeArchive.delete()
             if (!partial.renameTo(stockfishNativeArchive)) {
-                throw new GradleException("Could not finalize Stockfish 19 archive download.")
+                throw new GradleException("Could not finalize pinned Stockfish development archive download.")
             }
         }
 
@@ -154,7 +154,7 @@ tasks.register("downloadStockfish19Native") {
         stockfishNativeBinary.parentFile.mkdirs()
         java.nio.file.Files.copy(extractedBinary.toPath(), stockfishNativeBinary.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         if (!stockfishNativeBinary.setExecutable(true, false)) {
-            throw new GradleException("Could not mark Stockfish 19 ARM64 executable as executable.")
+            throw new GradleException("Could not mark Stockfish development ARM64 executable as executable.")
         }
         logger.lifecycle("Installed Stockfish dev-20261221-358d1948 ARM64 Universal executable from SHA-256-pinned official archive.")
     }
@@ -204,6 +204,6 @@ tasks.register("buildRustCore", Exec) {
 }
 tasks.named("preBuild").configure {
     dependsOn("downloadStockfish19Lite")
-    dependsOn("downloadStockfish19Native")
+    dependsOn("downloadStockfishDevNative")
     dependsOn("buildRustCore")
 }
