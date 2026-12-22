@@ -104,7 +104,7 @@ class StockfishUciEngine(private val context: Context) {
                 val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 12)
                 val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
                     ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
-                cores to (memoryClassMb / 3).coerceIn(96, 512)
+                cores to (memoryClassMb / 2).coerceIn(128, 878)
             }
             else -> min(2, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)) to 32
         }
@@ -141,6 +141,8 @@ class StockfishUciEngine(private val context: Context) {
         movetimeMs: Int,
         multipv: Int,
         elo: Int?,
+        continuous: Boolean = false,
+        onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         onResult: (AnalysisSnapshot) -> Unit
     ) {
         val reqGen = generation.incrementAndGet()
@@ -148,7 +150,7 @@ class StockfishUciEngine(private val context: Context) {
         try {
             executor.execute {
                 if (reqGen != generation.get()) return@execute
-                val result = analyzeSync(pos, movetimeMs, multipv, elo, reqGen)
+                val result = analyzeSync(pos, movetimeMs, multipv, elo, reqGen, continuous, onUpdate)
                 if (reqGen == generation.get()) {
                     onResult(result)
                 }
@@ -162,7 +164,9 @@ class StockfishUciEngine(private val context: Context) {
         movetimeMs: Int,
         multipv: Int,
         elo: Int?,
-        reqGen: Long = generation.get()
+        reqGen: Long = generation.get(),
+        continuous: Boolean = false,
+        onUpdate: ((AnalysisSnapshot) -> Unit)? = null
     ): AnalysisSnapshot {
         val currentSettings = SettingsStore.get(context).settings
         val selectedMode = currentSettings.engineMode
@@ -181,7 +185,7 @@ class StockfishUciEngine(private val context: Context) {
 
         if (selectedMode == "full" && !nativeFailed && ensureStarted()) {
             try {
-                return runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey)
+                return runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
             } catch (_: Exception) {
                 destroyProcess()
                 nativeFailed = true
@@ -198,7 +202,7 @@ class StockfishUciEngine(private val context: Context) {
                 consecutiveWasmTimeouts = 0
             }
             try {
-                val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey)
+                val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
                 consecutiveWasmTimeouts = 0
                 return result
             } catch (e: Exception) {
@@ -342,7 +346,9 @@ class StockfishUciEngine(private val context: Context) {
         multipv: Int,
         elo: Int?,
         reqGen: Long,
-        cacheKey: AnalysisCacheKey
+        cacheKey: AnalysisCacheKey,
+        continuous: Boolean = false,
+        onUpdate: ((AnalysisSnapshot) -> Unit)? = null
     ): AnalysisSnapshot {
         val legalCount = pos.legalMoves().size
         if (legalCount == 0) {
@@ -404,14 +410,15 @@ class StockfishUciEngine(private val context: Context) {
         var sentStop = false
         try {
             pendingNativeBestMoves++
-            sendCommand("go movetime $clampedMovetime")
+            sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
 
             val pvMap = HashMap<Int, EngineLine>()
             val turnSign = if (pos.whiteToMove) 1 else -1
             var bestMove: String? = null
             var gotBestMove = false
-            val timeoutAt = System.currentTimeMillis() + clampedMovetime + 2500L
+            val timeoutAt = System.currentTimeMillis() + if (continuous) 86_400_000L else clampedMovetime + 2500L
 
+            var lastUpdateAt = 0L
             withNativeWatchdog(proc, timeoutAt) {
                 while (System.currentTimeMillis() < timeoutAt) {
                     if (!sentStop && reqGen != generation.get()) {
@@ -423,6 +430,11 @@ class StockfishUciEngine(private val context: Context) {
                         val parsed = parseInfoLine(pos, line, turnSign)
                         if (parsed != null) {
                             pvMap[parsed.rank] = parsed
+                            val now = System.currentTimeMillis()
+                            if (onUpdate != null && now - lastUpdateAt >= 250L && reqGen == generation.get()) {
+                                lastUpdateAt = now
+                                onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
+                            }
                         }
                     } else if (line.startsWith("bestmove ")) {
                         pendingNativeBestMoves = (pendingNativeBestMoves - 1).coerceAtLeast(0)
@@ -495,7 +507,9 @@ class StockfishUciEngine(private val context: Context) {
         multipv: Int,
         elo: Int?,
         reqGen: Long,
-        cacheKey: AnalysisCacheKey
+        cacheKey: AnalysisCacheKey,
+        continuous: Boolean = false,
+        onUpdate: ((AnalysisSnapshot) -> Unit)? = null
     ): AnalysisSnapshot {
         val legalCount = pos.legalMoves().size
         if (legalCount == 0) {
@@ -558,14 +572,15 @@ class StockfishUciEngine(private val context: Context) {
         var sentStop = false
         try {
             pendingWasmBestMoves++
-            wasmEngine.sendCommand("go movetime $clampedMovetime")
+            wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
 
             val pvMap = HashMap<Int, EngineLine>()
             val turnSign = if (pos.whiteToMove) 1 else -1
             var bestMove: String? = null
             var gotBestMove = false
-            val timeoutAt = System.currentTimeMillis() + clampedMovetime + 2800L
+            val timeoutAt = System.currentTimeMillis() + if (continuous) 86_400_000L else clampedMovetime + 2800L
 
+            var lastUpdateAt = 0L
             while (System.currentTimeMillis() < timeoutAt) {
                 if (!sentStop && reqGen != generation.get()) {
                     wasmEngine.sendCommand("stop")
@@ -581,6 +596,11 @@ class StockfishUciEngine(private val context: Context) {
                             val parsed = parseInfoLine(pos, line, turnSign)
                             if (parsed != null) {
                                 pvMap[parsed.rank] = parsed
+                                val now = System.currentTimeMillis()
+                                if (onUpdate != null && now - lastUpdateAt >= 250L && reqGen == generation.get()) {
+                                    lastUpdateAt = now
+                                    onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
+                                }
                             }
                         } else if (line.startsWith("bestmove ")) {
                             pendingWasmBestMoves = (pendingWasmBestMoves - 1).coerceAtLeast(0)
