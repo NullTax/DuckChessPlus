@@ -1467,6 +1467,10 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         val occScores = FloatArray(64)
         val fillLabs = FloatArray(64 * 3)
         val labBuf = FloatArray(step * step * 3)
+        // Convert the entire 384x384 canonical frame with one JNI crossing. The native
+        // loop avoids hundreds of thousands of Kotlin LUT calls; the converter falls back
+        // to the original lookup-table implementation when Rust is unavailable.
+        val labPixels = CieLabConverter.rgbPixelsToLab(canonical)
 
         // Reusable zero-boxing primitive scratch buffers
         val bgBgr = FloatArray(3)
@@ -1527,8 +1531,10 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 for (dx in 0 until step) {
                     val gx = x0 + dx
                     val off = (dy * step + dx) * 3
-                    val c = canonical[gy * BOARD_SIZE + gx]
-                    CieLabConverter.rgbToLab(c, labBuf, off)
+                    val pixelLabOff = (gy * BOARD_SIZE + gx) * 3
+                    labBuf[off] = labPixels[pixelLabOff]
+                    labBuf[off + 1] = labPixels[pixelLabOff + 1]
+                    labBuf[off + 2] = labPixels[pixelLabOff + 2]
                     val unmasked = arrowMask == null || !arrowMask[gy * BOARD_SIZE + gx]
                     if (!unmasked) continue
 
