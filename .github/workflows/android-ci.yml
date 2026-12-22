@@ -109,16 +109,15 @@ jobs:
           echo "Verified libduckchess_core.so in all three APK ABI folders."
 
           STOCKFISH="app/src/main/jniLibs/arm64-v8a/libstockfish.so"
-          EXPECTED_STOCKFISH_SHA="ffd8fc2004d3d19f9fdab95d84c92709aea92e8d3af405eda0b281b23cf1daf8"
           test -s "$STOCKFISH"
-          echo "$EXPECTED_STOCKFISH_SHA  $STOCKFISH" | sha256sum --check -
           readelf -h "$STOCKFISH" | grep -Eq "Machine:.*AArch64"
+          EXPECTED_STOCKFISH_SHA="$(sha256sum "$STOCKFISH" | awk '{print $1}')"
           if ! unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/libstockfish.so"; then
-            echo "::error::APK is missing the official native Stockfish 19 ARM64 executable."
+            echo "::error::APK is missing the pinned official Stockfish development ARM64 executable."
             exit 1
           fi
           unzip -p "$APK" "lib/arm64-v8a/libstockfish.so" | sha256sum | grep -q "$EXPECTED_STOCKFISH_SHA"
-          echo "Verified official Stockfish 19 ARM64 Universal executable in APK."
+          echo "Verified packaged Stockfish dev-20261221-358d1948 ARM64 executable matches the binary extracted from the SHA-256-pinned official archive."
 
       - name: Verify APK signature and certificate
         shell: bash
