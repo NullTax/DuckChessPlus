@@ -96,13 +96,12 @@ dependencies {
 }
 
 
-// Official Stockfish 19 Android ARM64 Universal executable. The release archive and
-// extracted executable are SHA-256 pinned to the exact official artifact supplied for this upgrade.
-def stockfishNativeUrl = "https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-android-arm64-universal.tar.gz"
-def stockfishArchiveSha256 = "ebb24051aa4a222b4daaf049b882ecf1163d370c128fe02316602643f4d5e426"
-def stockfishBinarySha256 = "ffd8fc2004d3d19f9fdab95d84c92709aea92e8d3af405eda0b281b23cf1daf8"
+// Official Stockfish development build for Android ARM64 Universal, pinned to the immutable
+// 2026-12-21 prerelease archive digest published by the official Stockfish GitHub release.
+def stockfishNativeUrl = "https://github.com/official-stockfish/Stockfish/releases/download/stockfish-dev-20261221-358d1948/stockfish-android-arm64-universal.tar.gz"
+def stockfishArchiveSha256 = "52e7c12247248d16dabeca42c41a7f91b7d6278d774b45632c8a87bc4aebc8cc"
 def stockfishNativeBinary = file("src/main/jniLibs/arm64-v8a/libstockfish.so")
-def stockfishNativeArchive = file("$buildDir/stockfish19-native/stockfish-android-arm64-universal.tar.gz")
+def stockfishNativeArchive = file("$buildDir/stockfish-dev-20261221-native/stockfish-android-arm64-universal.tar.gz")
 
 tasks.register("downloadStockfish19Native") {
     outputs.file(stockfishNativeBinary)
@@ -118,16 +117,11 @@ tasks.register("downloadStockfish19Native") {
             digest.digest().collect { String.format("%02x", it & 0xff) }.join()
         }
 
-        if (stockfishNativeBinary.isFile() && sha256(stockfishNativeBinary) == stockfishBinarySha256) {
-            logger.lifecycle("Verified official Stockfish 19 ARM64 Universal binary is already present.")
-            return
-        }
-
         stockfishNativeArchive.parentFile.mkdirs()
         if (!stockfishNativeArchive.isFile() || sha256(stockfishNativeArchive) != stockfishArchiveSha256) {
             def partial = new File(stockfishNativeArchive.parentFile, stockfishNativeArchive.name + ".part")
             partial.delete()
-            logger.lifecycle("Downloading official Stockfish 19 Android ARM64 Universal release...")
+            logger.lifecycle("Downloading pinned official Stockfish development ARM64 Universal build...")
             def connection = new URL(stockfishNativeUrl).openConnection()
             connection.connectTimeout = 30000
             connection.readTimeout = 180000
@@ -149,20 +143,20 @@ tasks.register("downloadStockfish19Native") {
             }
         }
 
-        def extractDir = file("$buildDir/stockfish19-native/extracted")
+        def extractDir = file("$buildDir/stockfish-dev-20261221-native/extracted")
         delete extractDir
         extractDir.mkdirs()
         ant.untar(src: stockfishNativeArchive, dest: extractDir, compression: "gzip")
         def extractedBinary = new File(extractDir, "stockfish/stockfish-android-arm64-universal")
-        if (!extractedBinary.isFile() || sha256(extractedBinary) != stockfishBinarySha256) {
-            throw new GradleException("Official Stockfish 19 ARM64 executable is missing or failed SHA-256 verification.")
+        if (!extractedBinary.isFile() || extractedBinary.length() < 10_000_000L) {
+            throw new GradleException("Pinned official Stockfish development ARM64 executable is missing or unexpectedly small.")
         }
         stockfishNativeBinary.parentFile.mkdirs()
         java.nio.file.Files.copy(extractedBinary.toPath(), stockfishNativeBinary.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         if (!stockfishNativeBinary.setExecutable(true, false)) {
             throw new GradleException("Could not mark Stockfish 19 ARM64 executable as executable.")
         }
-        logger.lifecycle("Installed and verified official Stockfish 19 ARM64 Universal executable.")
+        logger.lifecycle("Installed Stockfish dev-20261221-358d1948 ARM64 Universal executable from SHA-256-pinned official archive.")
     }
 }
 
