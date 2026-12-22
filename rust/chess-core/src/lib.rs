@@ -1,4 +1,4 @@
-use jni::objects::{JClass, JFloatArray, JIntArray, JString};
+use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jchar, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::OnceLock;
@@ -1253,6 +1253,259 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFindExa
     }
     let out=match env.new_int_array(values.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
     if env.set_int_array_region(&out,0,&values).is_err(){return std::ptr::null_mut();}
+    out.into_raw()
+}
+
+
+const VISION_BOARD_SIZE:usize=384;
+const VISION_STEP:usize=48;
+const VISION_SIG:usize=36;
+const VISION_SIG_AREA:usize=VISION_SIG*VISION_SIG;
+const VISION_SIG_STRIDE:usize=VISION_SIG_AREA*2;
+const VISION_CANONICAL_PIXELS:usize=VISION_BOARD_SIZE*VISION_BOARD_SIZE;
+
+fn median_values(values:&mut [f32])->f32 {
+    if values.is_empty(){return 0.0;}
+    values.sort_by(f32::total_cmp);
+    let mid=values.len()/2;
+    if values.len()%2==0 {0.5*(values[mid-1]+values[mid])} else {values[mid]}
+}
+fn vision_sample_background(
+    canonical:&[i32],mask:&[u8],square:usize,out_bgr:&mut [f32;3],
+    bbuf:&mut [f32],gbuf:&mut [f32],rbuf:&mut [f32]
+)->usize {
+    let y0=(square/8)*VISION_STEP;
+    let x0=(square%8)*VISION_STEP;
+    let top_dy_start=(3*VISION_STEP)/48;
+    let top_dy_end=(6*VISION_STEP)/48;
+    let top_dx_start=(10*VISION_STEP)/48;
+    let top_dx_end=(37*VISION_STEP)/48;
+    let side_dy_start=(12*VISION_STEP)/48;
+    let side_dy_end=(30*VISION_STEP)/48;
+    let left_dx_start=(3*VISION_STEP)/48;
+    let left_dx_end=(6*VISION_STEP)/48;
+    let right_dx_start=(41*VISION_STEP)/48;
+    let right_dx_end=(44*VISION_STEP)/48;
+    let mut collect=|ignore_mask:bool|->usize {
+        let mut count=0usize;
+        for dy in top_dy_start..=top_dy_end {
+            let row=(y0+dy)*VISION_BOARD_SIZE+x0;
+            for dx in top_dx_start..=top_dx_end {
+                let idx=row+dx;
+                if !ignore_mask&&!mask.is_empty()&&mask[idx]!=0{continue;}
+                let c=canonical[idx] as u32;
+                bbuf[count]=(c&255) as f32;gbuf[count]=((c>>8)&255) as f32;rbuf[count]=((c>>16)&255) as f32;
+                count+=1;
+            }
+        }
+        for dy in side_dy_start..=side_dy_end {
+            let row=(y0+dy)*VISION_BOARD_SIZE+x0;
+            for dx in left_dx_start..=left_dx_end {
+                let idx=row+dx;
+                if !ignore_mask&&!mask.is_empty()&&mask[idx]!=0{continue;}
+                let c=canonical[idx] as u32;
+                bbuf[count]=(c&255) as f32;gbuf[count]=((c>>8)&255) as f32;rbuf[count]=((c>>16)&255) as f32;
+                count+=1;
+            }
+            for dx in right_dx_start..=right_dx_end {
+                let idx=row+dx;
+                if !ignore_mask&&!mask.is_empty()&&mask[idx]!=0{continue;}
+                let c=canonical[idx] as u32;
+                bbuf[count]=(c&255) as f32;gbuf[count]=((c>>8)&255) as f32;rbuf[count]=((c>>16)&255) as f32;
+                count+=1;
+            }
+        }
+        count
+    };
+    let mut n=collect(false);
+    let unmasked=n;
+    if n<6&&!mask.is_empty(){n=collect(true);}
+    if n==0 {out_bgr[0]=128.0;out_bgr[1]=128.0;out_bgr[2]=128.0;return 0;}
+    out_bgr[0]=median_values(&mut bbuf[..n]);
+    out_bgr[1]=median_values(&mut gbuf[..n]);
+    out_bgr[2]=median_values(&mut rbuf[..n]);
+    unmasked
+}
+fn vision_extract_color_features(
+    canonical:&[i32],signature_data:&[f32],mask:&[u8]
+)->Option<[f32;256]> {
+    if canonical.len()!=VISION_CANONICAL_PIXELS || signature_data.len()!=64*VISION_SIG_STRIDE ||
+       (!mask.is_empty()&&mask.len()!=VISION_CANONICAL_PIXELS){return None;}
+    let mut labs=vec![0.0f32;VISION_CANONICAL_PIXELS*3];
+    for (i,p) in canonical.iter().copied().enumerate() {
+        let lab=argb_to_lab(p);
+        labs[i*3]=lab[0];labs[i*3+1]=lab[1];labs[i*3+2]=lab[2];
+    }
+    let mut output=[0.0f32;256];
+    let margin=std::cmp::max(5,VISION_STEP/6);
+    let center_px=(VISION_STEP-1) as f32*0.5;
+    let dot_inner_r2=(6.8*VISION_STEP as f32/48.0).powi(2);
+    let ring_min_r2=(8.5*VISION_STEP as f32/48.0).powi(2);
+    let ring_max_r2=(16.5*VISION_STEP as f32/48.0).powi(2);
+    let sig_center=(VISION_SIG-1) as f32*0.5;
+    let max_scan_pts=(VISION_SIG-8)*(VISION_SIG-8);
+    for idx in 0..64 {
+        let y0=(idx/8)*VISION_STEP;
+        let x0=(idx%8)*VISION_STEP;
+        let sig_base=idx*VISION_SIG_STRIDE;
+        let sig=&signature_data[sig_base..sig_base+VISION_SIG_STRIDE];
+        let mut bg_bgr=[0.0f32;3];
+        let mut bg_b=vec![0.0f32;320];let mut bg_g=vec![0.0f32;320];let mut bg_r=vec![0.0f32;320];
+        vision_sample_background(canonical,mask,idx,&mut bg_bgr,&mut bg_b,&mut bg_g,&mut bg_r);
+        let bg_rgb=((bg_bgr[2].round().clamp(0.0,255.0) as u32)<<16)|
+            ((bg_bgr[1].round().clamp(0.0,255.0) as u32)<<8)|
+            (bg_bgr[0].round().clamp(0.0,255.0) as u32);
+        let bg_lab=argb_to_lab(bg_rgb as i32);
+        let mut lab_buf=vec![0.0f32;VISION_STEP*VISION_STEP*3];
+        let mut diffs=Vec::<f32>::with_capacity(VISION_STEP*VISION_STEP);
+        let(mut center_total,mut center_fg,mut ring_total,mut ring_fg,mut ring_strong_fg)=(0usize,0usize,0usize,0usize,0usize);
+        for dy in 0..VISION_STEP {
+            let gy=y0+dy;let rdy=dy as f32-center_px;
+            for dx in 0..VISION_STEP {
+                let gx=x0+dx;
+                let off=(dy*VISION_STEP+dx)*3;
+                let p_off=(gy*VISION_BOARD_SIZE+gx)*3;
+                lab_buf[off]=labs[p_off];lab_buf[off+1]=labs[p_off+1];lab_buf[off+2]=labs[p_off+2];
+                let pix_idx=gy*VISION_BOARD_SIZE+gx;
+                if !mask.is_empty()&&mask[pix_idx]!=0{continue;}
+                let dl=lab_buf[off]-bg_lab[0];let da=lab_buf[off+1]-bg_lab[1];let db=lab_buf[off+2]-bg_lab[2];
+                let de=(dl*dl+da*da+db*db).sqrt();
+                if dy>=margin&&dy<VISION_STEP-margin&&dx>=margin&&dx<VISION_STEP-margin{diffs.push(de);}
+                let rdx=dx as f32-center_px;let r2=rdx*rdx+rdy*rdy;
+                if r2<=dot_inner_r2 {
+                    center_total+=1;if de>=12.0{center_fg+=1;}
+                } else if r2>=ring_min_r2&&r2<=ring_max_r2 {
+                    ring_total+=1;if de>=12.0{ring_fg+=1;}if de>=18.0{ring_strong_fg+=1;}
+                }
+            }
+        }
+        diffs.sort_by(f32::total_cmp);
+        let p80=if diffs.is_empty(){0.0}else{diffs[((diffs.len() as f32*0.80) as usize).min(diffs.len()-1)]};
+        let mut edge_sum=0.0f32;
+        for k in VISION_SIG_AREA..VISION_SIG_STRIDE{edge_sum+=sig[k];}
+        let mut raw_occ=p80*0.02+(edge_sum/VISION_SIG_AREA as f32)*2.5;
+        if center_total>=32&&ring_total>=120&&center_fg>=6 {
+            let ring_frac=ring_fg as f32/ring_total as f32;
+            if ring_frac<0.035&&ring_strong_fg<=4 {
+                let mut re=0.0f32;let mut rc=0usize;
+                for sy in 3..VISION_SIG-3 {let sdy=sy as f32-sig_center;
+                    for sx in 3..VISION_SIG-3 {let sdx=sx as f32-sig_center;let sr2=sdx*sdx+sdy*sdy;
+                        if sr2>=48.0&&sr2<=185.0 {re+=sig[VISION_SIG_AREA+sy*VISION_SIG+sx];rc+=1;}
+                    }
+                }
+                if rc>0&&re/rc as f32<0.035{raw_occ=raw_occ.min(0.02);}
+            }
+        }
+        output[idx]=raw_occ;
+
+        let mut inner_edges=Vec::<f32>::with_capacity(max_scan_pts);
+        for sy in 4..VISION_SIG-4 {for sx in 4..VISION_SIG-4 {
+            inner_edges.push(sig[VISION_SIG_AREA+sy*VISION_SIG+sx]);
+        }}
+        inner_edges.sort_by(f32::total_cmp);
+        let p82=if inner_edges.is_empty(){0.0}else{inner_edges[((inner_edges.len() as f32*0.82) as usize).min(inner_edges.len()-1)]};
+        let threshold=0.14f32.max(p82*0.55);
+        let(mut scan_l,mut scan_a,mut scan_b,mut scan_diff)=(Vec::<f32>::with_capacity(max_scan_pts),Vec::<f32>::with_capacity(max_scan_pts),Vec::<f32>::with_capacity(max_scan_pts),Vec::<f32>::with_capacity(max_scan_pts));
+        for sy in 4..VISION_SIG-4 {
+            let mut first=-1i32;let mut last=-1i32;
+            for sx in 4..VISION_SIG-4 {
+                if sig[VISION_SIG_AREA+sy*VISION_SIG+sx]>=threshold {
+                    if first<0{first=sx as i32;}last=sx as i32;
+                }
+            }
+            if first<0||last-first<5{continue;}
+            let dy=(((sy as f32+0.5)*VISION_STEP as f32/VISION_SIG as f32) as usize).min(VISION_STEP-1);
+            for sx in (first as usize+2)..(last as usize-1) {
+                let dx=(((sx as f32+0.5)*VISION_STEP as f32/VISION_SIG as f32) as usize).min(VISION_STEP-1);
+                let pix_idx=(y0+dy)*VISION_BOARD_SIZE+x0+dx;
+                if !mask.is_empty()&&mask[pix_idx]!=0{continue;}
+                let off=(dy*VISION_STEP+dx)*3;
+                let l=lab_buf[off];let a=lab_buf[off+1];let b=lab_buf[off+2];
+                let dl=l-bg_lab[0];let da=a-bg_lab[1];let db=b-bg_lab[2];
+                scan_l.push(l);scan_a.push(a);scan_b.push(b);scan_diff.push((dl*dl+da*da+db*db).sqrt());
+            }
+        }
+        let scan_count=scan_l.len();
+        let mut med_scan=p80;
+        if scan_count>0 {
+            let mut tmp=scan_diff.clone();
+            med_scan=median_values(&mut tmp);
+        }
+        let fg_thr=12.0f32.max(0.32*p80.min(med_scan));
+        let mut fg_l=Vec::<f32>::with_capacity(max_scan_pts);
+        let mut fg_a=Vec::<f32>::with_capacity(max_scan_pts);
+        let mut fg_b=Vec::<f32>::with_capacity(max_scan_pts);
+        if med_scan>=12.0 {
+            for i in 0..scan_count {
+                if scan_diff[i]>=fg_thr {fg_l.push(scan_l[i]);fg_a.push(scan_a[i]);fg_b.push(scan_b[i]);}
+            }
+        }
+        let fg_count=fg_l.len();
+        if fg_count<6||(scan_count>=16&&fg_count<(scan_count as f32*0.45) as usize) {
+            if scan_count>=10 {
+                fg_l=scan_l.clone();fg_a=scan_a.clone();fg_b=scan_b.clone();
+            } else {
+                fg_l.clear();fg_a.clear();fg_b.clear();
+                let p_start=(14*VISION_STEP)/48;let p_end=(34*VISION_STEP)/48;
+                for dy in (p_start..p_end).step_by(2) {for dx in (p_start..p_end).step_by(2) {
+                    let pix_idx=(y0+dy)*VISION_BOARD_SIZE+x0+dx;
+                    if !mask.is_empty()&&mask[pix_idx]!=0{continue;}
+                    let off=(dy*VISION_STEP+dx)*3;let l=lab_buf[off];let a=lab_buf[off+1];let b=lab_buf[off+2];
+                    let dl=l-bg_lab[0];let da=a-bg_lab[1];let db=b-bg_lab[2];
+                    if (dl*dl+da*da+db*db).sqrt()>=12.0 {fg_l.push(l);fg_a.push(a);fg_b.push(b);}
+                }}
+                if fg_l.len()<6 {
+                    fg_l.clear();fg_a.clear();fg_b.clear();
+                    for dy in (p_start..p_end).step_by(2) {for dx in (p_start..p_end).step_by(2) {
+                        let off=(dy*VISION_STEP+dx)*3;fg_l.push(lab_buf[off]);fg_a.push(lab_buf[off+1]);fg_b.push(lab_buf[off+2]);
+                    }}
+                }
+            }
+        }
+        // Match Kotlin's stable insertion sort by lightness.
+        for i in 1..fg_l.len() {
+            let kl=fg_l[i];let ka=fg_a[i];let kb=fg_b[i];let mut j=i as isize-1;
+            while j>=0&&fg_l[j as usize]>kl {
+                let k=j as usize;fg_l[k+1]=fg_l[k];fg_a[k+1]=fg_a[k];fg_b[k+1]=fg_b[k];j-=1;
+            }
+            let k=(j+1) as usize;fg_l[k]=kl;fg_a[k]=ka;fg_b[k]=kb;
+        }
+        let n=fg_l.len();
+        if n>0 {
+            let lo=((n as f32*0.45) as usize).min(n-1);
+            let hi=((n as f32*0.78) as usize).max(lo+1).clamp(lo+1,n.max(1));
+            let(mut sl,mut sa,mut sb)=(0.0f32,0.0f32,0.0f32);
+            for k in lo..hi {sl+=fg_l[k];sa+=fg_a[k];sb+=fg_b[k];}
+            let den=(hi-lo).max(1) as f32;
+            output[64+idx*3]=sl/den;output[64+idx*3+1]=sa/den;output[64+idx*3+2]=sb/den;
+        }
+    }
+    Some(output)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeExtractBoardColorFeatures(
+    mut env:JNIEnv<'_>,_class:JClass,canonical:JIntArray,signatures:JObjectArray,arrow_mask:JBooleanArray
+)->jfloatArray {
+    if (env.get_array_length(&canonical).unwrap_or(-1) as usize)!=VISION_CANONICAL_PIXELS ||
+       (env.get_array_length(&signatures).unwrap_or(-1) as usize)!=64 {return std::ptr::null_mut();}
+    let mut pixels=vec![0i32;VISION_CANONICAL_PIXELS];
+    if env.get_int_array_region(&canonical,0,&mut pixels).is_err(){return std::ptr::null_mut();}
+    let mut signature_data=vec![0.0f32;64*VISION_SIG_STRIDE];
+    for i in 0..64 {
+        let obj=match env.get_object_array_element(&signatures,i as i32){Ok(v)=>v,Err(_)=>return std::ptr::null_mut()};
+        let sig=JFloatArray::from(obj);
+        if (env.get_array_length(&sig).unwrap_or(-1) as usize)!=VISION_SIG_STRIDE{return std::ptr::null_mut();}
+        let start=i*VISION_SIG_STRIDE;
+        if env.get_float_array_region(&sig,0,&mut signature_data[start..start+VISION_SIG_STRIDE]).is_err(){return std::ptr::null_mut();}
+    }
+    let mask_len=env.get_array_length(&arrow_mask).unwrap_or(-1);
+    if mask_len!=0&&mask_len as usize!=VISION_CANONICAL_PIXELS{return std::ptr::null_mut();}
+    let mut mask=vec![0u8;mask_len.max(0) as usize];
+    if !mask.is_empty()&&env.get_boolean_array_region(&arrow_mask,0,&mut mask).is_err(){return std::ptr::null_mut();}
+    let Some(result)=vision_extract_color_features(&pixels,&signature_data,&mask) else{return std::ptr::null_mut();};
+    let out=match env.new_float_array(result.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_float_array_region(&out,0,&result).is_err(){return std::ptr::null_mut();}
     out.into_raw()
 }
 

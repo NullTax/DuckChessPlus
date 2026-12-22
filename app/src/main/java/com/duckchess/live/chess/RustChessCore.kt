@@ -61,6 +61,26 @@ internal object RustChessCore {
         }
     }
 
+    fun extractBoardColorFeatures(
+        canonical: IntArray,
+        signatures: Array<FloatArray>,
+        arrowMask: BooleanArray?
+    ): FloatArray? {
+        if (!available || canonical.size != 384 * 384 || signatures.size != 64 ||
+            signatures.any { it.size != 36 * 36 * 2 } ||
+            (arrowMask != null && arrowMask.size != canonical.size)) return null
+        return try {
+            nativeExtractBoardColorFeatures(canonical, signatures, arrowMask ?: BooleanArray(0))
+                .takeIf { it.size == 256 }
+        } catch (_: NullPointerException) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun findExactPaths(
         board: CharArray,
         whiteToMove: Boolean,
@@ -210,6 +230,11 @@ internal object RustChessCore {
             null
         }
     }
+
+    @JvmStatic
+    private external fun nativeExtractBoardColorFeatures(
+        canonical: IntArray, signatures: Array<FloatArray>, arrowMask: BooleanArray
+    ): FloatArray
 
     @JvmStatic
     private external fun nativeFindExactPaths(

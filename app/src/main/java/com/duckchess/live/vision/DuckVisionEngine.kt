@@ -1462,6 +1462,12 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         sigs: Array<FloatArray>,
         arrowMask: BooleanArray?
     ): ColorFeatures {
+        RustChessCore.extractBoardColorFeatures(canonical, sigs, arrowMask)?.let { native ->
+            if (native.size == 256) {
+                return ColorFeatures(native.copyOfRange(0, 64), native.copyOfRange(64, 256))
+            }
+        }
+
         val step = BOARD_SIZE / 8 // 48
         val margin = max(5, step / 6)
         val occScores = FloatArray(64)
