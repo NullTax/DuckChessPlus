@@ -744,7 +744,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 for (classIndex in 0 until MAX_PROTO_CLASSES) {
                     val ch = packedClasses[classIndex]
                     if (ch == 0 || ch == '.'.code || packedCounts[classIndex] == 0) continue
-                    val d = nativeRecognition[1 + 64 + visIdx * MAX_PROTO_CLASSES + classIndex]
+                    val d = nativeRecognition[1 + 64 + 64 + visIdx * MAX_PROTO_CLASSES + classIndex]
                     if (d.isFinite() && d < Float.MAX_VALUE) sqClassDists[sq][ch.toChar()] = d
                 }
             }

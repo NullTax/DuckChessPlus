@@ -1773,6 +1773,7 @@ fn classify_piece_signatures_rust(
         else if ch!=b'.'&&ch.is_ascii_lowercase(){black.push(*c);}
     }
     let mut result=vec![0.0f32;1+64+64+64*13];
+    result[1+64+64..].fill(f32::MAX);
     let mut conf_sum=0.0f32;
     for vis in 0..64 {
         let row=vis/8;let col=vis%8;
@@ -1805,7 +1806,7 @@ fn classify_piece_signatures_rust(
             }
             let label=class_codes[c] as u8;
             if label!=b'.' {
-                result[1+64+vis*13+c]=class_min;
+                result[1+64+64+vis*13+c]=class_min;
             }
             if class_min<best_dist {
                 second_dist=best_dist;best_dist=class_min;best_class=label as f32;
@@ -2096,6 +2097,28 @@ mod tests {
         let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false).unwrap();
         assert_eq!(result[1],b'P' as u8 as f32);
         assert_eq!(result.len(),1+64+64+64*13);
+    }
+
+
+    #[test]
+    fn rust_prototype_matcher_keeps_distance_matrix_separate_from_confidence() {
+        let mut sig=vec![0.0f32;64*2592];
+        let mut codes=vec![0i32;13];let mut counts=vec![0i32;13];
+        let mut protos=vec![0.0f32;13*8*2592];
+        codes[0]=b'.' as i32;codes[1]=b'P' as i32;codes[7]=b'p' as i32;
+        counts[0]=1;counts[1]=1;counts[7]=1;
+        for i in 0..2592 {
+            protos[8*2592+i]=if i<1296{0.15}else{0.8};
+            protos[7*8*2592+i]=if i<1296{0.85}else{0.2};
+            sig[i]=protos[8*2592+i];
+        }
+        let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false).unwrap();
+        let confidence=result[1+64];
+        let piece_distance=result[1+64+64+1];
+        let enemy_distance=result[1+64+64+7];
+        assert!(confidence.is_finite()&&confidence>=0.0&&confidence<=1.0);
+        assert!(piece_distance.abs()<1e-7);
+        assert!(enemy_distance>piece_distance);
     }
 
 }
