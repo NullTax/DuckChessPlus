@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android%207.0--15%2B-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Language](https://img.shields.io/badge/Kotlin-1.9%2B-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%2FFull-black?style=flat-square)
-![Release](https://img.shields.io/badge/Version-v2.4-D9FF61?style=flat-square)
+![Release](https://img.shields.io/badge/Version-v2.7-D9FF61?style=flat-square)
 
 </div>
 
