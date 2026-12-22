@@ -9,11 +9,13 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.8-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.9-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
+>
+> **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
 
 ## Download
 
@@ -27,6 +29,37 @@ The universal release package is approximately **100 MB** when it includes the o
 
 ---
 
+## New in v2.9
+
+- **Full-strength search selection:** Maximum and Ultra now prefer the official Stockfish 19 Full native engine on ARM64, even when the saved engine selector is set to Lite. If native execution is unavailable, the WebView fallback also prefers the Full WASM package when it has been installed.
+- **Live search on both turns:** Maximum and Ultra continuously analyze the current position whether White or Black is to move. The HUD continues updating depth and evaluation while waiting for the opponent, and retains only a separately validated premove instead of displaying the opponent's best move as yours.
+- **Expanded Rust vision path:** Added batched native sRGB-to-CIE-LAB conversion and native material-conservation repair to the existing hybrid recognition pipeline.
+- **Fused Rust position assessment:** Added a single JNI operation that returns both attack maps and the structural plausibility result for a board.
+
+## Changes in v2.9
+
+- **Maximum and Ultra CPU profile:** Both request up to all logical processors reported by Android, capped at 16. The actual performance still depends on device scheduling, cooling, and thermal limits.
+- **Adaptive native hash:** Maximum targets 55% of the Android memory-class value; Ultra targets 70%. The selected value is bounded by a reserve-aware ceiling and a 1,024 MB maximum. This is an allocation request, not a guarantee that the OS can keep the entire table resident.
+- **Best-line search:** Maximum and Ultra use `MultiPV = 1`, leaving the engine's search resources focused on the principal variation.
+- **Persistent search state:** Threads and Hash are only reconfigured when the selected profile changes. Reapplying Hash for every newly recognized position is avoided so Stockfish can retain useful transposition-table data between searches.
+- **Unlimited live analysis:** Continuous UCI searches have no fixed 24-hour cutoff. They stop when a newer position/settings request or an explicit service stop supersedes them. A 45-second no-output watchdog remains as an emergency recovery guard for a stalled engine.
+
+## Fixes in v2.9
+
+- **Opponent-turn live updates:** Maximum and Ultra no longer discard intermediate analysis while waiting for the opponent. Evaluation and depth continue updating; any displayed premove is kept separate and is never inferred from the opponent's candidate move.
+- **Full fallback selection:** The WebView engine now honors the Full-engine preference requested by Maximum and Ultra and uses the downloaded Full WASM files when available.
+- **Avoid repeated hash resets:** Unchanged CPU/hash settings are not resent for every new board position, avoiding unnecessary transposition-table resizing and lost search reuse.
+
+## Improvements and extra behavior in v2.9
+
+- Both sides of the same live game receive continuous, streaming analysis in Maximum and Ultra.
+- A new trusted board position replaces the previous search; stale output from an old position remains guarded by the request-generation and FEN checks.
+- Rust now performs bulk CIE-LAB conversion for the canonical board image in one JNI call, with the original Kotlin lookup-table converter retained as a fallback.
+- Rust now performs the constrained army-material repair used when a visual misclassification creates impossible piece counts. Kotlin retains its original repair path when the native library is unavailable.
+- Rust now combines White and Black attack-map generation with the structural board-plausibility result, reducing repeated JNI calls for a single `ChessPosition`.
+- Native recognition and chess-position functions remain optional accelerators; Kotlin fallback and the Stockfish search engine remain in place.
+
+---
 ## New in v2.8
 
 - **Continuous-search reliability safeguards:** Added native and WASM inactivity detection for Maximum and Ultra continuous analysis.
@@ -117,7 +150,7 @@ The Teaching Elo slider and thinking level are separate controls. The slider is 
 | **Maximum** | Continuous unrestricted search on the player's turn; one principal variation | Up to 8 native threads; adaptive native hash 64–256 MB |
 | **Ultra** | Continuous unrestricted search on the player's turn; one principal variation | Up to 12 native threads; adaptive native hash 128–878 MB |
 
-The **3200** slider endpoint is a UI strength setting, not a claim that the engine is rated 3200 Elo. Maximum and Ultra remove the Teaching Elo handicap and request unrestricted search. WASM is single-threaded and capped at 128 MB. Deep continuous analysis can increase battery use and device temperature.
+The **3200** slider endpoint is a UI strength setting, not a claim that the engine is rated 3200 Elo. Maximum and Ultra remove the Teaching Elo handicap and request unrestricted search. WASM is single-threaded and capped at 128 MB. On supported ARM64 devices, Maximum and Ultra prefer the native Full engine; on other devices, capability depends on whether the Full WASM fallback is installed. Deep continuous analysis can increase battery use and device temperature, and thermal throttling can reduce sustained performance.
 
 ---
 
@@ -138,7 +171,7 @@ The **3200** slider endpoint is a UI strength setting, not a claim that the engi
 
 ## Rust hybrid core
 
-The Rust library is in `rust/chess-core` and is accessed from Kotlin through JNI. It handles selected position-validation, movement-geometry, and attack-map tasks. Kotlin fallback remains available when the native library cannot load. This is an incremental hybrid component, not a complete legal-move implementation or chess search engine; Stockfish remains responsible for search and move selection.
+The Rust library is in `rust/chess-core` and is accessed from Kotlin through JNI. It handles selected position-validation, movement-geometry, fused White/Black attack-map generation, batched sRGB-to-CIE-LAB image conversion, and constrained material-repair work used by board recognition. Kotlin fallback remains available when the native library cannot load. This is an incremental hybrid component, not a complete legal-move implementation or chess search engine; Stockfish remains responsible for search and move selection.
 
 ## Inherited project functionality
 
