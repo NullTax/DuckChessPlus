@@ -4,6 +4,12 @@ package com.duckchess.live.chess
  * Rust-backed move-geometry verifier. Kotlin retains a fallback for unsupported devices
  * and JVM unit tests where the Android native library is not loaded.
  */
+internal data class RustPositionAnalysis(
+    val whiteAttacks: Long,
+    val blackAttacks: Long,
+    val plausible: Boolean
+)
+
 internal object RustChessCore {
     private val available: Boolean = try {
         System.loadLibrary("duckchess_core")
@@ -35,13 +41,44 @@ internal object RustChessCore {
     }
 
     fun attackMap(board: CharArray, byWhite: Boolean): Long? {
+        val analysis = analyzePosition(board) ?: return null
+        return if (byWhite) analysis.whiteAttacks else analysis.blackAttacks
+    }
+
+    fun analyzePosition(board: CharArray): RustPositionAnalysis? {
         if (!available || board.size != 64) return null
         return try {
-            nativeAttackMap(board.concatToString(), byWhite)
+            val result = nativeAnalyzePosition(board.concatToString())
+            if (result.size < 3) null else RustPositionAnalysis(
+                whiteAttacks = result[0],
+                blackAttacks = result[1],
+                plausible = result[2] != 0L
+            )
         } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
             null
         }
     }
+
+    fun repairMaterialOverflow(board: CharArray, costs: FloatArray): CharArray? {
+        if (!available || board.size != 64 || costs.size != 64 * 13) return null
+        return try {
+            nativeRepairMaterialOverflow(board.concatToString(), costs)
+                .takeIf { it.length == 64 }
+                ?.toCharArray()
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
+    @JvmStatic
+    private external fun nativeAnalyzePosition(board: String): LongArray
+
+    @JvmStatic
+    private external fun nativeRepairMaterialOverflow(board: String, costs: FloatArray): String
 
     @JvmStatic
     private external fun nativeIsPlausiblePosition(board: String): Boolean
