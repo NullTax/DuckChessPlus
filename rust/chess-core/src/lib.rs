@@ -1,4 +1,4 @@
-use jni::objects::{JClass, JFloatArray, JString};
+use jni::objects::{JClass, JFloatArray, JIntArray, JString};
 use jni::sys::{jboolean, jint, jchar, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -362,6 +362,75 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairM
     }
 }
 
+
+fn srgb_to_linear(channel: u8) -> f32 {
+    let value = channel as f32 / 255.0;
+    if value <= 0.04045 { value / 12.92 }
+    else { ((value + 0.055) / 1.055).powf(2.4) }
+}
+
+fn lab_curve(value: f32) -> f32 {
+    if value > 0.008856 { value.cbrt() }
+    else { 7.787 * value + 16.0 / 116.0 }
+}
+
+fn argb_to_lab(argb: i32) -> [f32; 3] {
+    let pixel = argb as u32;
+    let r = srgb_to_linear(((pixel >> 16) & 0xff) as u8);
+    let g = srgb_to_linear(((pixel >> 8) & 0xff) as u8);
+    let b = srgb_to_linear((pixel & 0xff) as u8);
+
+    // Match CieLabConverter's D65 sRGB -> XYZ normalization and OpenCV-compatible scaling.
+    let x = (0.412453 * r + 0.357580 * g + 0.180423 * b) / 0.950456;
+    let y = 0.212671 * r + 0.715160 * g + 0.072169 * b;
+    let z = (0.019334 * r + 0.119193 * g + 0.950227 * b) / 1.088754;
+    let fx = lab_curve(x);
+    let fy = lab_curve(y);
+    let fz = lab_curve(z);
+    let l_star = if y > 0.008856 { 116.0 * fy - 16.0 } else { 903.3 * y };
+    let a_star = 500.0 * (fx - fy);
+    let b_star = 200.0 * (fy - fz);
+    [
+        (l_star * 2.55).clamp(0.0, 255.0),
+        (a_star + 128.0).clamp(0.0, 255.0),
+        (b_star + 128.0).clamp(0.0, 255.0),
+    ]
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRgbToLabBatch(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    pixels: JIntArray,
+) -> jfloatArray {
+    let count = match env.get_array_length(&pixels) {
+        Ok(value) if value > 0 => value as usize,
+        _ => return std::ptr::null_mut(),
+    };
+    let mut raw = vec![0i32; count];
+    if env.get_int_array_region(&pixels, 0, &mut raw).is_err() {
+        return std::ptr::null_mut();
+    }
+
+    let mut labs = vec![0.0f32; count * 3];
+    for (index, pixel) in raw.into_iter().enumerate() {
+        let lab = argb_to_lab(pixel);
+        let offset = index * 3;
+        labs[offset] = lab[0];
+        labs[offset + 1] = lab[1];
+        labs[offset + 2] = lab[2];
+    }
+
+    let output = match env.new_float_array(labs.len() as i32) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_float_array_region(&output, 0, &labs).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +492,16 @@ mod tests {
         let black = attack_map(&board, false);
         assert_ne!(white, black);
         assert!(plausible_position(&board));
+    }
+
+    #[test]
+    fn lab_conversion_has_expected_neutral_and_primary_ranges() {
+        let black = argb_to_lab(0xff000000u32 as i32);
+        let white = argb_to_lab(0xffffffffu32 as i32);
+        let red = argb_to_lab(0xffff0000u32 as i32);
+        assert!(black[0] < 1.0 && (black[1] - 128.0).abs() < 1.0 && (black[2] - 128.0).abs() < 1.0);
+        assert!(white[0] > 254.0 && (white[1] - 128.0).abs() < 1.0 && (white[2] - 128.0).abs() < 1.0);
+        assert!(red[0] > 120.0 && red[1] > 170.0 && red[2] > 150.0);
     }
 
     #[test]
