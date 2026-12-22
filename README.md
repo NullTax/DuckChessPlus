@@ -71,7 +71,7 @@ This section records additions and modifications made during our DuckChess → D
 - Added continuous UCI search for Maximum and Ultra. Search information can stream into the HUD while the engine is still thinking, including updated evaluation, depth, suggested move, and best-move arrow.
 - Fixed a stop-before-go race in both native and WASM search startup: if a newer position/settings request arrives while a search is being started, the newly issued search is immediately stopped instead of being left running and blocking newer work.
 - Coalesced queued analysis requests so stale board positions do not build up behind a long-running continuous search; the latest recognized position takes priority.
-- Added a 20-second continuous-search inactivity watchdog for native Stockfish. If the native UCI stream goes silent, the process is torn down to release the blocked reader/worker rather than leaving analysis apparently paused.
+- Added a 45-second continuous-search inactivity watchdog for native Stockfish. If the native UCI stream goes silent, the process is torn down to release the blocked reader/worker rather than leaving analysis apparently paused.
 - Added matching inactivity detection for the WASM engine; repeated silent polling now triggers engine recovery instead of waiting through the full 24-hour continuous-search ceiling.
 - Prevented a stalled continuous search from publishing a partial snapshot as if it were a clean completed result; continuous searches must receive `bestmove` after stop before being accepted.
 - Added a structural board-recognition gate before game reconciliation. Invalid FEN or implausible piece counts are rejected, and manual sync reports that recognition is uncertain rather than replacing the last trusted game state.
