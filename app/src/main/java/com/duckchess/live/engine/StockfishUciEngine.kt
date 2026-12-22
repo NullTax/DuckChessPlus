@@ -832,7 +832,7 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     companion object {
-        private const val CONTINUOUS_IDLE_TIMEOUT_MS = 20_000L
+        private const val CONTINUOUS_IDLE_TIMEOUT_MS = 45_000L
         private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 256
         private const val MAX_UCI_LINE_LEN = 4096
