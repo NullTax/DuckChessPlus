@@ -17,10 +17,10 @@ jobs:
     if: inputs.build_release
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Rust-enabled release branch
+      - name: Checkout DuckChessPlus main branch
         uses: actions/checkout@v4
         with:
-          ref: stockfish19-english-ui
+          ref: main
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
