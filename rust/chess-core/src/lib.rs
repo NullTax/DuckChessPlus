@@ -1,6 +1,7 @@
 use jni::objects::{JClass, JFloatArray, JIntArray, JString};
 use jni::sys::{jboolean, jint, jchar, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use std::sync::OnceLock;
 
 fn clear_ray(board: &[u8], from: usize, to: usize) -> bool {
     let sf = (from % 8) as i32;
@@ -363,21 +364,35 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairM
 }
 
 
+const LAB_F_LUT_SIZE: usize = 4096;
+
+static SRGB_TO_LINEAR_LUT: OnceLock<[f32; 256]> = OnceLock::new();
+static LAB_F_LUT: OnceLock<[f32; LAB_F_LUT_SIZE + 1]> = OnceLock::new();
+
 fn srgb_to_linear(channel: u8) -> f32 {
-    // Match the Kotlin LUT's double-precision transfer curve before narrowing to f32.
-    let value = channel as f64 / 255.0;
-    if value <= 0.04045 { (value / 12.92) as f32 }
-    else { (((value + 0.055) / 1.055).powf(2.4)) as f32 }
+    // Initialize once, then use the same 256-entry sRGB transfer lookup as Kotlin.
+    SRGB_TO_LINEAR_LUT.get_or_init(|| {
+        std::array::from_fn(|index| {
+            let value = index as f64 / 255.0;
+            if value <= 0.04045 { (value / 12.92) as f32 }
+            else { (((value + 0.055) / 1.055).powf(2.4)) as f32 }
+        })
+    })[channel as usize]
 }
 
 fn lab_curve(value: f32) -> f32 {
-    // Match CieLabConverter.F_LUT: floor(value * 4096), then evaluate at that LUT entry.
     if value <= 0.0 { return 16.0 / 116.0; }
     if value >= 1.0 { return value.cbrt(); }
-    let index = ((value * 4096.0) as usize).min(4096);
-    let lut_value = index as f64 / 4096.0;
-    if lut_value > 0.008856 { lut_value.cbrt() as f32 }
-    else { (7.787 * lut_value + 16.0 / 116.0) as f32 }
+
+    // Match CieLabConverter.F_LUT: floor(value * 4096), then use the cached LUT entry.
+    let index = ((value * LAB_F_LUT_SIZE as f32) as usize).min(LAB_F_LUT_SIZE);
+    LAB_F_LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let t = i as f64 / LAB_F_LUT_SIZE as f64;
+            if t > 0.008856 { t.cbrt() as f32 }
+            else { (7.787 * t + 16.0 / 116.0) as f32 }
+        })
+    })[index]
 }
 
 fn argb_to_lab(argb: i32) -> [f32; 3] {
