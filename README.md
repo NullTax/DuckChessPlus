@@ -1,3 +1,7 @@
+<div align="center">
+
+<img src="app/src/main/res/drawable-nodpi/duckchess_logo.png" alt="DuckChess+ logo" width="96" />
+
 # DuckChess+ — Android Live Analyzer (v2.7)
 
 **Android chessboard recognition and live Stockfish analysis.**
@@ -6,6 +10,8 @@
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-v2.7-blue?style=flat-square)
+
+</div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 
