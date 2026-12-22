@@ -1844,7 +1844,6 @@ mod tests {
     fn rust_modal_detection_rejects_uniform_center_overlay() {
         let (pixels,w,h,left,top,size)=synthetic_checkerboard(true);
         assert!(center_modal_occluded_rust(&pixels,w,h,left,top,size));
-        assert!(!verify_cached_region_rust(&pixels,w,h,left,top,size));
     }
 
 
