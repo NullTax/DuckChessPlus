@@ -61,6 +61,9 @@ class FloatingHudView(
     private val evalBarCb: CheckBox
     private val whiteOpeningBtn: TextView
     private val blackOpeningBtn: TextView
+    private lateinit var sideAutoBtn: TextView
+    private lateinit var sideWhiteBtn: TextView
+    private lateinit var sideBlackBtn: TextView
     private lateinit var openingDropdownScroll: ScrollView
     private val openingDropdownList: LinearLayout
 
@@ -114,7 +117,8 @@ class FloatingHudView(
             text = "Tap ↻ to sync"
             setTextColor(Color.parseColor("#9DA893"))
             textSize = 9.5f
-            maxLines = 2
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
         }
         infoCol.addView(summaryText)
         infoCol.addView(statusText)
@@ -240,6 +244,26 @@ class FloatingHudView(
         togglesRow.addView(evalBarCb)
         quickPanel.addView(togglesRow)
 
+        quickPanel.addView(TextView(context).apply {
+            text = "YOUR PLAYING SIDE"
+            setTextColor(Color.parseColor("#9DA893"))
+            textSize = 10.5f
+            paint.isFakeBoldText = true
+            setPadding(dp(2), dp(7), 0, dp(2))
+        })
+        val sideRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        sideAutoBtn = makeSideOptionButton("Auto", "auto")
+        sideWhiteBtn = makeSideOptionButton("White", "white")
+        sideBlackBtn = makeSideOptionButton("Black", "black")
+        sideRow.addView(sideAutoBtn, LayoutParams(0, dp(30), 1f).apply { marginEnd = dp(4) })
+        sideRow.addView(sideWhiteBtn, LayoutParams(0, dp(30), 1f).apply { marginEnd = dp(4) })
+        sideRow.addView(sideBlackBtn, LayoutParams(0, dp(30), 1f))
+        quickPanel.addView(sideRow)
+        refreshPlayerSideSelector()
+
         // Compact White & Black Opening selectors (overlay-safe inline dropdown — no BadTokenException!)
         whiteOpeningBtn = makeOpeningSelectorButton()
         blackOpeningBtn = makeOpeningSelectorButton()
@@ -340,7 +364,7 @@ class FloatingHudView(
         }
         val sideLabel = if (playingWhite) "White" else "Black"
         val sideMode = if (sideSettings.playerSide == "auto") "Auto" else "Manual"
-        statusText.text = "Playing as " + sideLabel + " (" + sideMode + ") · " + snapshot.statusMessage
+        statusText.text = "Playing as " + sideLabel + " (" + sideMode + ") · " + snapshot.engineStatus + "\n" + snapshot.statusMessage
 
         val shouldShowBanner = !isCollapsed && snapshot.isProtectedBlackFrame && windowManager != null
         val targetVis = if (shouldShowBanner) View.VISIBLE else View.GONE
@@ -358,6 +382,7 @@ class FloatingHudView(
         }
         if (arrowsCb.isChecked != cfg.showOverlayArrows) arrowsCb.isChecked = cfg.showOverlayArrows
         if (evalBarCb.isChecked != cfg.showOverlayEvalBar) evalBarCb.isChecked = cfg.showOverlayEvalBar
+        refreshPlayerSideSelector()
         refreshOpeningSelectorLabels()
     }
 
@@ -398,6 +423,38 @@ class FloatingHudView(
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
         refreshLayoutSafe()
+    }
+
+    private fun makeSideOptionButton(label: String, side: String): TextView {
+        return TextView(context).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 10.5f
+            paint.isFakeBoldText = true
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            background = selectorBtnBg(settingsStore.settings.playerSide == side)
+            setOnClickListener {
+                if (settingsStore.settings.playerSide != side) {
+                    settingsStore.update { it.copy(playerSide = side) }
+                }
+                refreshPlayerSideSelector()
+            }
+        }
+    }
+
+    private fun refreshPlayerSideSelector() {
+        if (!::sideAutoBtn.isInitialized) return
+        val selected = settingsStore.settings.playerSide
+        val choices = listOf(
+            sideAutoBtn to "auto",
+            sideWhiteBtn to "white",
+            sideBlackBtn to "black"
+        )
+        for ((button, value) in choices) {
+            val active = selected == value
+            button.background = selectorBtnBg(active)
+            button.setTextColor(Color.parseColor(if (active) "#D9FF61" else "#E8EBE2"))
+        }
     }
 
     private fun makeOpeningRow(prefix: String, valueBtn: TextView, onClick: () -> Unit): LinearLayout {
