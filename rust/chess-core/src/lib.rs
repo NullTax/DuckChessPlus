@@ -1,5 +1,5 @@
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jchar, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jchar, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 fn clear_ray(board: &[u8], from: usize, to: usize) -> bool {
@@ -111,6 +111,60 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeMatches
     let bytes = board.as_bytes();
     if bytes.len() != 64 || from < 0 || to < 0 { return JNI_FALSE; }
     if geometry(bytes, piece as u8, from as usize, to as usize) { JNI_TRUE } else { JNI_FALSE }
+}
+
+
+fn attack_map(board: &[u8], by_white: bool) -> u64 {
+    if board.len() != 64 { return 0; }
+    let mut attacks = 0u64;
+    const KNIGHTS: [(i32, i32); 8] = [(-2,-1),(-2,1),(-1,-2),(-1,2),(1,-2),(1,2),(2,-1),(2,1)];
+    const KING: [(i32, i32); 8] = [(-1,-1),(-1,0),(-1,1),(0,-1),(0,1),(1,-1),(1,0),(1,1)];
+    const RAYS: [(i32, i32); 8] = [(-1,0),(1,0),(0,-1),(0,1),(-1,-1),(-1,1),(1,-1),(1,1)];
+    for (sq, piece) in board.iter().copied().enumerate() {
+        if piece == b'.' || piece.is_ascii_uppercase() != by_white { continue; }
+        let rank = (sq / 8) as i32;
+        let file = (sq % 8) as i32;
+        match piece.to_ascii_lowercase() {
+            b'p' => {
+                let dr = if by_white { 1 } else { -1 };
+                for df in [-1, 1] {
+                    let r = rank + dr; let f = file + df;
+                    if (0..8).contains(&r) && (0..8).contains(&f) { attacks |= 1u64 << (r * 8 + f); }
+                }
+            }
+            b'n' | b'k' => {
+                let deltas: &[(i32,i32)] = if piece.to_ascii_lowercase() == b'n' { &KNIGHTS } else { &KING };
+                for (dr, df) in deltas {
+                    let r = rank + dr; let f = file + df;
+                    if (0..8).contains(&r) && (0..8).contains(&f) { attacks |= 1u64 << (r * 8 + f); }
+                }
+            }
+            b'b' | b'r' | b'q' => {
+                for (idx, (dr, df)) in RAYS.iter().enumerate() {
+                    let diagonal = idx >= 4;
+                    if piece.to_ascii_lowercase() == b'b' && !diagonal { continue; }
+                    if piece.to_ascii_lowercase() == b'r' && diagonal { continue; }
+                    let mut r = rank + dr; let mut f = file + df;
+                    while (0..8).contains(&r) && (0..8).contains(&f) {
+                        let target = (r * 8 + f) as usize;
+                        attacks |= 1u64 << target;
+                        if board[target] != b'.' { break; }
+                        r += dr; f += df;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    attacks
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAttackMap(
+    mut env: JNIEnv<'_>, _class: JClass, board: JString, by_white: jboolean,
+) -> jlong {
+    let board: String = match env.get_string(&board) { Ok(value) => value.into(), Err(_) => return 0 };
+    attack_map(board.as_bytes(), by_white == JNI_TRUE) as jlong
 }
 
 #[cfg(test)]
