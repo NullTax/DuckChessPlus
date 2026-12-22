@@ -375,9 +375,9 @@ fn lab_curve(value: f32) -> f32 {
     if value <= 0.0 { return 16.0 / 116.0; }
     if value >= 1.0 { return value.cbrt(); }
     let index = ((value * 4096.0) as usize).min(4096);
-    let lut_value = index as f32 / 4096.0;
-    if lut_value > 0.008856 { lut_value.cbrt() }
-    else { 7.787 * lut_value + 16.0 / 116.0 }
+    let lut_value = index as f64 / 4096.0;
+    if lut_value > 0.008856 { lut_value.cbrt() as f32 }
+    else { (7.787 * lut_value + 16.0 / 116.0) as f32 }
 }
 
 fn argb_to_lab(argb: i32) -> [f32; 3] {
