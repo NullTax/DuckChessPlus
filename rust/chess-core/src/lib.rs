@@ -452,6 +452,329 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRgbToLa
     output.into_raw()
 }
 
+
+
+// --- Rust primary board locator -------------------------------------------------
+// Port of BoardDetector.locateBoard: multi-scale checkerboard separation,
+// four-edge parity, internal grid harmonics, fine median scoring and full-res snap.
+#[derive(Clone, Copy, Debug)]
+struct BoardCandidate {
+    weighted: f32,
+    raw: f32,
+    between: f32,
+    x: usize,
+    y: usize,
+    size: usize,
+}
+#[derive(Clone, Copy)]
+struct BoardEval { score: f32, raw: f32, between: f32 }
+
+fn rect_sum(img: &[f32], stride: usize, x1: usize, y1: usize, x2: usize, y2: usize) -> f32 {
+    img[y2 * stride + x2] - img[y1 * stride + x2] - img[y2 * stride + x1] + img[y1 * stride + x1]
+}
+fn median32(values: &[f32; 32]) -> f32 {
+    let mut v = *values;
+    v.sort_by(f32::total_cmp);
+    0.5 * (v[15] + v[16])
+}
+fn int_clamp(v: i32, lo: i32, hi: i32) -> usize {
+    v.clamp(lo, hi) as usize
+}
+fn resize_nearest(src: &[i32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<i32> {
+    let xr = sw as f32 / dw as f32;
+    let yr = sh as f32 / dh as f32;
+    let mut dst = vec![0; dw * dh];
+    for y in 0..dh {
+        let sy = ((y as f32 * yr) as usize).min(sh - 1);
+        for x in 0..dw {
+            let sx = ((x as f32 * xr) as usize).min(sw - 1);
+            dst[y * dw + x] = src[sy * sw + sx];
+        }
+    }
+    dst
+}
+fn eval_board_box(
+    bx: usize, by: usize, bs: usize, sw: usize, sh: usize, stride: usize,
+    ri: &[f32], gi: &[f32], bi: &[f32], gxi: &[f32], gyi: &[f32], use_median: bool,
+) -> BoardEval {
+    let cell = bs as f32 / 8.0;
+    let inset = (cell * 0.14).round().max(1.0) as i32;
+    let (mut light_r, mut light_g, mut light_b) = ([0.0f32;32], [0.0f32;32], [0.0f32;32]);
+    let (mut dark_r, mut dark_g, mut dark_b) = ([0.0f32;32], [0.0f32;32], [0.0f32;32]);
+    let (mut tile_r, mut tile_g, mut tile_b) = ([0.0f32;64], [0.0f32;64], [0.0f32;64]);
+    let (mut li, mut di) = (0usize, 0usize);
+    for r in 0..8 {
+        let y1 = int_clamp((by as f32 + r as f32 * cell + inset as f32).round() as i32, 0, sh as i32 - 1);
+        let y2 = int_clamp((by as f32 + (r + 1) as f32 * cell - inset as f32).round() as i32, y1 as i32 + 1, sh as i32);
+        for c in 0..8 {
+            let x1 = int_clamp((bx as f32 + c as f32 * cell + inset as f32).round() as i32, 0, sw as i32 - 1);
+            let x2 = int_clamp((bx as f32 + (c + 1) as f32 * cell - inset as f32).round() as i32, x1 as i32 + 1, sw as i32);
+            let area = ((x2 - x1) * (y2 - y1)).max(1) as f32;
+            let mr = rect_sum(ri,stride,x1,y1,x2,y2) / area;
+            let mg = rect_sum(gi,stride,x1,y1,x2,y2) / area;
+            let mb = rect_sum(bi,stride,x1,y1,x2,y2) / area;
+            let idx = r * 8 + c;
+            tile_r[idx] = mr; tile_g[idx] = mg; tile_b[idx] = mb;
+            if ((r + c) & 1) == 0 {
+                light_r[li]=mr; light_g[li]=mg; light_b[li]=mb; li+=1;
+            } else {
+                dark_r[di]=mr; dark_g[di]=mg; dark_b[di]=mb; di+=1;
+            }
+        }
+    }
+    let (fc0,fc1,fc2,sc0,sc1,sc2,w_comb) = if use_median {
+        let fc0=median32(&light_r); let fc1=median32(&light_g); let fc2=median32(&light_b);
+        let sc0=median32(&dark_r); let sc1=median32(&dark_g); let sc2=median32(&dark_b);
+        let mut d0=[0.0f32;32]; let mut d1=[0.0f32;32];
+        for i in 0..32 {
+            d0[i]=((light_r[i]-fc0).powi(2)+(light_g[i]-fc1).powi(2)+(light_b[i]-fc2).powi(2)).sqrt();
+            d1[i]=((dark_r[i]-sc0).powi(2)+(dark_g[i]-sc1).powi(2)+(dark_b[i]-sc2).powi(2)).sqrt();
+        }
+        d0.sort_by(f32::total_cmp); d1.sort_by(f32::total_cmp);
+        let med=0.5*(0.5*(d0[15]+d0[16])+0.5*(d1[15]+d1[16]));
+        let p75=0.5*(d0[24]+d1[24]);
+        (fc0,fc1,fc2,sc0,sc1,sc2,0.6*med+0.4*p75)
+    } else {
+        let mut sums=[0.0f32;6];
+        for i in 0..32 {
+            sums[0]+=light_r[i]; sums[1]+=light_g[i]; sums[2]+=light_b[i];
+            sums[3]+=dark_r[i]; sums[4]+=dark_g[i]; sums[5]+=dark_b[i];
+        }
+        let fc0=sums[0]/32.0; let fc1=sums[1]/32.0; let fc2=sums[2]/32.0;
+        let sc0=sums[3]/32.0; let sc1=sums[4]/32.0; let sc2=sums[5]/32.0;
+        let (mut v0,mut v1)=(0.0f32,0.0f32);
+        for i in 0..32 {
+            v0+=(light_r[i]-fc0).powi(2)+(light_g[i]-fc1).powi(2)+(light_b[i]-fc2).powi(2);
+            v1+=(dark_r[i]-sc0).powi(2)+(dark_g[i]-sc1).powi(2)+(dark_b[i]-sc2).powi(2);
+        }
+        (fc0,fc1,fc2,sc0,sc1,sc2,0.5*((v0/32.0).sqrt()+(v1/32.0).sqrt()))
+    };
+    let between=((fc0-sc0).powi(2)+(fc1-sc1).powi(2)+(fc2-sc2).powi(2)).sqrt();
+    let (dr0,dg0,db0)=(fc0-sc0,fc1-sc1,fc2-sc2);
+    let denom=between*between+1e-5;
+    let mut row_parity=[0.0f32;2];
+    for (slot,r) in [0usize,7usize].iter().enumerate() {
+        let (mut er,mut eg,mut eb,mut or0,mut og,mut ob)=(0.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32);
+        for c in 0..8 {
+            let idx=*r*8+c;
+            if ((*r+c)&1)==0 { er+=tile_r[idx];eg+=tile_g[idx];eb+=tile_b[idx]; }
+            else { or0+=tile_r[idx];og+=tile_g[idx];ob+=tile_b[idx]; }
+        }
+        row_parity[slot]=(((er-or0)*0.25)*dr0+((eg-og)*0.25)*dg0+((eb-ob)*0.25)*db0)/denom;
+    }
+    let mut col_parity=[0.0f32;2];
+    for (slot,c) in [0usize,7usize].iter().enumerate() {
+        let (mut er,mut eg,mut eb,mut or0,mut og,mut ob)=(0.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32);
+        for r in 0..8 {
+            let idx=r*8+*c;
+            if ((r+*c)&1)==0 { er+=tile_r[idx];eg+=tile_g[idx];eb+=tile_b[idx]; }
+            else { or0+=tile_r[idx];og+=tile_g[idx];ob+=tile_b[idx]; }
+        }
+        col_parity[slot]=(((er-or0)*0.25)*dr0+((eg-og)*0.25)*dg0+((eb-ob)*0.25)*db0)/denom;
+    }
+    let min_edge=row_parity[0].min(row_parity[1]).min(col_parity[0]).min(col_parity[1]);
+    let edge_factor=(min_edge/0.22).clamp(0.04,1.0).powi(2);
+    let (yt,yb,xl,xr)=(by.max(0), (by+bs).min(sh), bx.max(0),(bx+bs).min(sw));
+    let (mut v_band,mut h_band)=(0.0f32,0.0f32);
+    for k in 1..=7 {
+        let vx=((bx as f32+k as f32*cell).round() as i32).clamp(1,sw as i32-2) as usize;
+        let vy=((by as f32+k as f32*cell).round() as i32).clamp(1,sh as i32-2) as usize;
+        v_band+=rect_sum(gxi,stride,vx-1,yt,vx+1,yb)/(((yb-yt)*2).max(1) as f32);
+        h_band+=rect_sum(gyi,stride,xl,vy-1,xr,vy+1)/(((xr-xl)*2).max(1) as f32);
+    }
+    v_band/=7.0; h_band/=7.0;
+    let total_gx=rect_sum(gxi,stride,bx,by,bx+bs-1,by+bs)/((bs*(bs-1)).max(1) as f32);
+    let total_gy=rect_sum(gyi,stride,bx,by,bx+bs,by+bs-1)/(((bs-1)*bs).max(1) as f32);
+    let grid_ratio=(0.5*(v_band/(total_gx+2.0)+h_band/(total_gy+2.0))).clamp(0.5,2.5);
+    let raw=(between/(5.0+w_comb))*edge_factor;
+    BoardEval{score:raw*grid_ratio,raw,between}
+}
+fn snap_1d(profile:&[f32], approx_start:usize, approx_size:usize, max_len:usize, inv_scale:f32)->(f32,f32) {
+    if profile.is_empty() { return (approx_start as f32,approx_size as f32); }
+    let mut smooth=vec![0.0f32;profile.len()];
+    for i in 0..profile.len() {
+        let prev=if i>0 {profile[i-1]} else {profile[i]};
+        let next=if i+1<profile.len() {profile[i+1]} else {profile[i]};
+        smooth[i]=0.25*prev+0.5*profile[i]+0.25*next;
+    }
+    let cell0=approx_size as f32/8.0;
+    let rad_pos=10usize.max((inv_scale*3.0).round().max(0.0) as usize);
+    let rad_cell=2.0f32.max(inv_scale*0.65);
+    let start_min=approx_start.saturating_sub(rad_pos);
+    let start_max=(max_len.saturating_sub(80)).min(approx_start.saturating_add(rad_pos));
+    let cell_min=16.0f32.max(cell0-rad_cell);
+    let cell_max=(max_len as f32/8.0).min(cell0+rad_cell);
+    let (mut best_score,mut best_start,mut best_size)=(-1.0f32,approx_start as f32,approx_size as f32);
+    let mut cell_size=cell_min;
+    while cell_size<=cell_max+0.01 {
+        for s in start_min..=start_max {
+            if s as f32+8.0*cell_size>max_len as f32+2.0 {break;}
+            let first=(s as f32+cell_size).round() as usize;
+            let last=(s as f32+7.0*cell_size).round() as usize;
+            if first<1 || last>=smooth.len().saturating_sub(1) {continue;}
+            let mut peak=0.0f32;
+            for k in 1..=7 {let idx=(s as f32+k as f32*cell_size).round() as usize;if idx<smooth.len(){peak+=smooth[idx];}}
+            let idx0=s.min(smooth.len()-1);
+            let idx8=((s as f32+8.0*cell_size).round() as usize).min(smooth.len()-1);
+            let avg=(peak+0.35*(smooth[idx0]+smooth[idx8]))/7.7;
+            if avg>best_score {best_score=avg;best_start=s as f32;best_size=cell_size*8.0;}
+        }
+        cell_size+=0.25;
+    }
+    (best_start,best_size)
+}
+fn snap_board_full_res(pixels:&[i32],w:usize,h:usize,left0:usize,top0:usize,size0:usize,inv_scale:f32)->(usize,usize,usize) {
+    let margin=12usize.max((size0 as f32*0.05).round().max(0.0) as usize);
+    let rx1=left0.saturating_sub(margin); let ry1=top0.saturating_sub(margin);
+    let rx2=(left0+size0+margin).min(w); let ry2=(top0+size0+margin).min(h);
+    let rw=rx2.saturating_sub(rx1); let rh=ry2.saturating_sub(ry1);
+    if rw<80 || rh<80 {return(left0,top0,size0);}
+    let mut roi=vec![0.0f32;rw*rh];
+    for y in 0..rh {for x in 0..rw {
+        let c=pixels[(ry1+y)*w+rx1+x] as u32;
+        roi[y*rw+x]=0.299*((c>>16)&255) as f32+0.587*((c>>8)&255) as f32+0.114*(c&255) as f32;
+    }}
+    let sy1=top0.saturating_sub(ry1); let sy2=(top0+size0).saturating_sub(ry1).min(rh);
+    let sx1=left0.saturating_sub(rx1); let sx2=(left0+size0).saturating_sub(rx1).min(rw);
+    let mut prof_x=vec![0.0f32;rw]; let mut prof_y=vec![0.0f32;rh];
+    if sy2>sy1 && rw>1 {for x in 0..rw-1 {let mut sum=0.0f32;for y in sy1..sy2 {
+        let dl=(roi[y*rw+x+1]-roi[y*rw+x]).abs();
+        let c1=pixels[(ry1+y)*w+rx1+x] as u32;let c2=pixels[(ry1+y)*w+rx1+x+1] as u32;
+        let dc=(((c2>>16)&255) as i32-((c1>>16)&255) as i32).abs().max((((c2>>8)&255) as i32-((c1>>8)&255) as i32).abs()).max(((c2&255) as i32-(c1&255) as i32).abs()) as f32;
+        sum+=40.0f32.min(dl.max(0.65*dc));
+    }prof_x[x]=sum/(sy2-sy1) as f32;}}
+    if sx2>sx1 && rh>1 {for y in 0..rh-1 {let mut sum=0.0f32;for x in sx1..sx2 {
+        let dl=(roi[(y+1)*rw+x]-roi[y*rw+x]).abs();
+        let c1=pixels[(ry1+y)*w+rx1+x] as u32;let c2=pixels[(ry1+y+1)*w+rx1+x] as u32;
+        let dc=(((c2>>16)&255) as i32-((c1>>16)&255) as i32).abs().max((((c2>>8)&255) as i32-((c1>>8)&255) as i32).abs()).max(((c2&255) as i32-(c1&255) as i32).abs()) as f32;
+        sum+=40.0f32.min(dl.max(0.65*dc));
+    }prof_y[y]=sum/(sx2-sx1) as f32;}}
+    let sx=snap_1d(&prof_x,left0-rx1,size0,rw,inv_scale);
+    let sy=snap_1d(&prof_y,top0-ry1,size0,rh,inv_scale);
+    let final_size=160usize.max((0.5*(sx.1+sy.1)).round().max(0.0) as usize);
+    let final_left=((rx1 as f32+sx.0).round().max(0.0) as usize).min(w.saturating_sub(final_size));
+    let final_top=((ry1 as f32+sy.0).round().max(0.0) as usize).min(h.saturating_sub(final_size));
+    let clamped=final_size.min(w-final_left).min(h-final_top);
+    (final_left,final_top,clamped)
+}
+fn locate_board_rust(pixels:&[i32],orig_w:usize,orig_h:usize)->Option<(usize,usize,usize,f32)> {
+    if orig_w<160 || orig_h<160 || orig_w.checked_mul(orig_h)? > pixels.len() || orig_w>8192 || orig_h>8192 {return None;}
+    let max_dim=orig_w.max(orig_h);
+    let scale=1.0f32.min(224.0/max_dim as f32);
+    let (sw,sh,sp)=if scale<1.0 {
+        let sw=44usize.max((orig_w as f32*scale).round() as usize);
+        let sh=44usize.max((orig_h as f32*scale).round() as usize);
+        (sw,sh,resize_nearest(pixels,orig_w,orig_h,sw,sh))
+    } else {(orig_w,orig_h,pixels[..orig_w*orig_h].to_vec())};
+    let min_side=sw.min(sh); if min_side<44{return None;}
+    let stride=sw+1; let total=(sh+1)*stride;
+    let (mut ri,mut gi,mut bi,mut gxi,mut gyi)=(vec![0.0f32;total],vec![0.0f32;total],vec![0.0f32;total],vec![0.0f32;total],vec![0.0f32;total]);
+    let mut gray=vec![0.0f32;sw*sh];
+    for y in 0..sh {
+        let (mut rr,mut gr,mut br,mut gxr,mut gyr)=(0.0f32,0.0f32,0.0f32,0.0f32,0.0f32);
+        for x in 0..sw {
+            let c=sp[y*sw+x] as u32;let r=((c>>16)&255) as f32;let g=((c>>8)&255) as f32;let b=(c&255) as f32;
+            let lum=0.299*r+0.587*g+0.114*b;gray[y*sw+x]=lum;
+            let gx=if x>0 {let cp=sp[y*sw+x-1] as u32;let dl=(lum-gray[y*sw+x-1]).abs();let dc=(r-((cp>>16)&255) as f32).abs().max((g-((cp>>8)&255) as f32).abs()).max((b-(cp&255) as f32).abs());dl.max(0.65*dc)} else {0.0};
+            let gy=if y>0 {let cu=sp[(y-1)*sw+x] as u32;let dl=(lum-gray[(y-1)*sw+x]).abs();let dc=(r-((cu>>16)&255) as f32).abs().max((g-((cu>>8)&255) as f32).abs()).max((b-(cu&255) as f32).abs());dl.max(0.65*dc)} else {0.0};
+            rr+=r;gr+=g;br+=b;gxr+=gx;gyr+=gy;
+            let idx=(y+1)*stride+x+1;let pidx=y*stride+x+1;
+            ri[idx]=ri[pidx]+rr;gi[idx]=gi[pidx]+gr;bi[idx]=bi[pidx]+br;gxi[idx]=gxi[pidx]+gxr;gyi[idx]=gyi[pidx]+gyr;
+        }
+    }
+    let size_step=4usize.max((min_side as f32/40.0).round() as usize);
+    let min_cand=44usize.max((min_side as f32*0.35).round() as usize);
+    let mut sizes=Vec::new();let mut cur=min_cand;
+    while cur<=min_side {sizes.push(cur);cur=cur.saturating_add(size_step);if cur==usize::MAX{break;}}
+    if sizes.last().copied()!=Some(min_side){sizes.push(min_side);}
+    let mut top=Vec::<BoardCandidate>::new();
+    for size in sizes {
+        let pos_step=3usize.max((size as f32/14.0).round() as usize);
+        let mut best:Option<BoardCandidate>=None;
+        let mut y=0usize;
+        loop {
+            let mut x=0usize;
+            loop {
+                let e=eval_board_box(x,y,size,sw,sh,stride,&ri,&gi,&bi,&gxi,&gyi,false);
+                let weighted=e.score*(size as f32/min_side as f32).powf(1.2);
+                if best.map_or(true,|b|weighted>b.weighted){best=Some(BoardCandidate{weighted,raw:e.raw,between:e.between,x,y,size});}
+                if x==sw-size{break;}x=(x+pos_step).min(sw-size);
+            }
+            if y==sh-size{break;}y=(y+pos_step).min(sh-size);
+        }
+        if let Some(c)=best{top.push(c);}
+    }
+    if top.is_empty(){return None;}
+    top.sort_by(|a,b|b.weighted.total_cmp(&a.weighted));
+    let mut best_fine:Option<BoardCandidate>=None;
+    for c in top.iter().take(3) {
+        let pr=4usize.max((c.size as f32/12.0).round() as usize);
+        let sr=4usize.max(size_step*2);
+        let s_start=44usize.max(c.size.saturating_sub(sr));
+        let s_end=min_side.min(c.size.saturating_add(sr));
+        let mut coarse=Vec::<BoardCandidate>::new();let mut cs=s_start;
+        while cs<=s_end {
+            let y_min=c.y.saturating_sub(pr);let y_max=(sh-cs).min(c.y.saturating_add(pr));
+            let x_min=c.x.saturating_sub(pr);let x_max=(sw-cs).min(c.x.saturating_add(pr));
+            let mut cy=y_min;
+            loop {let mut cx=x_min;loop {
+                let e=eval_board_box(cx,cy,cs,sw,sh,stride,&ri,&gi,&bi,&gxi,&gyi,false);
+                let ws=e.score*(cs as f32/min_side as f32).sqrt();
+                coarse.push(BoardCandidate{weighted:ws,raw:e.raw,between:e.between,x:cx,y:cy,size:cs});
+                if cx>=x_max{break;}cx=(cx+2).min(x_max);
+            }if cy>=y_max{break;}cy=(cy+2).min(y_max);}
+            cs+=2;
+        }
+        coarse.sort_by(|a,b|b.weighted.total_cmp(&a.weighted));
+        for sub in coarse.iter().take(20) {
+            let e=eval_board_box(sub.x,sub.y,sub.size,sw,sh,stride,&ri,&gi,&bi,&gxi,&gyi,true);
+            let ws=e.score*(sub.size as f32/min_side as f32).sqrt();
+            if best_fine.map_or(true,|b|ws>b.weighted){best_fine=Some(BoardCandidate{weighted:ws,raw:e.raw,between:e.between,x:sub.x,y:sub.y,size:sub.size});}
+        }
+    }
+    let fine=best_fine?;
+    if fine.raw<1.35 || fine.between<15.0{return None;}
+    let mut polished=fine;
+    let ps0=44usize.max(fine.size.saturating_sub(2));let ps1=min_side.min(fine.size+2);
+    for ps in ps0..=ps1 {
+        let py0=fine.y.saturating_sub(2);let py1=(sh-ps).min(fine.y+2);
+        let px0=fine.x.saturating_sub(2);let px1=(sw-ps).min(fine.x+2);
+        for py in py0..=py1 {for px in px0..=px1 {
+            let e=eval_board_box(px,py,ps,sw,sh,stride,&ri,&gi,&bi,&gxi,&gyi,true);
+            let ws=e.score*(ps as f32/min_side as f32).sqrt();
+            if ws>polished.weighted{polished=BoardCandidate{weighted:ws,raw:e.raw,between:e.between,x:px,y:py,size:ps};}
+        }}
+    }
+    if polished.raw<1.35 || polished.between<15.0{return None;}
+    let inv_scale=orig_w as f32/sw as f32;
+    let left0=(polished.x as f32*inv_scale).round().max(0.0) as usize;
+    let top0=(polished.y as f32*inv_scale).round().max(0.0) as usize;
+    let size0=160usize.max((polished.size as f32*inv_scale).round() as usize).min(orig_w-left0).min(orig_h-top0);
+    let (left,top,size)=snap_board_full_res(pixels,orig_w,orig_h,left0,top0,size0,inv_scale);
+    if size==0{return None;}
+    Some((left,top,size,polished.raw))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateBoard(
+    mut env: JNIEnv<'_>, _class: JClass, pixels: JIntArray, width: jint, height: jint,
+) -> jni::sys::jintArray {
+    if width < 160 || height < 160 {return std::ptr::null_mut();}
+    let (w,h)=(width as usize,height as usize);
+    let expected=match w.checked_mul(h) {Some(n) if n<=32_000_000=>n,_=>return std::ptr::null_mut()};
+    if env.get_array_length(&pixels).unwrap_or(-1) as usize < expected {return std::ptr::null_mut();}
+    let mut raw=vec![0i32;expected];
+    if env.get_int_array_region(&pixels,0,&mut raw).is_err(){return std::ptr::null_mut();}
+    let result=locate_board_rust(&raw,w,h);
+    let values:Vec<jint>=match result {
+        Some((x,y,size,confidence))=>vec![x as jint,y as jint,size as jint,confidence.to_bits() as i32],
+        None=>Vec::new(),
+    };
+    let output=match env.new_int_array(values.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_int_array_region(&output,0,&values).is_err(){return std::ptr::null_mut();}
+    output.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,6 +2,7 @@ package com.duckchess.live.vision
 
 import android.graphics.Bitmap
 import android.graphics.Rect
+import com.duckchess.live.chess.RustChessCore
 import java.util.Arrays
 import kotlin.math.abs
 import kotlin.math.max
@@ -43,6 +44,17 @@ object BoardDetector {
 
     fun locateBoard(pixels: IntArray, origW: Int, origH: Int): DetectedRegion? {
         if (origW < 160 || origH < 160 || pixels.size < origW * origH) return null
+
+        // The complete multi-scale locator now runs in Rust on supported devices.
+        // A null bridge result means native code is unavailable; an empty array means
+        // Rust ran successfully and found no board, so do not publish a stale Kotlin hit.
+        val rustResult = RustChessCore.locateBoard(pixels, origW, origH)
+        if (rustResult != null) {
+            if (rustResult.size < 4) return null
+            return DetectedRegion(
+                rustResult[0], rustResult[1], rustResult[2], Float.fromBits(rustResult[3])
+            )
+        }
 
         val maxDim = max(origW, origH)
         val scale = min(1f, 224f / maxDim)

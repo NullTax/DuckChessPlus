@@ -20,6 +20,17 @@ internal object RustChessCore {
         false
     }
 
+    fun locateBoard(argb: IntArray, width: Int, height: Int): IntArray? {
+        if (!available || width < 160 || height < 160 || argb.size < width * height) return null
+        return try {
+            nativeLocateBoard(argb, width, height)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun matchesMoveGeometry(board: CharArray?, piece: Char, from: Int, to: Int): Boolean? {
         if (!available) return null
         val cells = board ?: CharArray(64) { '.' }
@@ -84,6 +95,9 @@ internal object RustChessCore {
             null
         }
     }
+
+    @JvmStatic
+    private external fun nativeLocateBoard(argb: IntArray, width: Int, height: Int): IntArray
 
     @JvmStatic
     private external fun nativeRgbToLabBatch(argb: IntArray): FloatArray
