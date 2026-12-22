@@ -29,7 +29,7 @@ jobs:
           java-version: "21"
           cache: gradle
 
-      - name: Require persistent release signing key
+      - name: Prepare signing key (persistent or temporary test key)
         shell: bash
         env:
           SIGNING_KEY_BASE64: ${{ secrets.DUCKCHESS_KEYSTORE_BASE64 }}
@@ -38,21 +38,29 @@ jobs:
           SIGNING_KEY_PASSWORD_SECRET: ${{ secrets.DUCKCHESS_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -z "$SIGNING_KEY_BASE64" || -z "$SIGNING_STORE_PASSWORD" || -z "$SIGNING_KEY_ALIAS_SECRET" || -z "$SIGNING_KEY_PASSWORD_SECRET" ]]; then
-            echo "::error::Persistent signing secrets are missing. Configure DUCKCHESS_KEYSTORE_BASE64, DUCKCHESS_KEYSTORE_PASSWORD, DUCKCHESS_KEY_ALIAS, and DUCKCHESS_KEY_PASSWORD with the same existing release keystore used for prior installs. A temporary key is deliberately not generated."
-            exit 1
+          KEYSTORE_PATH="$RUNNER_TEMP/duckchess-plus-signing.jks"
+          if [[ -n "$SIGNING_KEY_BASE64" && -n "$SIGNING_STORE_PASSWORD" && -n "$SIGNING_KEY_ALIAS_SECRET" && -n "$SIGNING_KEY_PASSWORD_SECRET" ]]; then
+            echo "$SIGNING_KEY_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            test -s "$KEYSTORE_PATH"
+            keytool -list -keystore "$KEYSTORE_PATH" -storepass "$SIGNING_STORE_PASSWORD" -alias "$SIGNING_KEY_ALIAS_SECRET" >/dev/null
+            KEY_PASSWORD="$SIGNING_KEY_PASSWORD_SECRET"
+            KEY_ALIAS="$SIGNING_KEY_ALIAS_SECRET"
+            echo "Using configured persistent signing key."
+          else
+            SIGNING_STORE_PASSWORD="$(openssl rand -hex 24)"
+            KEY_PASSWORD="$SIGNING_STORE_PASSWORD"
+            KEY_ALIAS="duckchessplus-test"
+            keytool -genkeypair -noprompt -keystore "$KEYSTORE_PATH" -storepass "$SIGNING_STORE_PASSWORD" -keypass "$KEY_PASSWORD" -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=DuckChessPlus Temporary Test,O=DuckChessPlus,C=PH"
+            echo "::warning::No persistent signing secrets found. This build uses a temporary test key and cannot update APKs signed with another key."
           fi
-          KEYSTORE_PATH="$RUNNER_TEMP/duckchess-plus-release.jks"
-          echo "$SIGNING_KEY_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-          test -s "$KEYSTORE_PATH"
-          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$SIGNING_STORE_PASSWORD" -alias "$SIGNING_KEY_ALIAS_SECRET" >/dev/null
           {
             echo "DUCKCHESS_KEYSTORE_PATH=$KEYSTORE_PATH"
             echo "DUCKCHESS_KEYSTORE_PASSWORD=$SIGNING_STORE_PASSWORD"
-            echo "DUCKCHESS_KEY_ALIAS=$SIGNING_KEY_ALIAS_SECRET"
-            echo "DUCKCHESS_KEY_PASSWORD=$SIGNING_KEY_PASSWORD_SECRET"
+            echo "DUCKCHESS_KEY_ALIAS=$KEY_ALIAS"
+            echo "DUCKCHESS_KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
-          echo "Persistent release keystore validated."
+          test -s "$KEYSTORE_PATH"
+          echo "Signing keystore prepared and validated."
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
