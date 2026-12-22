@@ -623,7 +623,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         projectionCallback = cb
         proj.registerCallback(cb, handler)
 
-        capW = min(720, max(480, realScreenW / 2))
+        capW = min(900, max(640, (realScreenW * 2) / 3))
         capH = ((capW.toFloat() * realScreenH) / realScreenW).roundToInt().coerceAtLeast(360)
         val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
         imageReader = reader
@@ -769,7 +769,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun processFrame() {
         if (!serviceAlive) return
-        var nextDelay = 55L
+        var nextDelay = 35L
         var img: Image? = null
         try {
             val pm = getSystemService(PowerManager::class.java)
@@ -856,7 +856,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     releaseLatestFrameBitmap()
                 }
                 staticSinceMs = now
-                nextDelay = if (modalOccludedActive) 750L else if (!hasValidBoardSync) 380L else 60L
+                nextDelay = if (modalOccludedActive) 750L else if (!hasValidBoardSync) 380L else 35L
             } else if (!hasValidBoardSync) {
                 val curFullThumb = extractFullFrameThumb48(bmp)
                 val prevFailed = lastFailedProbeThumb
@@ -952,7 +952,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
                     val refreshBaselineAt = overlayBaselineRefreshAtMs
                     if (refreshBaselineAt > 0L) {
-                        if (now < refreshBaselineAt || frameMotion > 4.2f) {
+                        if (now < refreshBaselineAt || frameMotion > 2.8f) {
                             if (!gotFreshImage) requestCompositorNudge()
                             nextDelay = 45L
                         } else {
@@ -962,7 +962,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             arrowSuppressedOnceForCurrentMove = false
                             rejectedWithArrowsCount = 0
                         }
-                    } else if (frameMotion > 4.2f) {
+                    } else if (frameMotion > 2.8f) {
                         // Piece or UI animation is actively moving; retain latestFrameBitmap and
                         // re-check in 45ms so even if the screen goes completely static next, we process it immediately!
                         staticSinceMs = now
@@ -974,16 +974,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         val isGameOver = gameTracker.position.isGameOver()
                         val heartbeatDue = currentSuggestions.isEmpty() && !isGameOver && (now - lastHeartbeatMs) >= 600L
 
-                        if (deltaFromEvaluated > 2.4f || needsFollowUpCheck || heartbeatDue) {
-                            if (deltaFromEvaluated > 6.0f && !arrowsTemporarilySuppressed) {
+                        if (deltaFromEvaluated > 1.25f || needsFollowUpCheck || heartbeatDue) {
+                            if (deltaFromEvaluated > 4.0f && !arrowsTemporarilySuppressed) {
                                 arrowSuppressedOnceForCurrentMove = false
                             }
                             handleLiveFrame(bmp, curThumb, now)
                             nextDelay = when {
                                 modalOccludedActive -> 750L
-                                needsFollowUpCheck -> 45L
+                                needsFollowUpCheck -> 35L
                                 gameTracker.position.isGameOver() -> 380L
-                                else -> 60L
+                                else -> 35L
                             }
                         } else if (isGameOver) {
                             if (!gotFreshImage && (now - lastAutoProbeMs) >= 1100L) {
@@ -1017,7 +1017,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         realScreenW = curW
         realScreenH = curH
         screenDpi = max(160, dm.densityDpi)
-        capW = min(720, max(480, realScreenW / 2))
+        capW = min(900, max(640, (realScreenW * 2) / 3))
         capH = ((capW.toFloat() * realScreenH) / realScreenW).roundToInt().coerceAtLeast(360)
 
         releaseLatestFrameBitmap()
