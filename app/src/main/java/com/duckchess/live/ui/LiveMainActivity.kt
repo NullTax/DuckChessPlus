@@ -473,8 +473,8 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         val thinkingOptions = listOf(
             "Fast · Quick analysis, lighter CPU" to "fast",
             "Balanced · Uses configured time and lines" to "balanced",
-            "Maximum · Full Stockfish, all cores, deep live search" to "maximum",
-            "Ultra · Full Stockfish, all cores, maximum live search" to "ultra"
+            "Maximum · Full Stockfish, high-performance live search" to "maximum",
+            "Ultra · Full Stockfish, all available cores, largest adaptive hash" to "ultra"
         )
         val thinkingSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, thinkingOptions.map { it.first })
@@ -482,7 +482,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         box.addView(thinkingSpinner)
         box.addView(TextView(this).apply {
-            text = "Maximum and Ultra ignore the Elo handicap and automatically prefer the native Stockfish 19 Full engine on ARM64, using all reported CPU cores, one best line and adaptive hash memory. Both keep live analysis running for either side until the board changes or you stop the overlay. Non-ARM64 devices use the more limited WASM fallback. High sustained load can drain battery and cause heat or thermal throttling."
+            text = "Maximum and Ultra ignore the Elo handicap and prefer Stockfish 19 Full. Maximum uses a high-performance CPU profile; Ultra uses all reported cores (up to 16) and the largest adaptive native hash budget while the device is cool. Low-RAM, battery-saver and thermal conditions automatically reduce the resource profile. Both keep live analysis running for either side until the board changes or you stop the overlay. Non-ARM64 devices use the single-threaded WASM fallback. Sustained deep search can drain battery and heat the device."
             setTextColor(Color.parseColor("#9AB37E"))
             textSize = 10.5f
             setPadding(dp(2), dp(2), dp(2), dp(8))
