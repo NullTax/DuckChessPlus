@@ -1301,4 +1301,64 @@ mod tests {
         assert_eq!(legal_moves(board, false, 15, -1).len(), 20);
     }
 
+
+    fn perft_rust(board:&[u8;64],white:bool,castle:i32,ep:i32,depth:u8)->usize {
+        if depth==0{return 1;}
+        legal_moves(board,white,castle,ep).into_iter().map(|(from,to,promo)| {
+            let (next,next_white,next_castle,next_ep,_,_)=
+                apply_position_move(board,white,castle,ep,0,1,from,to,promo).unwrap();
+            perft_rust(&next,next_white,next_castle,next_ep,depth-1)
+        }).sum()
+    }
+
+    fn synthetic_checkerboard(modal:bool)->(Vec<i32>,usize,usize,usize,usize,usize) {
+        let (w,h,left,top,size)=(240usize,240usize,40usize,40usize,160usize);
+        let mut pixels=vec![0xff101010u32 as i32;w*h];
+        for y in 0..size {for x in 0..size {
+            let r=y/20;let c=x/20;
+            let color=if (r+c)%2==0 {0xffd8d8d8u32 as i32}else{0xff343434u32 as i32};
+            pixels[(top+y)*w+left+x]=color;
+        }}
+        if modal {
+            // A uniform center card covers the central 4x4 board squares.
+            for y in 2*20..6*20 {for x in 2*20..6*20 {
+                pixels[(top+y)*w+left+x]=0xff777777u32 as i32;
+            }}
+        }
+        (pixels,w,h,left,top,size)
+    }
+
+    #[test]
+    fn rust_apply_move_updates_ep_turn_and_clocks() {
+        let start=b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        let mut board=[b'.';64];board.copy_from_slice(start);
+        let (after,white,castle,ep,half,full)=apply_position_move(&board,true,15,-1,0,1,12,28,0).unwrap();
+        assert_eq!(after[12],b'.');assert_eq!(after[28],b'P');
+        assert!(!white);assert_eq!(castle,15);assert_eq!(ep,20);assert_eq!(half,0);assert_eq!(full,1);
+        let (after2,white2,_,ep2,half2,full2)=apply_position_move(&after,false,castle,ep,half,full,52,36,0).unwrap();
+        assert_eq!(after2[52],b'.');assert_eq!(after2[36],b'p');
+        assert!(white2);assert_eq!(ep2,44);assert_eq!(half2,0);assert_eq!(full2,2);
+    }
+
+    #[test]
+    fn rust_legal_move_perft_two_is_400() {
+        let start=b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        let mut board=[b'.';64];board.copy_from_slice(start);
+        assert_eq!(perft_rust(&board,true,15,-1,2),400);
+    }
+
+    #[test]
+    fn rust_cached_region_validation_accepts_real_checkerboard() {
+        let (pixels,w,h,left,top,size)=synthetic_checkerboard(false);
+        assert!(verify_cached_region_rust(&pixels,w,h,left,top,size));
+        assert!(!center_modal_occluded_rust(&pixels,w,h,left,top,size));
+    }
+
+    #[test]
+    fn rust_modal_detection_rejects_uniform_center_overlay() {
+        let (pixels,w,h,left,top,size)=synthetic_checkerboard(true);
+        assert!(center_modal_occluded_rust(&pixels,w,h,left,top,size));
+        assert!(!verify_cached_region_rust(&pixels,w,h,left,top,size));
+    }
+
 }

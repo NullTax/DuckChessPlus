@@ -24,6 +24,8 @@ internal object RustChessCore {
         if (!available || width < 160 || height < 160 || argb.size < width * height) return null
         return try {
             nativeLocateBoard(argb, width, height)
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         } catch (_: SecurityException) {
@@ -36,6 +38,8 @@ internal object RustChessCore {
         if (left.toLong() + size > width || top.toLong() + size > height || argb.size.toLong() < width.toLong() * height) return null
         return try {
             nativeIsCenterModalOccluded(argb, width, height, left, top, size)
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         } catch (_: SecurityException) {
@@ -48,6 +52,8 @@ internal object RustChessCore {
         if (left.toLong() + size > width || top.toLong() + size > height || argb.size.toLong() < width.toLong() * height) return null
         return try {
             nativeVerifyCachedRegion(argb, width, height, left, top, size)
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         } catch (_: SecurityException) {
@@ -71,6 +77,8 @@ internal object RustChessCore {
             nativeApplyMove(board.concatToString(), whiteToMove, castlingMask, epSquare,
                 halfmoveClock, fullmoveNumber, from, to, promotion)
                 .takeIf { it.size == 69 }
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         } catch (_: SecurityException) {
@@ -83,6 +91,8 @@ internal object RustChessCore {
         return try {
             nativeLegalMoves(board.concatToString(), whiteToMove, castlingMask, epSquare)
                 .takeIf { it.size % 3 == 0 }
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         } catch (_: SecurityException) {
@@ -96,6 +106,8 @@ internal object RustChessCore {
         if (cells.size != 64) return null
         return try {
             nativeMatchesMoveGeometry(cells.concatToString(), piece, from, to)
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         }
@@ -105,6 +117,8 @@ internal object RustChessCore {
         if (!available || board.size != 64) return null
         return try {
             nativeIsPlausiblePosition(board.concatToString())
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         }
@@ -124,6 +138,8 @@ internal object RustChessCore {
                 blackAttacks = result[1],
                 plausible = result[2] != 0L
             )
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         } catch (_: SecurityException) {
@@ -135,6 +151,8 @@ internal object RustChessCore {
         if (!available || argb.isEmpty()) return null
         return try {
             nativeRgbToLabBatch(argb).takeIf { it.size == argb.size * 3 }
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         } catch (_: SecurityException) {
@@ -148,6 +166,8 @@ internal object RustChessCore {
             nativeRepairMaterialOverflow(board.concatToString(), costs)
                 .takeIf { it.length == 64 }
                 ?.toCharArray()
+        } catch (_: NullPointerException) {
+            null
         } catch (_: UnsatisfiedLinkError) {
             null
         } catch (_: SecurityException) {
