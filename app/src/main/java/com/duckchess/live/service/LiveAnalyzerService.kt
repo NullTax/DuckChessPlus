@@ -160,6 +160,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var holdingPieceSinceMs = 0L
     private var premoveQueuedSinceMs = 0L
     private var liveFrameVerifyCounter = 0
+    private var lastMotionRecognitionMs = 0L
     private var needsFollowUpCheck = false
     private var arrowsTemporarilySuppressed = false
     private var arrowSuppressedOnceForCurrentMove = false
@@ -963,9 +964,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             rejectedWithArrowsCount = 0
                         }
                     } else if (frameMotion > 2.8f) {
-                        // Piece or UI animation is actively moving; retain latestFrameBitmap and
-                        // re-check in 45ms so even if the screen goes completely static next, we process it immediately!
+                        // Keep recognizing during motion at a bounded cadence. GameStateTracker's
+                        // lifted-piece/premove guards prevent transient animation frames from committing.
+                        // This lets the preview react before the board has been completely still.
                         staticSinceMs = now
+                        if (now - lastMotionRecognitionMs >= 120L) {
+                            lastMotionRecognitionMs = now
+                            handleLiveFrame(bmp, curThumb, now)
+                        }
                         nextDelay = 45L
                     } else {
                         // Board is 100% stationary!
