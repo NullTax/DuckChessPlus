@@ -385,7 +385,8 @@ class WebViewStockfishEngine(private val context: Context) {
                 return try {
                     val assetName = path.removePrefix("/")
                     val selectedMode = SettingsStore.get(context).settings.engineMode
-                    val fullInstalled = selectedMode == "full" && StockfishEngineAssets.isFullInstalled(context)
+                    val fullInstalled = (preferFullEngine || selectedMode == "full") &&
+                        StockfishEngineAssets.isFullInstalled(context)
                     val stream: InputStream = when (path) {
                         "/engine-host.js" -> {
                             val script = if (fullInstalled) "/stockfish-19-single.js" else "/stockfish-19-lite-single.js"
