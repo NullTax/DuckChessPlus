@@ -1782,7 +1782,11 @@ fn classify_piece_signatures_rust(
         let mask_frac=if mask.is_empty(){0.0}else{square_mask_fraction_rust(mask,vis)};
         let candidates:Vec<usize>;
         let mut use_mask=false;
-        let empty_gate=occ_bb!=0&&mask_frac<0.88&&(occ_bb&bit)==0;
+        let empty_gate=if mask_allowed {
+            occ_bb!=0&&mask_frac<0.88&&(occ_bb&bit)==0
+        } else {
+            (occ_bb&bit)==0
+        };
         if empty_gate {
             result[1+vis]=b'.' as u8 as f32;
             conf_sum+=0.94;

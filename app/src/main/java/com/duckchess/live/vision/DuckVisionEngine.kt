@@ -750,10 +750,6 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 }
             }
         } else {
-        val labels = CharArray(64) { '.' }
-        val sqClassDists = Array(64) { HashMap<Char, Float>(8) }
-        var confSum = 0f
-
         if (protos != null) {
             val allClasses = protos.keys.toList()
             val whiteClasses = allClasses.filter { it != '.' && it.isUpperCase() }
