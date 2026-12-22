@@ -1790,7 +1790,9 @@ fn classify_piece_signatures_rust(
         };
         if empty_gate {
             result[1+vis]=b'.' as u8 as f32;
-            conf_sum+=if mask_allowed{0.94}else{0.8};
+            let empty_conf=if mask_allowed{0.94}else{0.8};
+            result[1+64+vis]=empty_conf;
+            conf_sum+=empty_conf;
             continue;
         }
         if restrict_to_army {
