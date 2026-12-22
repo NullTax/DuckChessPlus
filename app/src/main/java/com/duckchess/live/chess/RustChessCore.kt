@@ -43,6 +43,18 @@ internal object RustChessCore {
         }
     }
 
+    fun legalMoves(board: CharArray, whiteToMove: Boolean, castlingMask: Int, epSquare: Int): IntArray? {
+        if (!available || board.size != 64) return null
+        return try {
+            nativeLegalMoves(board.concatToString(), whiteToMove, castlingMask, epSquare)
+                .takeIf { it.size % 3 == 0 }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun matchesMoveGeometry(board: CharArray?, piece: Char, from: Int, to: Int): Boolean? {
         if (!available) return null
         val cells = board ?: CharArray(64) { '.' }
@@ -107,6 +119,9 @@ internal object RustChessCore {
             null
         }
     }
+
+    @JvmStatic
+    private external fun nativeLegalMoves(board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int): IntArray
 
     @JvmStatic
     private external fun nativeVerifyCachedRegion(argb: IntArray, width: Int, height: Int, left: Int, top: Int, size: Int): Boolean

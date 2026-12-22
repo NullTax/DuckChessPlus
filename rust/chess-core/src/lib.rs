@@ -905,6 +905,145 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeVerifyC
     if verify_cached_region_rust(&raw,w,h,x,y,s){JNI_TRUE}else{JNI_FALSE}
 }
 
+
+fn apply_for_legal_check(board:&[u8;64],from:usize,to:usize,promotion:u8,ep_square:i32,white:bool)->[u8;64] {
+    let mut next=*board;
+    let moving=next[from];
+    let captured=next[to];
+    if moving.to_ascii_lowercase()==b'p' && to as i32==ep_square && captured==b'.' {
+        let cap=if white {to as i32-8} else {to as i32+8};
+        if (0..64).contains(&cap){next[cap as usize]=b'.';}
+    }
+    if moving==b'K' && from==4 {
+        if to==6 {next[7]=b'.';next[5]=b'R';}
+        else if to==2 {next[0]=b'.';next[3]=b'R';}
+    } else if moving==b'k' && from==60 {
+        if to==62 {next[63]=b'.';next[61]=b'r';}
+        else if to==58 {next[56]=b'.';next[59]=b'r';}
+    }
+    next[from]=b'.';
+    next[to]=if promotion!=0 {
+        if white {promotion.to_ascii_uppercase()} else {promotion.to_ascii_lowercase()}
+    } else {moving};
+    next
+}
+fn in_check_board(board:&[u8;64],white:bool)->bool {
+    let king=if white {b'K'} else {b'k'};
+    let Some(sq)=board.iter().position(|p|*p==king) else {return true;};
+    (attack_map(board,!white)&(1u64<<sq))!=0
+}
+fn push_promotions(out:&mut Vec<(usize,usize,u8)>,from:usize,to:usize) {
+    for p in [b'q',b'r',b'b',b'n'] {out.push((from,to,p));}
+}
+fn legal_moves(board:&[u8],white:bool,castling:i32,ep_square:i32)->Vec<(usize,usize,u8)> {
+    if board.len()!=64 || !board.iter().all(|p|b\".PNBRQKpnbrqk\".contains(p)){return Vec::new();}
+    let mut raw=[b'.';64];raw.copy_from_slice(board);
+    let mut pseudo=Vec::<(usize,usize,u8)>::with_capacity(64);
+    const KNIGHTS:[(i32,i32);8]=[(-2,-1),(-2,1),(-1,-2),(-1,2),(1,-2),(1,2),(2,-1),(2,1)];
+    const ORTHO:[(i32,i32);4]=[(-1,0),(1,0),(0,-1),(0,1)];
+    const DIAG:[(i32,i32);4]=[(-1,-1),(-1,1),(1,-1),(1,1)];
+    for from in 0..64 {
+        let piece=raw[from];
+        if piece==b'.' || piece.is_ascii_uppercase()!=white {continue;}
+        let r=(from/8) as i32;let f=(from%8) as i32;
+        match piece.to_ascii_lowercase() {
+            b'p'=>{
+                let dir=if white {1} else {-1};let start=if white {1} else {6};let promo=if white {7} else {0};
+                let r1=r+dir;
+                if (0..8).contains(&r1) {
+                    let one=(r1*8+f) as usize;
+                    if raw[one]==b'.' {
+                        if r1==promo {push_promotions(&mut pseudo,from,one);}
+                        else {
+                            pseudo.push((from,one,0));
+                            if r==start {
+                                let two=((r+2*dir)*8+f) as usize;
+                                if raw[two]==b'.' {pseudo.push((from,two,0));}
+                            }
+                        }
+                    }
+                    for df in [-1,1] {
+                        let nf=f+df;if !(0..8).contains(&nf){continue;}
+                        let to=(r1*8+nf) as usize;let target=raw[to];
+                        if target!=b'.' && target.is_ascii_uppercase()!=white {
+                            if r1==promo {push_promotions(&mut pseudo,from,to);} else {pseudo.push((from,to,0));}
+                        } else if to as i32==ep_square {pseudo.push((from,to,0));}
+                    }
+                }
+            }
+            b'n'=>for (dr,df) in KNIGHTS {
+                let nr=r+dr;let nf=f+df;
+                if (0..8).contains(&nr)&&(0..8).contains(&nf) {
+                    let to=(nr*8+nf) as usize;let target=raw[to];
+                    if target==b'.'||target.is_ascii_uppercase()!=white {pseudo.push((from,to,0));}
+                }
+            },
+            b'b'|b'r'|b'q'=>{
+                let mut dirs=Vec::with_capacity(8);
+                if piece.to_ascii_lowercase()!=b'r'{dirs.extend_from_slice(&DIAG);}
+                if piece.to_ascii_lowercase()!=b'b'{dirs.extend_from_slice(&ORTHO);}
+                for (dr,df) in dirs {
+                    let(mut nr,mut nf)=(r+dr,f+df);
+                    while (0..8).contains(&nr)&&(0..8).contains(&nf) {
+                        let to=(nr*8+nf) as usize;let target=raw[to];
+                        if target==b'.' {pseudo.push((from,to,0));}
+                        else {if target.is_ascii_uppercase()!=white {pseudo.push((from,to,0));}break;}
+                        nr+=dr;nf+=df;
+                    }
+                }
+            }
+            b'k'=>{
+                for dr in -1..=1 {for df in -1..=1 {
+                    if dr==0&&df==0{continue;}
+                    let nr=r+dr;let nf=f+df;
+                    if (0..8).contains(&nr)&&(0..8).contains(&nf) {
+                        let to=(nr*8+nf) as usize;let target=raw[to];
+                        if target==b'.'||target.is_ascii_uppercase()!=white {pseudo.push((from,to,0));}
+                    }
+                }}
+                let enemy_attacks=attack_map(&raw,!white);
+                if white && from==4 {
+                    if castling&1!=0 && raw[5]==b'.'&&raw[6]==b'.'&&raw[7]==b'R'
+                        && (enemy_attacks&(1u64<<4))==0&&(enemy_attacks&(1u64<<5))==0&&(enemy_attacks&(1u64<<6))==0 {
+                        pseudo.push((4,6,0));
+                    }
+                    if castling&2!=0 && raw[3]==b'.'&&raw[2]==b'.'&&raw[1]==b'.'&&raw[0]==b'R'
+                        && (enemy_attacks&(1u64<<4))==0&&(enemy_attacks&(1u64<<3))==0&&(enemy_attacks&(1u64<<2))==0 {
+                        pseudo.push((4,2,0));
+                    }
+                } else if !white && from==60 {
+                    if castling&4!=0 && raw[61]==b'.'&&raw[62]==b'.'&&raw[63]==b'r'
+                        && (enemy_attacks&(1u64<<60))==0&&(enemy_attacks&(1u64<<61))==0&&(enemy_attacks&(1u64<<62))==0 {
+                        pseudo.push((60,62,0));
+                    }
+                    if castling&8!=0 && raw[59]==b'.'&&raw[58]==b'.'&&raw[57]==b'.'&&raw[56]==b'r'
+                        && (enemy_attacks&(1u64<<60))==0&&(enemy_attacks&(1u64<<59))==0&&(enemy_attacks&(1u64<<58))==0 {
+                        pseudo.push((60,58,0));
+                    }
+                }
+            }
+            _=>{}
+        }
+    }
+    pseudo.into_iter().filter(|(from,to,promo)|{
+        let next=apply_for_legal_check(&raw,*from,*to,*promo,ep_square,white);
+        !in_check_board(&next,white)
+    }).collect()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLegalMoves(
+    mut env:JNIEnv<'_>,_class:JClass,board:JString,white:jboolean,castling:jint,ep_square:jint
+)->jni::sys::jintArray {
+    let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let result=legal_moves(board.as_bytes(),white==JNI_TRUE,castling,ep_square);
+    let mut values=Vec::<jint>::with_capacity(result.len()*3);
+    for (from,to,promotion) in result {values.push(from as jint);values.push(to as jint);values.push(promotion as jint);}
+    let out=match env.new_int_array(values.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_int_array_region(&out,0,&values).is_err(){return std::ptr::null_mut();}
+    out.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

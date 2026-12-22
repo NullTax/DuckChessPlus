@@ -312,6 +312,17 @@ class ChessPosition private constructor(
     }
 
     fun legalMoves(): List<Move> {
+        RustChessCore.legalMoves(rawBoard, whiteToMove, castlingMask, epSquare)?.let { encoded ->
+            val nativeMoves = ArrayList<Move>(encoded.size / 3)
+            var i = 0
+            while (i < encoded.size) {
+                val promotion = encoded[i + 2]
+                nativeMoves.add(Move(encoded[i], encoded[i + 1], if (promotion == 0) '\u0000' else promotion.toChar()))
+                i += 3
+            }
+            return nativeMoves
+        }
+
         val pseudo = ArrayList<Move>(48)
         for (sq in 0 until 64) {
             val ch = rawBoard[sq]
