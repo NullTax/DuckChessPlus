@@ -1916,26 +1916,72 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val openingKey = if (pos.whiteToMove) cfg.whiteOpeningKey else cfg.blackOpeningKey
         val movetime = when (cfg.thinkingLevel) {
             "fast" -> if (isPlayerTurn) 200 else 100
-            "maximum" -> if (isPlayerTurn) 30_000 else 500
-            "ultra" -> if (isPlayerTurn) 120_000 else 700
+            "maximum" -> 30_000
+            "ultra" -> 120_000
             else -> if (isPlayerTurn) cfg.movetimeMs else min(cfg.movetimeMs, 140)
         }
         val multipv = when {
+            cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra" -> 1
             !isPlayerTurn -> 1
             cfg.thinkingLevel == "fast" -> 1
-            cfg.thinkingLevel == "ultra" -> 1
-            cfg.thinkingLevel == "maximum" -> 1
             else -> cfg.moveCount
         }
         // Maximum deliberately bypasses the teaching-strength cap; Fast uses a lower resource profile.
         val targetElo = if (cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra") null else cfg.elo
 
-        val continuousSearch = isPlayerTurn &&
-            (cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra")
+        // Maximum and Ultra run an unbounded live search for either side to move. On the
+        // opponent's turn, live updates refresh evaluation/depth while retaining only a
+        // separately validated premove (never painting the opponent's move as ours).
+        val continuousSearch = cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra"
+        val waitingPremove = if (continuousSearch && !isPlayerTurn) {
+            computeSmartPremove(pos, targetElo, myGen, expectedFen)
+        } else null
 
         fun publishAnalysis(rawSnap: AnalysisSnapshot, finalResult: Boolean) {
             if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return
-            if (!isPlayerTurn && !finalResult) return
+
+            if (!isPlayerTurn && !finalResult) {
+                val premoveList = waitingPremove?.let {
+                    listOf(MoveSuggestion(
+                        move = it.uci,
+                        san = it.san,
+                        category = MoveCategory.PREMOVE,
+                        reason = it.reason
+                    ))
+                } ?: emptyList()
+                val liveSnap = rawSnap.copy(
+                    bestMove = waitingPremove?.uci ?: "Waiting for opponent",
+                    bestSan = waitingPremove?.san ?: "Waiting for opponent",
+                    suggestions = premoveList,
+                    isPremove = waitingPremove != null
+                )
+                currentSuggestions = liveSnap.suggestions
+                currentArrowMask = GeometricArrowMask.buildMask(
+                    DuckVisionEngine.BOARD_SIZE,
+                    vision.orientation,
+                    liveSnap.suggestions,
+                    cfg.showOverlayArrows
+                )
+                mainHandler.post {
+                    if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
+                    boardOverlayView?.updateDisplay(
+                        suggestions = liveSnap.suggestions,
+                        evaluation = liveSnap.evaluation,
+                        orientation = vision.orientation,
+                        showArrows = cfg.showOverlayArrows,
+                        showEvalBar = cfg.showOverlayEvalBar,
+                        arrowOpacityPercent = cfg.arrowOpacityPercent
+                    )
+                    LiveStateRepository.update {
+                        it.copy(
+                            analysis = liveSnap,
+                            statusMessage = "Opponent's turn · Live search · Depth ${'${'}liveSnap.depth}"
+                        )
+                    }
+                    floatingHudView?.render(LiveStateRepository.current)
+                }
+                return
+            }
 
             val finalSnap: AnalysisSnapshot = if (isPlayerTurn) {
                 val withOpening = if (openingKey.isNotEmpty()) {
@@ -1950,7 +1996,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     suggestions = clipped
                 )
             } else {
-                val premove = computeSmartPremove(pos, cfg.elo, myGen, expectedFen)
+                val premove = waitingPremove ?: computeSmartPremove(pos, targetElo, myGen, expectedFen)
                 if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return
                 val premoveList = if (premove != null) {
                     listOf(MoveSuggestion(
@@ -2004,6 +2050,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                                 continuousSearch -> "Live search · Depth ${finalSnap.depth} · $moveTxt"
                                 else -> "Suggestion: $moveTxt"
                             }
+                        } else if (continuousSearch) {
+                            "Opponent's turn · Live search · Depth ${'${'}finalSnap.depth}" +
+                                if (finalSnap.isPremove) " · Premove ${'${'}finalSnap.bestSan}" else ""
                         } else if (finalSnap.isPremove) {
                             topReason.ifEmpty { "Premove ready" }
                         } else {
