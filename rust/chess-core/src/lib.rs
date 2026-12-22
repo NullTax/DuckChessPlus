@@ -936,7 +936,7 @@ fn push_promotions(out:&mut Vec<(usize,usize,u8)>,from:usize,to:usize) {
     for p in [b'q',b'r',b'b',b'n'] {out.push((from,to,p));}
 }
 fn legal_moves(board:&[u8],white:bool,castling:i32,ep_square:i32)->Vec<(usize,usize,u8)> {
-    if board.len()!=64 || !board.iter().all(|p|b\".PNBRQKpnbrqk\".contains(p)){return Vec::new();}
+    if board.len()!=64 || !board.iter().all(|p|b".PNBRQKpnbrqk".contains(p)){return Vec::new();}
     let mut raw=[b'.';64];raw.copy_from_slice(board);
     let mut pseudo=Vec::<(usize,usize,u8)>::with_capacity(64);
     const KNIGHTS:[(i32,i32);8]=[(-2,-1),(-2,1),(-1,-2),(-1,2),(1,-2),(1,2),(2,-1),(2,1)];
@@ -1152,6 +1152,14 @@ mod tests {
         assert!((found.0 as i32 - left as i32).abs() <= 8, "left={}", found.0);
         assert!((found.1 as i32 - top as i32).abs() <= 8, "top={}", found.1);
         assert!((found.2 as i32 - size as i32).abs() <= 12, "size={}", found.2);
+    }
+
+
+    #[test]
+    fn rust_legal_move_generation_matches_initial_perft_one() {
+        let board = b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        assert_eq!(legal_moves(board, true, 15, -1).len(), 20);
+        assert_eq!(legal_moves(board, false, 15, -1).len(), 20);
     }
 
 }
