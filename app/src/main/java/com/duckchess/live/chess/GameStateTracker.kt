@@ -155,8 +155,39 @@ class GameStateTracker {
         var fallbackShorterMatches: ArrayList<SearchNode>? = null
         var usedFuzzy = false
 
-        var frontier = listOf(SearchNode(startPos, emptyList()))
-        for (depth in 1..depthLimit) {
+        // Normal exact observations without highlight/turn ambiguity are reconciled by the
+        // Rust search core. Any miss or unavailable JNI path falls through to the complete
+        // Kotlin policy search below, preserving premove, fuzzy, opposite-turn and castle rules.
+        val nativePaths = if (highlightedSquares == null && singleHighlightSquare == null && !turnAmbiguousAfterSync) {
+            RustChessCore.findExactPaths(position.board, position.whiteToMove, position.castlingMask,
+                position.epSquare, observed.board, depthLimit)
+        } else null
+        if (!nativePaths.isNullOrEmpty()) {
+            for (encoded in nativePaths) {
+                val moves = ArrayList<ChessPosition.Move>(encoded.size / 3)
+                var i = 0
+                while (i + 2 < encoded.size) {
+                    val promotion = encoded[i + 2]
+                    moves.add(ChessPosition.Move(encoded[i], encoded[i + 1],
+                        if (promotion == 0) '\u0000' else promotion.toChar()))
+                    i += 3
+                }
+                var candidate = startPos
+                var lastPiece = '.'
+                var usedCastle = false
+                for (move in moves) {
+                    lastPiece = candidate.pieceAt(move.from)
+                    usedCastle = usedCastle || isCastlingMove(lastPiece, move)
+                    candidate = candidate.applyMove(move)
+                }
+                if (moves.isNotEmpty()) {
+                    matches.add(SearchNode(candidate, moves, lastPiece, usedCastle))
+                }
+            }
+        }
+        if (matches.isEmpty()) {
+            var frontier = listOf(SearchNode(startPos, emptyList()))
+            for (depth in 1..depthLimit) {
             // Check 1-ply out-of-turn Visual Premove Preview BEFORE depth >= 3 so a fake 3-ply
             // triangulation (e.g. 1...Nf6 2.Nf3 Ng8) can never swallow a 1-ply premove preview!
             if (depth == 3 && matches.isEmpty() && fallbackShorterMatches == null && !activeSideHighlightedLast) {
@@ -243,6 +274,7 @@ class GameStateTracker {
             }
             frontier = nextFrontier
             if (frontier.isEmpty()) break
+            }
         }
 
         if (matches.isEmpty() && fallbackShorterMatches != null) {

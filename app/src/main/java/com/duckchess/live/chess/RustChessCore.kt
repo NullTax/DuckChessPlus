@@ -61,6 +61,42 @@ internal object RustChessCore {
         }
     }
 
+    fun findExactPaths(
+        board: CharArray,
+        whiteToMove: Boolean,
+        castlingMask: Int,
+        epSquare: Int,
+        targetBoard: CharArray,
+        maxPlies: Int
+    ): List<IntArray>? {
+        if (!available || board.size != 64 || targetBoard.size != 64) return null
+        return try {
+            val encoded = nativeFindExactPaths(
+                board.concatToString(), whiteToMove, castlingMask, epSquare,
+                targetBoard.concatToString(), maxPlies.coerceIn(1, 4)
+            )
+            if (encoded.isEmpty()) return emptyList()
+            val count = encoded[0].coerceIn(0, 512)
+            val paths = ArrayList<IntArray>(count)
+            var offset = 1
+            repeat(count) {
+                if (offset >= encoded.size) return null
+                val moveCount = encoded[offset++]
+                if (moveCount !in 1..4 || offset.toLong() + moveCount.toLong() * 3L > encoded.size) return null
+                val path = encoded.copyOfRange(offset, offset + moveCount * 3)
+                offset += moveCount * 3
+                paths.add(path)
+            }
+            if (offset != encoded.size) null else paths
+        } catch (_: NullPointerException) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun applyMove(
         board: CharArray,
         whiteToMove: Boolean,
@@ -174,6 +210,12 @@ internal object RustChessCore {
             null
         }
     }
+
+    @JvmStatic
+    private external fun nativeFindExactPaths(
+        board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int,
+        targetBoard: String, maxPlies: Int
+    ): IntArray
 
     @JvmStatic
     private external fun nativeApplyMove(

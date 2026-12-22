@@ -1183,6 +1183,79 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeApplyMo
     out.into_raw()
 }
 
+
+#[derive(Clone)]
+struct ExactSearchNode {
+    board:[u8;64],
+    white:bool,
+    castle:i32,
+    ep:i32,
+    moves:Vec<(usize,usize,u8)>,
+}
+fn color_masks(board:&[u8;64])->(u64,u64) {
+    let(mut white,mut black)=(0u64,0u64);
+    for (sq,p) in board.iter().copied().enumerate() {
+        if p==b'.'{continue;}
+        if p.is_ascii_uppercase(){white|=1u64<<sq;}else{black|=1u64<<sq;}
+    }
+    (white,black)
+}
+fn find_exact_paths(
+    board:&[u8],white:bool,castle:i32,ep:i32,target:&[u8],max_plies:usize
+)->Vec<Vec<(usize,usize,u8)>> {
+    if board.len()!=64 || target.len()!=64 ||
+       !board.iter().all(|p|b".PNBRQKpnbrqk".contains(p)) ||
+       !target.iter().all(|p|b".PNBRQKpnbrqk".contains(p)) {return Vec::new();}
+    let mut current=[b'.';64];current.copy_from_slice(board);
+    let mut target_board=[b'.';64];target_board.copy_from_slice(target);
+    let (target_white,target_black)=color_masks(&target_board);
+    let mut frontier=vec![ExactSearchNode{board:current,white,castle,ep,moves:Vec::new()}];
+    let depth_limit=max_plies.clamp(1,4);
+    for depth in 1..=depth_limit {
+        let rem=depth_limit-depth;
+        let mut next=Vec::<ExactSearchNode>::with_capacity(4500);
+        let mut found=Vec::<Vec<(usize,usize,u8)>>::new();
+        'nodes: for parent in frontier.iter() {
+            for mv in legal_moves(&parent.board,parent.white,parent.castle,parent.ep) {
+                let Some((next_board,next_white,next_castle,next_ep,_,_))=
+                    apply_position_move(&parent.board,parent.white,parent.castle,parent.ep,0,1,mv.0,mv.1,mv.2) else {continue;};
+                let (w,b)=color_masks(&next_board);
+                let diff=((w^target_white).count_ones()+(b^target_black).count_ones()) as usize;
+                let mut path=parent.moves.clone();path.push(mv);
+                if diff==0 && next_board==target_board {
+                    found.push(path);
+                    if found.len()>=512 {break 'nodes;}
+                } else if rem>0 && diff<=4*rem && next.len()<4500 {
+                    next.push(ExactSearchNode{board:next_board,white:next_white,castle:next_castle,ep:next_ep,moves:path});
+                }
+            }
+        }
+        if !found.is_empty(){return found;}
+        frontier=next;
+        if frontier.is_empty(){break;}
+    }
+    Vec::new()
+}
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFindExactPaths(
+    mut env:JNIEnv<'_>,_class:JClass,board:JString,white:jboolean,castle:jint,ep:jint,target:JString,max_plies:jint
+)->jni::sys::jintArray {
+    let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let target:String=match env.get_string(&target){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let paths=find_exact_paths(board.as_bytes(),white==JNI_TRUE,castle,ep,target.as_bytes(),max_plies.max(1) as usize);
+    let mut values=Vec::<jint>::new();
+    values.push(paths.len() as jint);
+    for path in paths {
+        values.push(path.len() as jint);
+        for (from,to,promo) in path {
+            values.push(from as jint);values.push(to as jint);values.push(promo as jint);
+        }
+    }
+    let out=match env.new_int_array(values.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_int_array_region(&out,0,&values).is_err(){return std::ptr::null_mut();}
+    out.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1359,6 +1432,16 @@ mod tests {
         let (pixels,w,h,left,top,size)=synthetic_checkerboard(true);
         assert!(center_modal_occluded_rust(&pixels,w,h,left,top,size));
         assert!(!verify_cached_region_rust(&pixels,w,h,left,top,size));
+    }
+
+
+    #[test]
+    fn rust_exact_search_reconstructs_one_ply_move() {
+        let start=b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        let after=apply_position_move(start,true,15,-1,0,1,12,28,0).unwrap().0;
+        let paths=find_exact_paths(start,true,15,-1,&after,4);
+        assert_eq!(paths.len(),1);
+        assert_eq!(paths[0],vec![(12,28,0)]);
     }
 
 }
