@@ -97,10 +97,14 @@ class StockfishUciEngine(private val context: Context) {
             "maximum" -> {
                 val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
                 val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
-                    ?.let { it as? android.app.ActivityManager }
-                    ?.memoryClass ?: 256
-                val hashMb = (memoryClassMb / 4).coerceIn(64, 256)
-                cores to hashMb
+                    ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
+                cores to (memoryClassMb / 4).coerceIn(64, 256)
+            }
+            "ultra" -> {
+                val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 12)
+                val memoryClassMb = context.getSystemService(Context.ACTIVITY_SERVICE)
+                    ?.let { it as? android.app.ActivityManager }?.memoryClass ?: 256
+                cores to (memoryClassMb / 2).coerceIn(128, 1024)
             }
             else -> min(2, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)) to 32
         }
@@ -171,7 +175,7 @@ class StockfishUciEngine(private val context: Context) {
             synchronized(cacheLock) { analysisCache.clear() }
         }
         val requestedPv = multipv.coerceIn(1, MAX_MULTIPV)
-        val clampedCacheMovetime = movetimeMs.coerceIn(50, 30_000)
+        val clampedCacheMovetime = movetimeMs.coerceIn(50, 120_000)
         val cacheKey = AnalysisCacheKey(pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel)
         getCachedAnalysis(cacheKey)?.let { return it }
 
@@ -549,7 +553,7 @@ class StockfishUciEngine(private val context: Context) {
         wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
         wasmEngine.sendCommand("setoption name MultiPV value $searchPv")
         wasmEngine.sendCommand("position fen ${pos.toFen()}")
-        val clampedMovetime = movetimeMs.coerceIn(80, 30_000)
+        val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
         wasmSearchActive = true
         var sentStop = false
         try {
