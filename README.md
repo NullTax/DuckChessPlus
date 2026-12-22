@@ -59,6 +59,8 @@ The universal release package is approximately **100 MB** when it includes the p
 - Maximum leaves additional CPU headroom for simultaneous screen recognition and overlay drawing.
 - Elevated thermal status and battery saver lower the requested workload to help avoid sustained thermal pressure. Android exposes thermal status through the [PowerManager thermal APIs](https://developer.android.com/reference/android/os/PowerManager#getCurrentThermalStatus()).
 - The overlay displays the active backend and native thread/hash configuration alongside the live depth/evaluation status.
+- Live capture polls at approximately 35 ms and performs bounded recognition during active piece movement (at most once every 120 ms), then continues checking settled frames.
+- Every live recognition result passes the Rust-backed structural position validator and occupied-square consistency check before it can advance the tracked game; invalid reads trigger a follow-up read and suppress stale arrows.
 
 ---
 
