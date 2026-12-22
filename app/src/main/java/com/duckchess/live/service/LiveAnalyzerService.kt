@@ -1902,16 +1902,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val movetime = when (cfg.thinkingLevel) {
             "fast" -> if (isPlayerTurn) 200 else 100
             "maximum" -> if (isPlayerTurn) 30_000 else 500
+            "ultra" -> if (isPlayerTurn) 120_000 else 700
             else -> if (isPlayerTurn) cfg.movetimeMs else min(cfg.movetimeMs, 140)
         }
         val multipv = when {
             !isPlayerTurn -> 1
             cfg.thinkingLevel == "fast" -> 1
+            cfg.thinkingLevel == "ultra" -> 1
             cfg.thinkingLevel == "maximum" -> 6
             else -> cfg.moveCount
         }
         // Maximum deliberately bypasses the teaching-strength cap; Fast uses a lower resource profile.
-        val targetElo = if (cfg.thinkingLevel == "maximum") null else cfg.elo
+        val targetElo = if (cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra") null else cfg.elo
 
         stockfish.analyzeAsync(pos, movetime, multipv, targetElo) { rawSnap ->
             if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) {
