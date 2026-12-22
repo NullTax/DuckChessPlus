@@ -192,6 +192,23 @@ mod tests {
         adjacent[12] = b'k';
         assert!(!plausible_position(&adjacent));
     }
+
+    #[test]
+    fn attack_map_covers_pawns_knights_kings_and_slider_blockers() {
+        let mut board = [b'.'; 64];
+        board[0] = b'K';
+        board[8] = b'P';
+        board[18] = b'N';
+        board[24] = b'R';
+        board[32] = b'p';
+        let map = attack_map(&board, true);
+        assert_ne!(map & (1u64 << 17), 0);
+        assert_ne!(map & (1u64 << 1), 0);
+        assert_ne!(map & (1u64 << 33), 0);
+        assert_ne!(map & (1u64 << 32), 0);
+        assert_eq!(map & (1u64 << 40), 0);
+    }
+
     #[test]
     fn sliders_cannot_jump_pieces() {
         let mut board = [b'.'; 64];
