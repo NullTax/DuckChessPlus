@@ -29,7 +29,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Official Stockfish 19 Android ARM64 Universal UCI executable launched from nativeLibraryDir.
+ * Official pinned Stockfish development Android ARM64 Universal UCI executable launched from nativeLibraryDir.
  * If ARM64 execution is unavailable or fails (for example on x86_64 emulators), automatically
  * falls back to the Stockfish.js WebView engine and then FallbackTacticalEngine.
  */
@@ -268,7 +268,7 @@ class StockfishUciEngine(private val context: Context) {
         val currentSettings = SettingsStore.get(context).settings
         val thinkingLevel = currentSettings.thinkingLevel
         // Maximum and Ultra are explicitly full-strength modes: prefer the official native
-        // Stockfish 19 executable even when the saved lightweight mode is Lite. Unsupported
+        // Pinned Stockfish development executable even when the saved lightweight mode is Lite. Unsupported
         // ABIs still fall back through the existing WASM engine path.
         val selectedMode = if (thinkingLevel == "maximum" || thinkingLevel == "ultra") {
             "full"
