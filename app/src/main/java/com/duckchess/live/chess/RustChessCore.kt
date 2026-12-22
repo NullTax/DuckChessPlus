@@ -302,7 +302,7 @@ internal object RustChessCore {
     private external fun nativeClassifyPieceSignatures(
         signatures: FloatArray, prototypeClasses: IntArray, prototypeCounts: IntArray, prototypeData: FloatArray,
         arrowMask: BooleanArray, whiteBitboard: Long, blackBitboard: Long, occupiedBitboard: Long,
-        blackOrientation: Boolean
+        blackOrientation: Boolean, maskAllowed: Boolean
     ): FloatArray
 
     @JvmStatic
