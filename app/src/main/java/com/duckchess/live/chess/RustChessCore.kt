@@ -34,9 +34,21 @@ internal object RustChessCore {
         }
     }
 
+    fun attackMap(board: CharArray, byWhite: Boolean): Long? {
+        if (!available || board.size != 64) return null
+        return try {
+            nativeAttackMap(board.concatToString(), byWhite)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
     @JvmStatic
     private external fun nativeIsPlausiblePosition(board: String): Boolean
 
     @JvmStatic
     private external fun nativeMatchesMoveGeometry(board: String, piece: Char, from: Int, to: Int): Boolean
+
+    @JvmStatic
+    private external fun nativeAttackMap(board: String, byWhite: Boolean): Long
 }
