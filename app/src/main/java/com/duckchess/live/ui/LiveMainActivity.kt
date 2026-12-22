@@ -473,8 +473,8 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         val thinkingOptions = listOf(
             "Fast · Quick analysis, lighter CPU" to "fast",
             "Balanced · Uses configured time and lines" to "balanced",
-            "Maximum · Full Stockfish, high-performance live search" to "maximum",
-            "Ultra · Full Stockfish, all available cores, largest adaptive hash" to "ultra"
+            "Maximum · Stockfish Full, high-performance live search" to "maximum",
+            "Ultra · Latest Stockfish dev, all cores, maximum adaptive hash" to "ultra"
         )
         val thinkingSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, thinkingOptions.map { it.first })
@@ -482,7 +482,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         box.addView(thinkingSpinner)
         box.addView(TextView(this).apply {
-            text = "Maximum and Ultra ignore the Elo handicap and prefer Stockfish 19 Full. Maximum uses a high-performance CPU profile; Ultra uses all reported cores (up to 16) and the largest adaptive native hash budget while the device is cool. Low-RAM, battery-saver and thermal conditions automatically reduce the resource profile. Both keep live analysis running for either side until the board changes or you stop the overlay. Non-ARM64 devices use the single-threaded WASM fallback. Sustained deep search can drain battery and heat the device."
+            text = "Maximum and Ultra ignore the Elo handicap and use full-strength search. On ARM64, both run the pinned official Stockfish development build; Ultra uses all reported cores (up to 16) and a larger adaptive native hash budget. Hash sizing uses physical RAM headroom, while low-memory, battery-saver and thermal conditions automatically reduce resource use. Both keep live analysis running for either side until the board changes or you stop the overlay. Non-ARM64 devices use the single-threaded Stockfish 19 Full WASM fallback. The ARM64 development engine is a prerelease and may contain bugs; sustained deep search can drain battery and heat the device."
             setTextColor(Color.parseColor("#9AB37E"))
             textSize = 10.5f
             setPadding(dp(2), dp(2), dp(2), dp(8))
