@@ -21,7 +21,7 @@
 
 ## Download & Quick Install (`DuckChessPlus.apk`)
 
-1. Download the file directly **[`DuckChessPlus.apk` (Latest version `v2.5`)](https://github.com/NullTax/duckchess-android/releases/latest/download/duckchess-live.apk)** or view all releases in **[Releases](https://github.com/duckconvitt/duckchess-android/releases)**.
+1. Download the file directly **[`DuckChessPlus.apk` (Latest version `v2.5`)](https://github.com/NullTax/DuckChessPlus/releases/latest/download/duckchess-live.apk)** or view all releases in **[Releases](https://github.com/duckconvitt/duckchess-android/releases)**.
 2. Install on Android phones (Android 7.0 – Android 15+, lightweight universal package `~100 MB` with native ARM64 Stockfish 19 R8-optimized and compatible with all supported CPU architectures `arm64`, `armv7`, `x86_64`) or drag and drop the file `.apk` into the **BlueStacks / LDPlayer**.
 3. **2 Flexible operating modes (`v2.4`)**:
    - **🌐 Play Now in App (Chess.com / Lichess — Recommended)**: Open a web chessboard directly inside **DuckChess+** (HTTPS-only security, permanently enables `FLAG_SECURE` protection against Recent Apps screenshots, supports smooth Google 2FA sign-in and clears original SSO cookies after sign-in) — **no screen-capture permission required**, **avoids black screens (`FLAG_SECURE`)** unlike the standalone Chess.com app!
