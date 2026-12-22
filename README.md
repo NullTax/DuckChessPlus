@@ -2,7 +2,7 @@
 
 <img src="app/src/main/res/drawable-nodpi/duckchess_logo.png" alt="duckchess logo" width="96" />
 
-# DuckChess+ — Android Live Analyzer (`v2.5`)
+# DuckChess+ — Android Live Analyzer (`v2.6`)
 
 **Real-time live chess analysis assistant for Android devices and emulators (BlueStacks / LDPlayer)**
 
@@ -21,9 +21,9 @@
 
 ## Download & Quick Install (`DuckChessPlus.apk`)
 
-1. Download the file directly **[`DuckChessPlus.apk` (Latest version `v2.5`)](https://github.com/NullTax/DuckChessPlus/releases/latest/download/duckchess-live.apk)** or view all releases in **[Releases](https://github.com/duckconvitt/duckchess-android/releases)**.
+1. Download the file directly **[`DuckChessPlus.apk` (Latest version `v2.6`)](https://github.com/NullTax/DuckChessPlus/releases/latest/download/duckchess-live.apk)** or view all releases in **[Releases](https://github.com/duckconvitt/duckchess-android/releases)**.
 2. Install on Android phones (Android 7.0 – Android 15+, lightweight universal package `~100 MB` with native ARM64 Stockfish 19 R8-optimized and compatible with all supported CPU architectures `arm64`, `armv7`, `x86_64`) or drag and drop the file `.apk` into the **BlueStacks / LDPlayer**.
-3. **2 Flexible operating modes (`v2.4`)**:
+3. **2 Flexible operating modes (`v2.6`)**:
    - **🌐 Play Now in App (Chess.com / Lichess — Recommended)**: Open a web chessboard directly inside **DuckChess+** (HTTPS-only security, permanently enables `FLAG_SECURE` protection against Recent Apps screenshots, supports smooth Google 2FA sign-in and clears original SSO cookies after sign-in) — **no screen-capture permission required**, **avoids black screens (`FLAG_SECURE`)** unlike the standalone Chess.com app!
    - **▶ Floating Overlay Outside the App**: Use over the browser **Chrome** or chess apps that do not block screen capture; version `v2.3` fully enabled touch-through interaction on **Android 12 / 13 / 14 / 15+**.
 4. **Tips for reliable board recognition**: For best results, keep **the default board and piece themes** and collapse the settings panel `⚙` to avoid covering the chessboard.
