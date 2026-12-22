@@ -1975,7 +1975,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     LiveStateRepository.update {
                         it.copy(
                             analysis = liveSnap,
-                            statusMessage = "Opponent's turn · Live search · Depth ${'${'}liveSnap.depth}"
+                            statusMessage = "Opponent's turn · Live search · Depth ${liveSnap.depth}"
                         )
                     }
                     floatingHudView?.render(LiveStateRepository.current)
@@ -2051,8 +2051,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                                 else -> "Suggestion: $moveTxt"
                             }
                         } else if (continuousSearch) {
-                            "Opponent's turn · Live search · Depth ${'${'}finalSnap.depth}" +
-                                if (finalSnap.isPremove) " · Premove ${'${'}finalSnap.bestSan}" else ""
+                            "Opponent's turn · Live search · Depth ${finalSnap.depth}" +
+                                if (finalSnap.isPremove) " · Premove ${finalSnap.bestSan}" else ""
                         } else if (finalSnap.isPremove) {
                             topReason.ifEmpty { "Premove ready" }
                         } else {
