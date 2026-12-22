@@ -35,6 +35,12 @@ class WasmEngineFatalException(reason: String) : IOException(reason)
  * Lazily initialized ONLY when native ARM libstockfish.so cannot run (e.g. x86_64 PC emulators like BlueStacks).
  */
 class WebViewStockfishEngine(private val context: Context) {
+    @Volatile
+    private var preferFullEngine = false
+
+    fun setPreferFullEngine(preferFull: Boolean) {
+        preferFullEngine = preferFull
+    }
     sealed interface EngineEvent {
         object Booted : EngineEvent
         data class UciLine(val text: String) : EngineEvent
