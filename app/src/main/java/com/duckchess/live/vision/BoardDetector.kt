@@ -534,6 +534,9 @@ object BoardDetector {
         val size = region.size
         if (size < 120 || left < 0 || top < 0 || left + size > origW || top + size > origH) return false
 
+        // Modal-overlay parity analysis also runs natively; Kotlin is the fallback.
+        RustChessCore.isCenterModalOccluded(pixels, origW, origH, left, top, size)?.let { return it }
+
         val cell = size / 8f
         val tileR = FloatArray(64)
         val tileG = FloatArray(64)

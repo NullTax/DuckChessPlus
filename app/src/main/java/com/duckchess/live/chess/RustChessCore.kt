@@ -31,6 +31,18 @@ internal object RustChessCore {
         }
     }
 
+    fun isCenterModalOccluded(argb: IntArray, width: Int, height: Int, left: Int, top: Int, size: Int): Boolean? {
+        if (!available || width < 160 || height < 160 || left < 0 || top < 0 || size < 120) return null
+        if (left.toLong() + size > width || top.toLong() + size > height || argb.size.toLong() < width.toLong() * height) return null
+        return try {
+            nativeIsCenterModalOccluded(argb, width, height, left, top, size)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun verifyCachedRegion(argb: IntArray, width: Int, height: Int, left: Int, top: Int, size: Int): Boolean? {
         if (!available || width < 160 || height < 160 || left < 0 || top < 0 || size < 120) return null
         if (left.toLong() + size > width || top.toLong() + size > height || argb.size.toLong() < width.toLong() * height) return null
@@ -122,6 +134,9 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeLegalMoves(board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int): IntArray
+
+    @JvmStatic
+    private external fun nativeIsCenterModalOccluded(argb: IntArray, width: Int, height: Int, left: Int, top: Int, size: Int): Boolean
 
     @JvmStatic
     private external fun nativeVerifyCachedRegion(argb: IntArray, width: Int, height: Int, left: Int, top: Int, size: Int): Boolean

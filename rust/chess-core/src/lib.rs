@@ -1044,6 +1044,83 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLegalMo
     out.into_raw()
 }
 
+
+fn center_modal_occluded_rust(pixels:&[i32],w:usize,h:usize,left:usize,top:usize,size:usize)->bool {
+    if w<160 || h<160 || w.checked_mul(h).map_or(true,|n|n>pixels.len()) ||
+       size<120 || left.checked_add(size).map_or(true,|v|v>w) || top.checked_add(size).map_or(true,|v|v>h) {return false;}
+    let cell=size as f32/8.0;
+    let(mut tr,mut tg,mut tb)=([0.0f32;64],[0.0f32;64],[0.0f32;64]);
+    for r in 0..8 {for c in 0..8 {
+        let v=sample_rgb_offsets(pixels,w,h,left,top,cell,r,c,&TILE_OFFSETS_RUST,&TILE_OFFSETS_RUST);
+        let idx=r*8+c;tr[idx]=v[0];tg[idx]=v[1];tb[idx]=v[2];
+    }}
+    let(mut oe_r,mut oe_g,mut oe_b,mut oo_r,mut oo_g,mut oo_b)=([0.0f32;14],[0.0f32;14],[0.0f32;14],[0.0f32;14],[0.0f32;14],[0.0f32;14]);
+    let(mut ie_r,mut ie_g,mut ie_b,mut io_r,mut io_g,mut io_b)=([0.0f32;8],[0.0f32;8],[0.0f32;8],[0.0f32;8],[0.0f32;8],[0.0f32;8]);
+    let(mut oe,mut oo,mut ie,mut io)=(0usize,0usize,0usize,0usize);
+    for r in 0..8 {for c in 0..8 {
+        let idx=r*8+c;let even=((r+c)&1)==0;
+        if r==0||r==7||c==0||c==7 {
+            if even {oe_r[oe]=tr[idx];oe_g[oe]=tg[idx];oe_b[oe]=tb[idx];oe+=1;}
+            else {oo_r[oo]=tr[idx];oo_g[oo]=tg[idx];oo_b[oo]=tb[idx];oo+=1;}
+        } else if (2..=5).contains(&r)&&(2..=5).contains(&c) {
+            if even {ie_r[ie]=tr[idx];ie_g[ie]=tg[idx];ie_b[ie]=tb[idx];ie+=1;}
+            else {io_r[io]=tr[idx];io_g[io]=tg[idx];io_b[io]=tb[idx];io+=1;}
+        }
+    }}
+    let (oer,oeg,oeb)=(median_slice_rust(&mut oe_r[..oe]),median_slice_rust(&mut oe_g[..oe]),median_slice_rust(&mut oe_b[..oe]));
+    let (oor,oog,oob)=(median_slice_rust(&mut oo_r[..oo]),median_slice_rust(&mut oo_g[..oo]),median_slice_rust(&mut oo_b[..oo]));
+    let (dr0,dg0,db0)=(oer-oor,oeg-oog,oeb-oob);
+    let outer_between=(dr0*dr0+dg0*dg0+db0*db0).sqrt();
+    if outer_between<14.0{return false;}
+    let denom=outer_between*outer_between+1e-5;
+    let pair_parity=|idx_a:usize,idx_b:usize,a_even:bool|->f32 {
+        let(even_idx,odd_idx)=if a_even {(idx_a,idx_b)} else {(idx_b,idx_a)};
+        let dr=tr[even_idx]-tr[odd_idx];let dg=tg[even_idx]-tg[odd_idx];let db=tb[even_idx]-tb[odd_idx];
+        (dr*dr0+dg*dg0+db*db0)/denom
+    };
+    let(mut outer_hits,mut outer_pairs)=(0usize,0usize);
+    for c in 0..7 {
+        if pair_parity(c,c+1,(c&1)==0)>=0.22{outer_hits+=1;}
+        if pair_parity(56+c,56+c+1,((7+c)&1)==0)>=0.22{outer_hits+=1;}
+        outer_pairs+=2;
+    }
+    for r in 0..7 {
+        if pair_parity(r*8,(r+1)*8,(r&1)==0)>=0.22{outer_hits+=1;}
+        if pair_parity(r*8+7,(r+1)*8+7,((r+7)&1)==0)>=0.22{outer_hits+=1;}
+        outer_pairs+=2;
+    }
+    if outer_hits < (outer_pairs as f32*0.46) as usize{return false;}
+    let (ier,ieg,ieb)=(median_slice_rust(&mut ie_r[..ie]),median_slice_rust(&mut ie_g[..ie]),median_slice_rust(&mut ie_b[..ie]));
+    let (ior,iog,iob)=(median_slice_rust(&mut io_r[..io]),median_slice_rust(&mut io_g[..io]),median_slice_rust(&mut io_b[..io]));
+    let inner_ratio=((ier-ior)*dr0+(ieg-iog)*dg0+(ieb-iob)*db0)/denom;
+    let(mut inner_hits,mut inner_pairs)=(0usize,0usize);
+    for r in 2..=5 {for c in 2..=4 {
+        if pair_parity(r*8+c,r*8+c+1,((r+c)&1)==0)>=0.25{inner_hits+=1;}
+        inner_pairs+=1;
+    }}
+    for r in 2..=4 {for c in 2..=5 {
+        if pair_parity(r*8+c,(r+1)*8+c,((r+c)&1)==0)>=0.25{inner_hits+=1;}
+        inner_pairs+=1;
+    }}
+    let inner_fraction=inner_hits as f32/inner_pairs.max(1) as f32;
+    inner_ratio<0.24 && inner_fraction<0.30
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsCenterModalOccluded(
+    mut env:JNIEnv<'_>,_class:JClass,pixels:JIntArray,width:jint,height:jint,left:jint,top:jint,size:jint
+)->jboolean {
+    if width<160||height<160||left<0||top<0||size<120{return JNI_FALSE;}
+    let(w,h)=(width as usize,height as usize);
+    let count=match w.checked_mul(h){Some(n) if n<=32_000_000=>n,_=>return JNI_FALSE};
+    if (env.get_array_length(&pixels).unwrap_or(-1) as usize)<count{return JNI_FALSE;}
+    let(x,y,s)=(left as usize,top as usize,size as usize);
+    if x.checked_add(s).map_or(true,|v|v>w)||y.checked_add(s).map_or(true,|v|v>h){return JNI_FALSE;}
+    let mut raw=vec![0i32;count];
+    if env.get_int_array_region(&pixels,0,&mut raw).is_err(){return JNI_FALSE;}
+    if center_modal_occluded_rust(&raw,w,h,x,y,s){JNI_TRUE}else{JNI_FALSE}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
