@@ -30,8 +30,11 @@ The universal release package is approximately **100 MB** when it includes the o
 ---
 
 ## New in v2.10
+- **New native analysis engine:** ARM64 Maximum and Ultra use the official Stockfish development build `stockfish-dev-20261221-358d1948`, pinned to the official release archive SHA-256 `52e7c12247248d16dabeca42c41a7f91b7d6278d774b45632c8a87bc4aebc8cc`. This is an upstream prerelease, not a stable Stockfish release; it may contain bugs. The non-ARM64 Full WASM fallback remains Stockfish 19.
+- **Runtime engine identity:** The overlay reads the native engine's `id name` from its UCI handshake instead of assuming the executable's version from its filename.
+- **Physical-memory-aware Ultra tuning:** Native hash sizing now uses Android's total and currently available physical RAM with explicit system/free-memory reserves, rather than using the app's Java heap memory class as a proxy for device RAM.
 
-- **Live engine identity in the overlay:** The HUD reports the backend that actually started: Stockfish 19 Full native ARM64, Stockfish 19 Full WASM, Stockfish 19 Lite WASM, or the tactical fallback. Native status includes the configured thread and hash profile.
+- **Live engine identity in the overlay:** The HUD reports the backend that actually started, including the native engine name read from its UCI handshake: Stockfish development build on ARM64, Stockfish 19 Full WASM, Stockfish 19 Lite WASM, or the tactical fallback. Native status includes the configured thread and hash profile.
 - **Player-side quick control:** The overlay settings now offer Auto, White, and Black directly, without leaving the live board.
 - **Mobile-tuned deep search:** Maximum and Ultra now have separate native CPU and hash budgets, with Ultra receiving the stronger cool-device profile.
 
@@ -39,7 +42,7 @@ The universal release package is approximately **100 MB** when it includes the o
 
 - **Maximum CPU profile:** Uses up to 75% of reported logical processors, preserving more CPU headroom for capture, recognition and the Android UI.
 - **Ultra CPU profile:** Uses all reported logical processors, capped at 16, while thermal and battery conditions permit.
-- **Adaptive native hash:** Maximum targets 52% and Ultra 78% of Android's memory-class value, subject to a reserve of at least 96 MB or 25% of memory class (whichever is larger) and a 1,024 MB ceiling.
+- **Adaptive native hash:** Maximum targets 20% and Ultra 42% of physical RAM, constrained by currently available RAM, explicit system/free-memory reserves, thermal/battery limits, 64 MB sizing buckets and a 1,024 MB ceiling. This avoids treating the Java heap memory-class value as the native engine's total RAM budget.
 - **Dynamic resource safeguards:** Low-RAM devices, battery saver and Android thermal status reduce the CPU/hash budget. Resource settings are recalculated when a new board search starts.
 - **Single principal variation:** Maximum and Ultra retain MultiPV 1 so search effort stays focused on the top line.
 - **WASM fallback limits:** Full/Lite WebAssembly remains single-threaded with a 128 MB maximum hash; its hash table is retained between positions and resized only when the profile changes.
@@ -61,7 +64,7 @@ The universal release package is approximately **100 MB** when it includes the o
 
 ## New in v2.9
 
-- **Full-strength search selection:** Maximum and Ultra now prefer the official Stockfish 19 Full native engine on ARM64, even when the saved engine selector is set to Lite. If native execution is unavailable, the WebView fallback also prefers the Full WASM package when it has been installed.
+- **Full-strength search selection:** Maximum and Ultra now prefer the pinned official Stockfish development engine on ARM64, even when the saved engine selector is set to Lite. If native execution is unavailable, the WebView fallback also prefers the Full WASM package when it has been installed.
 - **Live search on both turns:** Maximum and Ultra continuously analyze the current position whether White or Black is to move. The HUD continues updating depth and evaluation while waiting for the opponent, and retains only a separately validated premove instead of displaying the opponent's best move as yours.
 - **Expanded Rust vision path:** Added batched native sRGB-to-CIE-LAB conversion and native material-conservation repair to the existing hybrid recognition pipeline.
 - **Fused Rust position assessment:** Added a single JNI operation that returns both attack maps and the structural plausibility result for a board.
