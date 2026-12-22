@@ -55,6 +55,29 @@ internal object RustChessCore {
         }
     }
 
+    fun applyMove(
+        board: CharArray,
+        whiteToMove: Boolean,
+        castlingMask: Int,
+        epSquare: Int,
+        halfmoveClock: Int,
+        fullmoveNumber: Int,
+        from: Int,
+        to: Int,
+        promotion: Char
+    ): LongArray? {
+        if (!available || board.size != 64) return null
+        return try {
+            nativeApplyMove(board.concatToString(), whiteToMove, castlingMask, epSquare,
+                halfmoveClock, fullmoveNumber, from, to, promotion)
+                .takeIf { it.size == 69 }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun legalMoves(board: CharArray, whiteToMove: Boolean, castlingMask: Int, epSquare: Int): IntArray? {
         if (!available || board.size != 64) return null
         return try {
@@ -131,6 +154,12 @@ internal object RustChessCore {
             null
         }
     }
+
+    @JvmStatic
+    private external fun nativeApplyMove(
+        board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int,
+        halfmoveClock: Int, fullmoveNumber: Int, from: Int, to: Int, promotion: Char
+    ): LongArray
 
     @JvmStatic
     private external fun nativeLegalMoves(board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int): IntArray

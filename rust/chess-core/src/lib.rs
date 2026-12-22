@@ -1121,6 +1121,68 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsCente
     if center_modal_occluded_rust(&raw,w,h,x,y,s){JNI_TRUE}else{JNI_FALSE}
 }
 
+
+fn apply_position_move(
+    board:&[u8],white:bool,castling:i32,ep_square:i32,halfmove:i32,fullmove:i32,
+    from:usize,to:usize,promotion:u8
+)->Option<([u8;64],bool,i32,i32,i32,i32)> {
+    if board.len()!=64||from>=64||to>=64||from==to{return None;}
+    let mut next=[b'.';64];next.copy_from_slice(board);
+    let moving=next[from];if moving==b'.'||moving.is_ascii_uppercase()!=white{return None;}
+    let captured=next[to];
+    let is_pawn=moving.to_ascii_lowercase()==b'p';
+    let is_ep=is_pawn&&to as i32==ep_square&&captured==b'.';
+    if is_ep {
+        let cap=if white {to as i32-8}else{to as i32+8};
+        if !(0..64).contains(&cap){return None;}
+        next[cap as usize]=b'.';
+    }
+    if moving==b'K'&&from==4 {
+        if to==6 {next[7]=b'.';next[5]=b'R';}
+        else if to==2 {next[0]=b'.';next[3]=b'R';}
+    } else if moving==b'k'&&from==60 {
+        if to==62 {next[63]=b'.';next[61]=b'r';}
+        else if to==58 {next[56]=b'.';next[59]=b'r';}
+    }
+    let next_ep=if is_pawn&&(to as i32-from as i32).abs()==16 {((from+to)/2) as i32}else{-1};
+    next[from]=b'.';
+    next[to]=if promotion!=0 {
+        if white {promotion.to_ascii_uppercase()}else{promotion.to_ascii_lowercase()}
+    }else{moving};
+    let mut next_castle=castling;
+    if moving==b'K'{next_castle&=!(1|2);}
+    if moving==b'k'{next_castle&=!(4|8);}
+    if from==0||to==0{next_castle&=!2;}
+    if from==7||to==7{next_castle&=!1;}
+    if from==56||to==56{next_castle&=!8;}
+    if from==63||to==63{next_castle&=!4;}
+    let reset_clock=is_pawn||captured!=b'.'||is_ep;
+    let next_half=if reset_clock{0}else{halfmove.clamp(0,1000).saturating_add(1).min(1000)};
+    let clamped_full=fullmove.clamp(1,10000);
+    let next_full=if white{clamped_full}else{clamped_full.saturating_add(1).min(10000)};
+    Some((next,!white,next_castle,next_ep,next_half,next_full))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeApplyMove(
+    mut env:JNIEnv<'_>,_class:JClass,board:JString,white:jboolean,castling:jint,ep_square:jint,
+    halfmove:jint,fullmove:jint,from:jint,to:jint,promotion:jchar
+)->jlongArray {
+    let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    if from<0||to<0{return std::ptr::null_mut();}
+    let Some((next,next_white,next_castle,next_ep,next_half,next_full))=
+        apply_position_move(board.as_bytes(),white==JNI_TRUE,castling,ep_square,halfmove,fullmove,from as usize,to as usize,promotion as u8) else {
+            return std::ptr::null_mut();
+        };
+    let mut values=Vec::<jlong>::with_capacity(69);
+    values.extend(next.iter().map(|p|*p as jlong));
+    values.push(if next_white{1}else{0});
+    values.push(next_castle as jlong);values.push(next_ep as jlong);
+    values.push(next_half as jlong);values.push(next_full as jlong);
+    let out=match env.new_long_array(values.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_long_array_region(&out,0,&values).is_err(){return std::ptr::null_mut();}
+    out.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

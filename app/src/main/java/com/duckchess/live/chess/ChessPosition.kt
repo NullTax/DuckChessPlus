@@ -515,6 +515,21 @@ class ChessPosition private constructor(
     }
 
     fun applyMoveUnchecked(move: Move): ChessPosition {
+        RustChessCore.applyMove(
+            rawBoard, whiteToMove, castlingMask, epSquare, halfmoveClock, fullmoveNumber,
+            move.from, move.to, move.promotion
+        )?.let { state ->
+            val nextBoard = CharArray(64) { state[it].toInt().toChar() }
+            return ChessPosition(
+                rawBoard = nextBoard,
+                whiteToMove = state[64] != 0L,
+                castlingMask = state[65].toInt(),
+                epSquare = state[66].toInt(),
+                halfmoveClock = state[67].toInt(),
+                fullmoveNumber = state[68].toInt()
+            )
+        }
+
         val nextBoard = rawBoard.copyOf()
         val moving = nextBoard[move.from]
         val captured = nextBoard[move.to]
