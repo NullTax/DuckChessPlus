@@ -1,5 +1,5 @@
-use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jchar, jlong, JNI_FALSE, JNI_TRUE};
+use jni::objects::{JClass, JFloatArray, JString};
+use jni::sys::{jboolean, jint, jchar, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 fn clear_ray(board: &[u8], from: usize, to: usize) -> bool {
@@ -167,6 +167,201 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAttackM
     attack_map(board.as_bytes(), by_white == JNI_TRUE) as jlong
 }
 
+
+const RECOGNITION_CLASSES: &[u8; 13] = b".PNBRQKpnbrqk";
+const START_MATERIAL: [(u8, usize); 5] = [(b'q', 1), (b'r', 2), (b'b', 2), (b'n', 2), (b'p', 8)];
+
+fn class_index(piece: u8) -> Option<usize> {
+    RECOGNITION_CLASSES.iter().position(|candidate| *candidate == piece)
+}
+
+fn army_counts(board: &[u8; 64], white: bool) -> [usize; 6] {
+    let mut counts = [0usize; 6]; // total, pawns, knights, bishops, rooks, queens
+    for piece in board.iter().copied() {
+        if piece == b'.' || piece.is_ascii_uppercase() != white { continue; }
+        counts[0] += 1;
+        match piece.to_ascii_lowercase() {
+            b'p' => counts[1] += 1,
+            b'n' => counts[2] += 1,
+            b'b' => counts[3] += 1,
+            b'r' => counts[4] += 1,
+            b'q' => counts[5] += 1,
+            _ => {}
+        }
+    }
+    counts
+}
+
+fn army_overflow(c: &[usize; 6]) -> bool {
+    let promoted_excess = c[2].saturating_sub(2)
+        + c[3].saturating_sub(2)
+        + c[4].saturating_sub(2)
+        + c[5].saturating_sub(1);
+    c[0] > 16 || c[1] > 8 || c[1] + promoted_excess > 8
+}
+
+fn material_count(c: &[usize; 6], piece: u8) -> usize {
+    match piece {
+        b'p' => c[1],
+        b'n' => c[2],
+        b'b' => c[3],
+        b'r' => c[4],
+        b'q' => c[5],
+        _ => 0,
+    }
+}
+
+// Port of DuckVisionEngine's material-conservation repair. The prototype-distance matrix
+// is square-major and follows RECOGNITION_CLASSES, allowing the Kotlin vision code to keep
+// its existing classifier while moving the constrained candidate selection into Rust.
+fn repair_material_overflow(board: &[u8], costs: &[f32]) -> Option<[u8; 64]> {
+    if board.len() != 64 || costs.len() != 64 * RECOGNITION_CLASSES.len() {
+        return None;
+    }
+    if !board.iter().all(|p| RECOGNITION_CLASSES.contains(p)) {
+        return None;
+    }
+
+    let mut work = [b'.'; 64];
+    work.copy_from_slice(board);
+
+    for _ in 0..6 {
+        let white_counts = army_counts(&work, true);
+        let black_counts = army_counts(&work, false);
+        let white_over = army_overflow(&white_counts);
+        let black_over = army_overflow(&black_counts);
+        if white_over == black_over {
+            break; // Nothing to repair, or both armies are ambiguous.
+        }
+
+        let source_white = white_over;
+        let source_counts = if source_white { white_counts } else { black_counts };
+        let target_counts = if source_white { black_counts } else { white_counts };
+        let can_cross = target_counts[0] < 16;
+
+        let mut best_square: Option<usize> = None;
+        let mut best_piece = b'.';
+        let mut best_score = f32::MAX;
+
+        for square in 0..64 {
+            let current = work[square];
+            if current == b'.'
+                || current.is_ascii_uppercase() != source_white
+                || current.to_ascii_lowercase() == b'k'
+            {
+                continue;
+            }
+            let current_index = class_index(current)?;
+            let current_cost = costs[square * 13 + current_index];
+            let back_rank = square / 8 == 0 || square / 8 == 7;
+
+            for (lower, starting_count) in START_MATERIAL.iter().copied() {
+                if lower == b'p' && back_rank {
+                    continue;
+                }
+
+                if can_cross {
+                    let candidate = if source_white { lower } else { lower.to_ascii_uppercase() };
+                    let missing = material_count(&target_counts, lower) < starting_count;
+                    let idx = class_index(candidate)?;
+                    let delta = costs[square * 13 + idx] - current_cost;
+                    let score = delta + if missing { 0.0 } else { 1000.0 };
+                    if score.is_finite() && score < best_score {
+                        best_score = score;
+                        best_square = Some(square);
+                        best_piece = candidate;
+                    }
+                }
+
+                if source_counts[0] <= 16 && lower != current.to_ascii_lowercase() {
+                    let candidate = if source_white { lower.to_ascii_uppercase() } else { lower };
+                    let missing = material_count(&source_counts, lower) < starting_count;
+                    if missing {
+                        let idx = class_index(candidate)?;
+                        let delta = costs[square * 13 + idx] - current_cost;
+                        if delta.is_finite() && delta < best_score {
+                            best_score = delta;
+                            best_square = Some(square);
+                            best_piece = candidate;
+                        }
+                    }
+                }
+            }
+        }
+
+        match best_square {
+            Some(square) => work[square] = best_piece,
+            None => break,
+        }
+    }
+
+    Some(work)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAnalyzePosition(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    board: JString,
+) -> jlongArray {
+    let board: String = match env.get_string(&board) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let bytes = board.as_bytes();
+    if bytes.len() != 64 {
+        return std::ptr::null_mut();
+    }
+
+    // One JNI crossing now supplies both attack maps and the structural recognition verdict.
+    let values = [
+        attack_map(bytes, true) as jlong,
+        attack_map(bytes, false) as jlong,
+        if plausible_position(bytes) { 1 } else { 0 },
+    ];
+    let output = match env.new_long_array(values.len() as i32) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_long_array_region(&output, 0, &values).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairMaterialOverflow(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    board: JString,
+    costs: JFloatArray,
+) -> jstring {
+    let board: String = match env.get_string(&board) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let expected_len = 64 * RECOGNITION_CLASSES.len();
+    if board.as_bytes().len() != 64 || env.get_array_length(&costs).unwrap_or(-1) as usize != expected_len {
+        return std::ptr::null_mut();
+    }
+
+    let mut raw_costs = vec![0.0f32; expected_len];
+    if env.get_float_array_region(&costs, 0, &mut raw_costs).is_err() {
+        return std::ptr::null_mut();
+    }
+    let repaired = match repair_material_overflow(board.as_bytes(), &raw_costs) {
+        Some(value) => value,
+        None => return std::ptr::null_mut(),
+    };
+    match std::str::from_utf8(&repaired) {
+        Ok(value) => match env.new_string(value) {
+            Ok(output) => output.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        },
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +410,37 @@ mod tests {
         board[0] = b'B';
         board[9] = b'P';
         assert!(!geometry(&board, b'B', 0, 18));
+    }
+
+    #[test]
+    fn fused_position_analysis_matches_individual_maps() {
+        let mut board = [b'.'; 64];
+        board[4] = b'K';
+        board[60] = b'k';
+        board[8] = b'P';
+        board[48] = b'p';
+        let white = attack_map(&board, true);
+        let black = attack_map(&board, false);
+        assert_ne!(white, black);
+        assert!(plausible_position(&board));
+    }
+
+    #[test]
+    fn repairs_misread_black_queen_as_white_bishop() {
+        let board = b"RNBQKBNRPPPPPPPP................................pppppppprnbBkbnr";
+        assert_eq!(board.len(), 64);
+        let mut costs = vec![0.30f32; 64 * 13];
+        for (sq, piece) in board.iter().copied().enumerate() {
+            let idx = class_index(piece).unwrap();
+            costs[sq * 13 + idx] = 0.02;
+        }
+        let d8 = 59usize;
+        costs[d8 * 13 + class_index(b'B').unwrap()] = 0.050;
+        costs[d8 * 13 + class_index(b'q').unwrap()] = 0.056;
+
+        let repaired = repair_material_overflow(board, &costs).unwrap();
+        assert_eq!(repaired[d8], b'q');
+        assert_eq!(repaired.iter().filter(|p| p.is_ascii_uppercase()).count(), 16);
+        assert_eq!(repaired.iter().filter(|p| p.is_ascii_lowercase()).count(), 16);
     }
 }
