@@ -33,14 +33,14 @@
 6. **Thinking levels — Fast / Balanced / Maximum / Ultra**:
    - **Fast** keeps analysis responsive with a lightweight resource profile.
    - **Balanced** uses the configured thinking time and candidate lines.
-   - **Maximum** removes the Elo handicap and uses the unrestricted engine profile.
-   - **Ultra** removes the Elo handicap, searches one principal variation for up to 120 seconds on the player's turn, and, when using the native Full engine, increases thread/hash budgets according to Android's reported app memory class. The WASM Lite engine remains single-threaded. Actual performance depends on device hardware, available memory, and thermal throttling; higher settings do not guarantee a higher playing rating.
+   - **Maximum** and **Ultra** remove the Elo handicap and run continuous UCI search on the player's turn. The HUD, evaluation, depth and best-move arrow update while Stockfish thinks; search is stopped and restarted when a new board position is detected.
+   - Both native profiles use up to 878 MB of adaptive hash based on Android's reported app memory class. Maximum uses up to 8 threads; Ultra up to 12. WASM hash is capped at 128 MB and remains single-threaded. The 878 MB figure is a ceiling, not a forced allocation. Long continuous searches can increase heat and battery use.
 
-7. **Rust hybrid core**: Rust provides native board validation, move-geometry checks, and cached bitboard attack maps through JNI. Kotlin retains a fallback when the native library is unavailable. Stockfish remains responsible for chess search and move selection.
+7. **Floating HUD player side**: Displays the resolved playing side (White/Black) and whether it is automatically detected or manually selected.7. **Rust hybrid core**: Rust provides native board validation, move-geometry checks, and cached bitboard attack maps through JNI. Kotlin retains a fallback when the native library is unavailable. Stockfish remains responsible for chess search and move selection.
 
 ---
 
-## What's New & Key Features (`v2.4`)
+## What's New & Key Features (`v2.7`)
 
 | Feature group | Details |
 | :--- | :--- |
