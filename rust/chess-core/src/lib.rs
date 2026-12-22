@@ -1393,7 +1393,7 @@ fn vision_extract_color_features(
                         if sr2>=48.0&&sr2<=185.0 {re+=sig[VISION_SIG_AREA+sy*VISION_SIG+sx];rc+=1;}
                     }
                 }
-                if rc>0&&re/rc as f32<0.035{raw_occ=raw_occ.min(0.02);}
+                if rc>0&&(re/(rc as f32))<0.035{raw_occ=raw_occ.min(0.02);}
             }
         }
         output[idx]=raw_occ;
@@ -1779,8 +1779,8 @@ mod tests {
     fn rust_two_army_classifier_separates_light_and_dark_pieces() {
         let mut labs=vec![0.0f32;192];
         let mut occupied=Vec::new();
-        for i in 0..6 {
-            occupied.push(i);
+        for i in 0usize..6 {
+            occupied.push(i as i32);
             labs[i*3]=if i<3{45.0}else{210.0};
             labs[i*3+1]=128.0;labs[i*3+2]=128.0;
         }
