@@ -762,7 +762,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateB
     if width < 160 || height < 160 {return std::ptr::null_mut();}
     let (w,h)=(width as usize,height as usize);
     let expected=match w.checked_mul(h) {Some(n) if n<=32_000_000=>n,_=>return std::ptr::null_mut()};
-    if env.get_array_length(&pixels).unwrap_or(-1) as usize < expected {return std::ptr::null_mut();}
+    if (env.get_array_length(&pixels).unwrap_or(-1) as usize) < expected {return std::ptr::null_mut();}
     let mut raw=vec![0i32;expected];
     if env.get_int_array_region(&pixels,0,&mut raw).is_err(){return std::ptr::null_mut();}
     let result=locate_board_rust(&raw,w,h);
@@ -866,4 +866,23 @@ mod tests {
         assert_eq!(repaired.iter().filter(|p| p.is_ascii_uppercase()).count(), 16);
         assert_eq!(repaired.iter().filter(|p| p.is_ascii_lowercase()).count(), 16);
     }
+
+    #[test]
+    fn rust_board_locator_finds_centered_checkerboard() {
+        let (w, h) = (240usize, 240usize);
+        let mut pixels = vec![0xff101010u32 as i32; w * h];
+        let (left, top, size) = (40usize, 40usize, 160usize);
+        for y in 0..size {
+            for x in 0..size {
+                let light = ((x / 20) + (y / 20)) % 2 == 0;
+                pixels[(top + y) * w + left + x] =
+                    if light { 0xffd8d8d8u32 as i32 } else { 0xff343434u32 as i32 };
+            }
+        }
+        let found = locate_board_rust(&pixels, w, h).expect("synthetic board should be found");
+        assert!((found.0 as i32 - left as i32).abs() <= 8, "left={}", found.0);
+        assert!((found.1 as i32 - top as i32).abs() <= 8, "top={}", found.1);
+        assert!((found.2 as i32 - size as i32).abs() <= 12, "size={}", found.2);
+    }
+
 }
