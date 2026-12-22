@@ -166,6 +166,11 @@ class StockfishUciEngine(private val context: Context) {
 
     private fun nativeBackendLabel(profile: Pair<Int, Int>): String {
         val level = SettingsStore.get(context).settings.thinkingLevel
+        val levelLabel = when (level) {
+            "ultra" -> "Ultra"
+            "maximum" -> "Maximum"
+            else -> "Analysis"
+        }
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val thermalLimited = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
@@ -183,7 +188,7 @@ class StockfishUciEngine(private val context: Context) {
             batteryLimited -> " · battery-saver profile"
             else -> ""
         }
-        return "Stockfish 19 Full · Native ARM64 · ${profile.first}T/${profile.second}MB" + cap
+        return "$levelLabel · Stockfish 19 Full · Native ARM64 · ${profile.first}T/${profile.second}MB" + cap
     }
 
     private fun getCachedAnalysis(key: AnalysisCacheKey): AnalysisSnapshot? {
@@ -287,6 +292,12 @@ class StockfishUciEngine(private val context: Context) {
 
         val fullWasmAvailable = selectedMode == "full" &&
             StockfishEngineAssets.isFullInstalled(context)
+        val wasmHashMb = resourceProfile().second.coerceAtMost(128)
+        val levelLabel = when (thinkingLevel) {
+            "ultra" -> "Ultra"
+            "maximum" -> "Maximum"
+            else -> "Analysis"
+        }
         val wasReady = wasmEngine.isReady
         if (wasmEngine.ensureStarted()) {
             if (!wasReady) {
@@ -295,9 +306,9 @@ class StockfishUciEngine(private val context: Context) {
                 consecutiveWasmTimeouts = 0
             }
             activeBackendStatus = when {
-                fullWasmAvailable -> "Stockfish 19 Full · WASM · 1T/128MB"
-                selectedMode == "full" -> "Stockfish 19 Lite · WASM fallback · Full unavailable"
-                else -> "Stockfish 19 Lite · WASM · 1T/128MB"
+                fullWasmAvailable -> "$levelLabel · Stockfish 19 Full · WASM · 1T/${wasmHashMb}MB"
+                selectedMode == "full" -> "$levelLabel · Stockfish 19 Lite · WASM fallback · Full unavailable · 1T/${wasmHashMb}MB"
+                else -> "$levelLabel · Stockfish 19 Lite · WASM · 1T/${wasmHashMb}MB"
             }
             try {
                 val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
