@@ -431,14 +431,24 @@ class StockfishUciEngine(private val context: Context) {
             val timeoutAt = System.currentTimeMillis() + if (continuous) 86_400_000L else clampedMovetime + 2500L
 
             var lastUpdateAt = 0L
-            withNativeWatchdog(proc, timeoutAt) {
-                while (System.currentTimeMillis() < timeoutAt) {
-                    if (!sentStop && reqGen != generation.get()) {
-                        sendCommand("stop")
-                        sentStop = true
-                    }
-                    val line = readBoundedNativeLine(r, timeoutAt) ?: break
-                    if (line.startsWith("info ") && line.contains(" pv ")) {
+            // Continuous analysis must keep emitting UCI output. Tear down a silent native
+            // process so the single worker cannot remain blocked on read() indefinitely.
+            var idleGuard = if (continuous) {
+                armNativeWatchdog(proc, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
+            } else null
+            try {
+                withNativeWatchdog(proc, timeoutAt) {
+                    while (System.currentTimeMillis() < timeoutAt) {
+                        if (!sentStop && reqGen != generation.get()) {
+                            sendCommand("stop")
+                            sentStop = true
+                        }
+                        val line = readBoundedNativeLine(r, timeoutAt) ?: break
+                        if (continuous) {
+                            idleGuard?.cancel(false)
+                            idleGuard = armNativeWatchdog(proc, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
+                        }
+                        if (line.startsWith("info ") && line.contains(" pv ")) {
                         val parsed = parseInfoLine(pos, line, turnSign)
                         if (parsed != null) {
                             pvMap[parsed.rank] = parsed
@@ -448,16 +458,19 @@ class StockfishUciEngine(private val context: Context) {
                                 onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
                             }
                         }
-                    } else if (line.startsWith("bestmove ")) {
-                        pendingNativeBestMoves = (pendingNativeBestMoves - 1).coerceAtLeast(0)
-                        gotBestMove = true
-                        val parts = line.split(Regex("\\s+"))
-                        if (parts.size >= 2 && parts[1] != "(none)") {
-                            bestMove = pos.parseUciMove(parts[1])?.uci()
+                        } else if (line.startsWith("bestmove ")) {
+                            pendingNativeBestMoves = (pendingNativeBestMoves - 1).coerceAtLeast(0)
+                            gotBestMove = true
+                            val parts = line.split(Regex("\\s+"))
+                            if (parts.size >= 2 && parts[1] != "(none)") {
+                                bestMove = pos.parseUciMove(parts[1])?.uci()
+                            }
+                            break
                         }
-                        break
                     }
                 }
+            } finally {
+                idleGuard?.cancel(false)
             }
 
             if (!gotBestMove && pvMap.isEmpty()) {
@@ -598,12 +611,20 @@ class StockfishUciEngine(private val context: Context) {
             val timeoutAt = System.currentTimeMillis() + if (continuous) 86_400_000L else clampedMovetime + 2800L
 
             var lastUpdateAt = 0L
+            var lastEngineActivityAt = System.currentTimeMillis()
             while (System.currentTimeMillis() < timeoutAt) {
                 if (!sentStop && reqGen != generation.get()) {
                     wasmEngine.sendCommand("stop")
                     sentStop = true
                 }
-                val ev = wasmEngine.pollEvent(100L) ?: continue
+                val ev = wasmEngine.pollEvent(100L)
+                if (ev == null) {
+                    if (continuous && System.currentTimeMillis() - lastEngineActivityAt > CONTINUOUS_IDLE_TIMEOUT_MS) {
+                        throw WasmEngineFatalException("WASM Stockfish stopped streaming analysis")
+                    }
+                    continue
+                }
+                lastEngineActivityAt = System.currentTimeMillis()
                 when (ev) {
                     is WebViewStockfishEngine.EngineEvent.Error -> throw WasmEngineFatalException(ev.reason)
                     WebViewStockfishEngine.EngineEvent.Booted -> continue
@@ -811,6 +832,7 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     companion object {
+        private const val CONTINUOUS_IDLE_TIMEOUT_MS = 20_000L
         private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 256
         private const val MAX_UCI_LINE_LEN = 4096
