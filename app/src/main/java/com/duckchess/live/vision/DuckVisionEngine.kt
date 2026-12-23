@@ -1035,62 +1035,30 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         val prior = previousMotionSignatures
         val tracks = ArrayList<PieceMotionTrack>(4)
         if (prior != null) {
-            val emptied = ArrayList<Int>(4)
-            val filledOrChanged = ArrayList<Int>(8)
-            for (visualIndex in 0 until 64) {
-                val square = ChessPosition.visualIndexToSquare(visualIndex, orientation)
-                val bit = 1L shl square
-                val wasOccupied = (previousMotionOccupancy and bit) != 0L
-                val isOccupied = (occupiedBoard and bit) != 0L
-                if (wasOccupied && !isOccupied) {
-                    emptied.add(visualIndex)
-                } else if (isOccupied) {
-                    val difference = shiftSearchMse(prior[visualIndex], signatures[visualIndex])
-                    if (!wasOccupied || difference >= 0.012f) filledOrChanged.add(visualIndex)
-                }
-            }
-            data class TrackCandidate(val from: Int, val to: Int, val cost: Float, val confidence: Float)
-            val candidates = ArrayList<TrackCandidate>()
-            for (fromVisual in emptied) {
-                for (toVisual in filledOrChanged) {
-                    if (fromVisual == toVisual) continue
-                    val cost = shiftSearchMse(prior[fromVisual], signatures[toVisual])
-                    if (cost.isFinite() && cost <= 0.20f) {
-                        val confidence = (1f / (1f + cost * 18f)).coerceIn(0f, 1f)
-                        if (confidence >= 0.30f) candidates.add(TrackCandidate(fromVisual, toVisual, cost, confidence))
-                    }
-                }
-            }
-
-            // Treat motion as identity evidence only when the match is uniquely better from
-            // BOTH ends. Repeated pieces and animation/drag ambiguity otherwise produce no
-            // identity hint; legal position reconciliation remains authoritative.
-            fun isClearBest(pool: List<TrackCandidate>, candidate: TrackCandidate): Boolean {
-                val ordered = pool.sortedBy { it.cost }
-                if (ordered.firstOrNull() != candidate) return false
-                val runnerUp = ordered.getOrNull(1) ?: return true
-                val requiredMargin = maxOf(0.008f, candidate.cost * 0.12f)
-                return runnerUp.cost - candidate.cost >= requiredMargin
-            }
-
-            val clearCandidates = candidates.filter { candidate ->
-                isClearBest(candidates.filter { it.from == candidate.from }, candidate) &&
-                    isClearBest(candidates.filter { it.to == candidate.to }, candidate)
-            }.sortedByDescending { it.confidence }
-            val usedFrom = HashSet<Int>()
-            val usedTo = HashSet<Int>()
-            for (candidate in clearCandidates) {
-                if (!usedFrom.add(candidate.from) || !usedTo.add(candidate.to)) continue
-                tracks.add(
-                    PieceMotionTrack(
-                        from = ChessPosition.visualIndexToSquare(candidate.from, orientation),
-                        to = ChessPosition.visualIndexToSquare(candidate.to, orientation),
-                        confidence = candidate.confidence
+            // The expensive 36x36 signature matching and bidirectional uniqueness checks run
+            // in Rust. Kotlin fallback preserves behavior on devices where JNI is unavailable.
+            val nativeTracks = RustChessCore.estimatePieceMotionTracks(
+                previousSignatures = prior,
+                currentSignatures = signatures,
+                previousOccupancy = previousMotionOccupancy,
+                currentOccupancy = occupiedBoard,
+                blackOrientation = orientation == "black"
+            )
+            if (nativeTracks != null) {
+                for (track in nativeTracks) {
+                    tracks.add(
+                        PieceMotionTrack(
+                            from = ChessPosition.visualIndexToSquare(track.fromVisual, orientation),
+                            to = ChessPosition.visualIndexToSquare(track.toVisual, orientation),
+                            confidence = track.confidence
+                        )
                     )
-                )
-                if (tracks.size == 4) break
+                }
+            } else {
+                tracks.addAll(estimateMotionTracksKotlinFallback(prior, signatures, occupiedBoard))
             }
         }
+
         var stored = previousMotionSignatures
         if (stored == null || stored.size != 64) {
             stored = Array(64) { signatures[it].copyOf() }
@@ -1100,6 +1068,67 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         }
         previousMotionOccupancy = occupiedBoard
         previousMotionOrientation = orientation
+        return tracks
+    }
+
+    private fun estimateMotionTracksKotlinFallback(
+        prior: Array<FloatArray>,
+        signatures: Array<FloatArray>,
+        occupiedBoard: Long
+    ): List<PieceMotionTrack> {
+        val tracks = ArrayList<PieceMotionTrack>(4)
+        val emptied = ArrayList<Int>(4)
+        val filledOrChanged = ArrayList<Int>(8)
+        for (visualIndex in 0 until 64) {
+            val square = ChessPosition.visualIndexToSquare(visualIndex, orientation)
+            val bit = 1L shl square
+            val wasOccupied = (previousMotionOccupancy and bit) != 0L
+            val isOccupied = (occupiedBoard and bit) != 0L
+            if (wasOccupied && !isOccupied) {
+                emptied.add(visualIndex)
+            } else if (isOccupied) {
+                val difference = shiftSearchMse(prior[visualIndex], signatures[visualIndex])
+                if (!wasOccupied || difference >= 0.012f) filledOrChanged.add(visualIndex)
+            }
+        }
+        data class TrackCandidate(val from: Int, val to: Int, val cost: Float, val confidence: Float)
+        val candidates = ArrayList<TrackCandidate>()
+        for (fromVisual in emptied) {
+            for (toVisual in filledOrChanged) {
+                if (fromVisual == toVisual) continue
+                val cost = shiftSearchMse(prior[fromVisual], signatures[toVisual])
+                if (cost.isFinite() && cost <= 0.20f) {
+                    val confidence = (1f / (1f + cost * 18f)).coerceIn(0f, 1f)
+                    if (confidence >= 0.30f) candidates.add(TrackCandidate(fromVisual, toVisual, cost, confidence))
+                }
+            }
+        }
+
+        fun isClearBest(pool: List<TrackCandidate>, candidate: TrackCandidate): Boolean {
+            val ordered = pool.sortedBy { it.cost }
+            if (ordered.firstOrNull() != candidate) return false
+            val runnerUp = ordered.getOrNull(1) ?: return true
+            val requiredMargin = maxOf(0.008f, candidate.cost * 0.12f)
+            return runnerUp.cost - candidate.cost >= requiredMargin
+        }
+
+        val clearCandidates = candidates.filter { candidate ->
+            isClearBest(candidates.filter { it.from == candidate.from }, candidate) &&
+                isClearBest(candidates.filter { it.to == candidate.to }, candidate)
+        }.sortedByDescending { it.confidence }
+        val usedFrom = HashSet<Int>()
+        val usedTo = HashSet<Int>()
+        for (candidate in clearCandidates) {
+            if (!usedFrom.add(candidate.from) || !usedTo.add(candidate.to)) continue
+            tracks.add(
+                PieceMotionTrack(
+                    from = ChessPosition.visualIndexToSquare(candidate.from, orientation),
+                    to = ChessPosition.visualIndexToSquare(candidate.to, orientation),
+                    confidence = candidate.confidence
+                )
+            )
+            if (tracks.size == 4) break
+        }
         return tracks
     }
 
