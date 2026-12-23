@@ -200,6 +200,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var premoveQueuedSinceMs = 0L
     private var liveFrameVerifyCounter = 0
     private var lastLiveRecognitionMs = 0L
+    private var lastFollowUpNudgeMs = 0L
     private var lastProcessedLiveFrameSequence = 0L
     private var needsFollowUpCheck = false
     private var arrowsTemporarilySuppressed = false
@@ -910,6 +911,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 pendingSync = false
                 pendingManualSync = false
                 handleSyncFrame(bmp, isManualUserSync = isManual)
+                lastProcessedLiveFrameSequence = latestFrameSequence
                 if (!hasValidBoardSync) {
                     if (framePixelsBuffer.isNotEmpty()) framePixelsBuffer.fill(0)
                     releaseLatestFrameBitmap()
@@ -1027,14 +1029,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         // lifted-piece/premove guards prevent transient animation frames from committing.
                         // This lets the preview react before the board has been completely still.
                         staticSinceMs = now
-                        val recognitionGapMs = if (needsFollowUpCheck) 18L else 28L
-                        if (gotFreshImage && now - lastLiveRecognitionMs >= recognitionGapMs) {
-                            lastLiveRecognitionMs = now
-                            handleLiveFrame(bmp, curThumb, now, latestFrameSequence, latestFrameTimestampNs)
-                        }
-                        // Keep the capture loop responsive during rapid moves; ImageReader events
-                        // can wake it promptly, while this short timer is the fallback watchdog.
-                        nextDelay = if (needsFollowUpCheck) 12L else 20L
+                        val waitMs = recognizeLatestFrame(bmp, curThumb, now)
+                        nextDelay = if (waitMs > 0L) waitMs else if (needsFollowUpCheck) 12L else 20L
                     } else {
                         // Board is 100% stationary!
                         val prevEval = lastEvaluatedThumb
@@ -1046,15 +1042,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             if (deltaFromEvaluated > 4.0f && !arrowsTemporarilySuppressed) {
                                 arrowSuppressedOnceForCurrentMove = false
                             }
-                            // A cached bitmap is useful for display/baselines, never as a new
-                            // recognition observation or a second confirmation of the same move.
-                            val recognitionGapMs = if (needsFollowUpCheck) 18L else 28L
-                            if (gotFreshImage && now - lastLiveRecognitionMs >= recognitionGapMs) {
-                                lastLiveRecognitionMs = now
-                                handleLiveFrame(bmp, curThumb, now, latestFrameSequence, latestFrameTimestampNs)
-                            }
+                            val waitMs = recognizeLatestFrame(bmp, curThumb, now)
                             nextDelay = when {
                                 modalOccludedActive -> 750L
+                                waitMs > 0L -> waitMs
                                 needsFollowUpCheck -> 12L
                                 gameTracker.position.isGameOver() -> 380L
                                 else -> 20L
@@ -1559,6 +1550,24 @@ class LiveAnalyzerService : Service(), SettingsListener {
         } finally {
             mainHandler.post { restoreOverlaysAfterSync() }
         }
+    }
+
+    private fun recognizeLatestFrame(bmp: Bitmap, curThumb: IntArray, nowMs: Long): Long {
+        if (LiveFramePacing.hasUnprocessedFrame(latestFrameSequence, lastProcessedLiveFrameSequence)) {
+            val waitMs = LiveFramePacing.remainingGapMs(nowMs, lastLiveRecognitionMs, needsFollowUpCheck)
+            if (waitMs == 0L) {
+                lastLiveRecognitionMs = nowMs
+                handleLiveFrame(bmp, curThumb, nowMs, latestFrameSequence, latestFrameTimestampNs)
+            }
+            return waitMs
+        }
+        if (needsFollowUpCheck &&
+            LiveFramePacing.isRedrawDue(nowMs, lastLiveRecognitionMs, lastFollowUpNudgeMs)
+        ) {
+            lastFollowUpNudgeMs = nowMs
+            requestCompositorNudge()
+        }
+        return 0L
     }
 
     private fun handleLiveFrame(

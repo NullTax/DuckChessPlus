@@ -852,6 +852,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 val candidates = if (isW) "PNBRQK" else "pnbrqk"
                 var bestChar = if (isW) 'P' else 'p'
                 var bestDist = Float.MAX_VALUE
+                var secondDist = Float.MAX_VALUE
                 for (c in candidates) {
                     var classMin = Float.MAX_VALUE
                     for (p in universalPriors[c].orEmpty()) {
@@ -860,12 +861,18 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                     }
                     squareClassDistances[sq][c] = classMin
                     if (classMin < bestDist) {
+                        secondDist = bestDist
                         bestDist = classMin
                         bestChar = c
+                    } else if (classMin < secondDist) {
+                        secondDist = classMin
                     }
                 }
                 recognizedLabels[visIdx] = bestChar
-                squareConfidences[visIdx] = (1f / (1f + bestDist * 10f)).coerceIn(0f, 1f)
+                val ambiguous = secondDist < Float.MAX_VALUE && secondDist > 1e-6f &&
+                    (secondDist - bestDist) / secondDist < 0.08f
+                squareConfidences[visIdx] = (1f / (1f + bestDist * 10f))
+                    .coerceIn(0f, if (ambiguous) 0.5f else 1f)
                 totalConfidence += squareConfidences[visIdx]
             }
         }

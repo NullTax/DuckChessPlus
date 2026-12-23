@@ -1920,6 +1920,8 @@ fn masked_shift_search_mse_rust(a:&[f32],b:&[f32],mask:&[u8;1296])->f32 {
     }}
     if best<f32::MAX{best}else{shift_search_mse_rust(a,b)}
 }
+const AMBIGUOUS_MARGIN:f32=0.08;
+const AMBIGUOUS_CONFIDENCE:f32=0.5;
 fn classify_piece_signatures_rust(
     signatures:&[f32],class_codes:&[i32],counts:&[i32],prototypes:&[f32],
     mask:&[u8],white_bb:u64,black_bb:u64,occ_bb:u64,black_orientation:bool,mask_allowed:bool
@@ -1994,6 +1996,8 @@ fn classify_piece_signatures_rust(
         let absolute=1.0/(1.0+best_dist*12.0);
         let confidence=if mask_allowed {
             (0.7*margin+0.3*absolute).clamp(0.0,1.0)
+        } else if second_dist<f32::MAX&&margin<AMBIGUOUS_MARGIN {
+            (1.0/(1.0+best_dist*10.0)).clamp(0.0,AMBIGUOUS_CONFIDENCE)
         } else {
             (1.0/(1.0+best_dist*10.0)).clamp(0.0,1.0)
         };
@@ -2032,6 +2036,33 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
 
 #[cfg(test)]
 mod tests {
+    fn uncalibrated_confidence(first: f32, second: f32) -> f32 {
+        let length = 2592;
+        let signatures = vec![0.0f32; 64 * length];
+        let mut codes = vec![0i32; 13];
+        let mut counts = vec![0i32; 13];
+        let mut prototypes = vec![0.0f32; 13 * 8 * length];
+        for (class, (code, value)) in [(b'P', first), (b'B', second)].into_iter().enumerate() {
+            codes[class] = code as i32;
+            counts[class] = 1;
+            prototypes[class * 8 * length..class * 8 * length + length].fill(value);
+        }
+        let result = super::classify_piece_signatures_rust(
+            &signatures, &codes, &counts, &prototypes, &[], 1, 0, 1, false, false,
+        ).unwrap();
+        result[1 + 64 + 56]
+    }
+
+    #[test]
+    fn tied_uncalibrated_classes_are_not_confident() {
+        assert!(uncalibrated_confidence(0.1, 0.1) <= 0.5);
+    }
+
+    #[test]
+    fn separated_uncalibrated_classes_stay_confident() {
+        assert!(uncalibrated_confidence(0.05, 0.9) > 0.9);
+    }
+
     use super::*;
     #[test]
     fn live_confirmation_uses_the_least_confident_changed_square() {
