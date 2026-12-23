@@ -84,6 +84,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     private val universalPriors: Map<Char, List<FloatArray>> by lazy { UniversalPiecePriors.buildBaselinePrototypes() }
 
     // Reused per-square temporal signatures avoid a full reallocation on every captured frame.
+    private val motionTrackingSessionId: Long = System.nanoTime()
     private var previousMotionSignatures: Array<FloatArray>? = null
     private var previousMotionOccupancy: Long = 0L
     private var previousMotionOrientation: String = "white"
@@ -1025,7 +1026,11 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         previousMotionSignatures = null
         previousMotionOccupancy = 0L
         previousMotionOrientation = orientation
-        RustChessCore.resetPieceMotionTracker()
+        RustChessCore.resetPieceMotionTracker(motionTrackingSessionId)
+    }
+
+    fun releaseMotionTracking() {
+        resetMotionTracking()
     }
 
     private fun estimateMotionTracks(
@@ -1040,6 +1045,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         // Only this frame's signatures cross JNI; Kotlin keeps its own baseline solely for
         // the compatibility fallback when the native library is unavailable.
         val nativeTracks = RustChessCore.updatePieceMotionTracks(
+            sessionId = motionTrackingSessionId,
             currentSignatures = signatures,
             currentOccupancy = occupiedBoard,
             blackOrientation = orientation == "black"
