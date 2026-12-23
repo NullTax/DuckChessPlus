@@ -375,7 +375,7 @@ class StockfishUciEngine(private val context: Context) {
         // for the newest trusted position instead of waiting for another player move.
         if (selectedMode == "full" && nativeFailed) {
             wasmEngine.setPreferFullEngine(false)
-            scheduleNativeRecovery(reqGen)
+            scheduleNativeRecovery(reqGen, pos.toFen())
         }
 
         val nativeFullPackagedAvailable = selectedMode == "full" &&
@@ -479,9 +479,9 @@ class StockfishUciEngine(private val context: Context) {
      * Stop that fallback search after the backoff expires and retry the same trusted FEN.
      * Any newer board request cancels this scheduled retry and always wins.
      */
-    private fun scheduleNativeRecovery(expectedGeneration: Long) {
+    private fun scheduleNativeRecovery(expectedGeneration: Long, expectedFen: String) {
         val request = latestAsyncRequest ?: return
-        if (request.generation != expectedGeneration) return
+        if (request.generation != expectedGeneration || request.position.toFen() != expectedFen) return
         val delayMs = (nextNativeRetryAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(250L)
         synchronized(nativeRecoveryLock) {
             nativeRecoveryFuture?.cancel(false)
@@ -489,7 +489,8 @@ class StockfishUciEngine(private val context: Context) {
                 watchdog.schedule({
                     val latest = latestAsyncRequest
                     if (generation.get() == expectedGeneration &&
-                        latest != null && latest.generation == expectedGeneration
+                        latest != null && latest.generation == expectedGeneration &&
+                        latest.position.toFen() == expectedFen
                     ) {
                         Log.i("DuckChessEngine", "Retrying native Full for the latest trusted position after cooldown")
                         analyzeAsync(
