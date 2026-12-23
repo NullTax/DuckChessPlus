@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.model.AnalysisSnapshot
@@ -370,7 +371,10 @@ class StockfishUciEngine(private val context: Context) {
             }
             destroyProcess()
         }
-        val stableBinary = StockfishEngineAssets.resolveNativeFullBinary(context) ?: return false
+        val stableBinary = StockfishEngineAssets.resolveNativeFullBinary(context) ?: run {
+            Log.w("DuckChessEngine", "No verified bundled Stockfish 19 Full ARM64 executable is available in this APK.")
+            return false
+        }
         val requestedBinary = if (nativeEngineVersion == "pr") StockfishPrEngineAssets.nativeBinary(context) else null
         val bin = requestedBinary ?: stableBinary
         if (!bin.exists()) {
@@ -410,6 +414,7 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
             if (!gotUciOk) {
+                Log.e("DuckChessEngine", "Native Stockfish did not complete its UCI handshake from ${bin.absolutePath}.")
                 destroyProcess()
                 return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
             }
@@ -424,6 +429,7 @@ class StockfishUciEngine(private val context: Context) {
             sendCommand("setoption name UCI_ShowWDL value true")
             sendCommand("setoption name Ponder value false")
             if (!awaitNativeReady(proc, r, 2500L)) {
+                Log.e("DuckChessEngine", "Native Stockfish failed its initial isready handshake from ${bin.absolutePath}.")
                 destroyProcess()
                 return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
             }
@@ -431,7 +437,8 @@ class StockfishUciEngine(private val context: Context) {
             configuredNativeHashMb = profile.second
             configuredElo = Int.MIN_VALUE
             true
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.e("DuckChessEngine", "Could not launch native Stockfish from ${bin.absolutePath}; using the fallback engine.", error)
             destroyProcess()
             if (requestedBinary != null && requestedBinary != stableBinary) {
                 return ensureStarted("stable")
