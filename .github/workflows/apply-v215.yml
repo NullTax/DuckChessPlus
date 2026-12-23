@@ -1,0 +1,25 @@
+name: Apply v2.15 patch
+on:
+  push:
+    branches: [v2.15]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          test -f .github/v215.patch || exit 0
+          git apply --recount .github/v215.patch
+          sha() { test "$(git hash-object "$1")" = "$2"; }
+          sha README.md c623192df0fcef0219bbb1b36d240b48c311dd02
+          sha app/build.gradle 3a66b778235d8ef731b153051f09faeeceac6c3a
+          sha app/src/main/java/com/duckchess/live/service/LiveAnalyzerService.kt 8bff1b9c64feb814f79dbdc87376a89e84198901
+          sha app/src/main/java/com/duckchess/live/vision/DuckVisionEngine.kt c40a30c15a9a04598e5d36c929021f6f9ce40cae
+          sha rust/chess-core/src/lib.rs ba1d08142a4248fc61d7e45d517d3d1b110e1fc6
+          git rm -q .github/v215.patch
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git commit -qam "v2.15: fix dropped frames and stalled confirmations"
+          git push
