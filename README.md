@@ -38,7 +38,7 @@ The universal release package is approximately **100 MB** when it includes the p
 - **Stronger UCI process supervision:** Critical native UCI writes are checked, unexpected process-stream termination is reported, and watchdog cleanup is tied to the exact process instance so an old timeout cannot destroy a replacement process.
 - **Live latency diagnostics:** After a confirmed position commit, the floating HUD can show capture-frame age, bitmap-copy duration, recognition duration, and the number of intermediate frame sequences skipped before recognition. The values are measurements, not guaranteed display frame rates.
 - **Capture-session diagnostics:** Android ending the MediaProjection session is now reported as a screen-capture-session stop, distinct from Stockfish engine failure; restarting monitoring may require granting screen-capture permission again.
-- **Regression coverage added:** Added Kotlin tests for capture-plane layout validation, skipped-frame accounting and native retry timing, plus Rust tests for unique motion matches, repeated-piece ambiguity, board orientation and persistent baseline reset behavior.
+- **Regression coverage added:** Added Kotlin tests for capture-plane layout/overflow validation, skipped-frame accounting and native retry timing, plus Rust tests for unique motion matches, repeated-piece ambiguity, board orientation, persistent baseline reset and per-session isolation.
 
 ## New in v2.19
 
