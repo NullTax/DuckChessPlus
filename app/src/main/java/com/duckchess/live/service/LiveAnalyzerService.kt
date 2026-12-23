@@ -78,6 +78,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private lateinit var stockfish: StockfishUciEngine
     private lateinit var vision: DuckVisionEngine
     private val gameTracker = GameStateTracker()
+    @Volatile private var lastCaptureErrorLogAtMs = 0L
 
     private var windowManager: WindowManager? = null
     private var displayManager: DisplayManager? = null
@@ -1099,7 +1100,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // A bad frame must never replace the last trusted board, but silently swallowing
+            // every failure made capture stalls impossible to diagnose. Throttle logs so a
+            // broken ImageReader cannot flood logcat while the loop keeps its watchdog cadence.
+            val now = System.currentTimeMillis()
+            if (now - lastCaptureErrorLogAtMs >= 3_000L) {
+                lastCaptureErrorLogAtMs = now
+                Log.e("DuckChessCapture", "Live frame processing failed; retaining trusted position", e)
+            }
         } finally {
             try {
                 img?.close()
