@@ -13,6 +13,18 @@ struct LiveBoardObservationGate {
     candidate_timestamp_ns: i64,
 }
 
+#[derive(Default)]
+struct PieceMotionTrackingState {
+    previous_signatures: Vec<f32>,
+    previous_occupancy: u64,
+    black_orientation: bool,
+}
+
+fn piece_motion_tracking_state() -> &'static Mutex<PieceMotionTrackingState> {
+    static STATE: OnceLock<Mutex<PieceMotionTrackingState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(PieceMotionTrackingState::default()))
+}
+
 impl LiveBoardObservationGate {
     fn reset(&mut self) {
         *self = Self::default();
@@ -2431,53 +2443,56 @@ fn classify_piece_signatures_rust(
     Some(result)
 }
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEstimatePieceMotionTracks(
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdatePieceMotionTracks(
     mut env: JNIEnv<'_>,
     _class: JClass,
-    previous_signatures: JObjectArray,
     current_signatures: JObjectArray,
-    previous_occupancy: jlong,
     current_occupancy: jlong,
     black_orientation: jboolean,
 ) -> jintArray {
     const STRIDE: usize = VISION_SIG_STRIDE;
-    if env.get_array_length(&previous_signatures).unwrap_or(-1) != 64 ||
-        env.get_array_length(&current_signatures).unwrap_or(-1) != 64 {
+    if env.get_array_length(&current_signatures).unwrap_or(-1) != 64 {
         return std::ptr::null_mut();
     }
 
-    let mut previous = vec![0.0f32; 64 * STRIDE];
+    // Only the newest signatures cross JNI. Rust retains the prior trusted visual sample,
+    // halving per-frame signature transfer and keeping the temporal matcher state native.
     let mut current = vec![0.0f32; 64 * STRIDE];
     for index in 0..64usize {
-        let previous_object = match env.get_object_array_element(&previous_signatures, index as i32) {
+        let object = match env.get_object_array_element(&current_signatures, index as i32) {
             Ok(value) => value,
             Err(_) => return std::ptr::null_mut(),
         };
-        let current_object = match env.get_object_array_element(&current_signatures, index as i32) {
-            Ok(value) => value,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let previous_array = JFloatArray::from(previous_object);
-        let current_array = JFloatArray::from(current_object);
-        if env.get_array_length(&previous_array).unwrap_or(-1) as usize != STRIDE ||
-            env.get_array_length(&current_array).unwrap_or(-1) as usize != STRIDE {
+        let signature = JFloatArray::from(object);
+        if env.get_array_length(&signature).unwrap_or(-1) as usize != STRIDE {
             return std::ptr::null_mut();
         }
         let offset = index * STRIDE;
-        if env.get_float_array_region(&previous_array, 0, &mut previous[offset..offset + STRIDE]).is_err() ||
-            env.get_float_array_region(&current_array, 0, &mut current[offset..offset + STRIDE]).is_err() {
+        if env.get_float_array_region(&signature, 0, &mut current[offset..offset + STRIDE]).is_err() {
             return std::ptr::null_mut();
         }
     }
 
-    let tracks = estimate_piece_motion_tracks_rust(
-        &previous,
-        &current,
-        previous_occupancy as u64,
-        current_occupancy as u64,
-        black_orientation == JNI_TRUE,
-    );
-    // [count, from0, to0, confidenceBits0, ...] — fixed size keeps JNI decoding simple.
+    let black = black_orientation == JNI_TRUE;
+    let occupancy = current_occupancy as u64;
+    let mut state = piece_motion_tracking_state().lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let tracks = if state.previous_signatures.len() == 64 * STRIDE &&
+        state.black_orientation == black {
+        estimate_piece_motion_tracks_rust(
+            &state.previous_signatures,
+            &current,
+            state.previous_occupancy,
+            occupancy,
+            black,
+        )
+    } else {
+        Vec::new()
+    };
+    state.previous_signatures = current;
+    state.previous_occupancy = occupancy;
+    state.black_orientation = black;
+
     let mut values = [0i32; 13];
     values[0] = tracks.len() as i32;
     for (index, track) in tracks.iter().enumerate() {
@@ -2497,7 +2512,15 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEstimat
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyPieceSignatures(
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetPieceMotionTracker(
+    _env: JNIEnv<'_>,
+    _class: JClass,
+) {
+    let mut state = piece_motion_tracking_state().lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *state = PieceMotionTrackingState::default();
+}
+
     env:JNIEnv<'_>,_class:JClass,signatures:JFloatArray,class_codes:JIntArray,counts:JIntArray,
     prototypes:JFloatArray,arrow_mask:JBooleanArray,white_bb:jlong,black_bb:jlong,occ_bb:jlong,black_orientation:jboolean,mask_allowed:jboolean
 )->jfloatArray {
