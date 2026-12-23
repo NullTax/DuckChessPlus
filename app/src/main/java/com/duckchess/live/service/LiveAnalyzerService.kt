@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -184,6 +185,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var capH = 1200
 
     private var latestFrameBitmap: Bitmap? = null
+    // Reusable ImageReader decode surfaces. The padded surface receives the Image plane
+    // directly; the crop surface is reused when rowStride includes padding.
+    private var captureScratchBitmap: Bitmap? = null
+    private var captureTargetBitmap: Bitmap? = null
+    private var captureCopyCanvas: Canvas? = null
+    private val captureSourceRect = Rect()
+    private val captureDestinationRect = Rect()
+    @Volatile private var latestFrameCopyElapsedMs = 0L
     private var latestFrameTimestampMs = 0L
     // ImageReader frame identity is independent of the wall-clock time used by UI status.
     @Volatile
@@ -727,14 +736,19 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun releaseLatestFrameBitmap() {
-        val old = latestFrameBitmap
         latestFrameBitmap = null
-        if (old != null && !old.isRecycled) {
-            try {
-                old.eraseColor(0)
-            } catch (_: Throwable) {
-            }
-            old.recycle()
+        val scratch = captureScratchBitmap
+        val target = captureTargetBitmap
+        captureScratchBitmap = null
+        captureTargetBitmap = null
+        captureCopyCanvas = null
+        if (target != null && target !== scratch && !target.isRecycled) {
+            try { target.eraseColor(0) } catch (_: Throwable) { }
+            target.recycle()
+        }
+        if (scratch != null && !scratch.isRecycled) {
+            try { scratch.eraseColor(0) } catch (_: Throwable) { }
+            scratch.recycle()
         }
     }
 
@@ -2561,27 +2575,54 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun imageToBitmap(image: Image): Bitmap? {
+        val startedNs = System.nanoTime()
         val planes = image.planes
         if (planes.isEmpty()) return null
-        val buffer = planes[0].buffer
-        val pixelStride = planes[0].pixelStride
-        val rowStride = planes[0].rowStride
+        val plane = planes[0]
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
         val width = image.width
         val height = image.height
-        val rowPadding = rowStride - pixelStride * width
-        val bmp = Bitmap.createBitmap(width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888)
-        bmp.copyPixelsFromBuffer(buffer)
-        return if (bmp.width != width) {
-            val cropped = Bitmap.createBitmap(bmp, 0, 0, width, height)
-            try {
-                bmp.eraseColor(0)
-            } catch (_: Throwable) {
+        if (width <= 0 || height <= 0 || pixelStride != 4 || rowStride < width * pixelStride) return null
+
+        val paddedWidth = width + (rowStride - pixelStride * width) / pixelStride
+        if (paddedWidth < width || buffer.remaining() < rowStride * height) return null
+
+        var scratch = captureScratchBitmap
+        var target = captureTargetBitmap
+        val dimensionsChanged = scratch == null || scratch.isRecycled ||
+            scratch.width != paddedWidth || scratch.height != height ||
+            target == null || target.isRecycled || target.width != width || target.height != height
+        if (dimensionsChanged) {
+            releaseLatestFrameBitmap()
+            scratch = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+            target = if (paddedWidth == width) {
+                scratch
+            } else {
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             }
-            bmp.recycle()
-            cropped
-        } else {
-            bmp
+            captureScratchBitmap = scratch
+            captureTargetBitmap = target
+            captureCopyCanvas = if (target === scratch) null else Canvas(target)
         }
+
+        val reusableScratch = scratch ?: return null
+        val reusableTarget = target ?: return null
+        buffer.rewind()
+        reusableScratch.copyPixelsFromBuffer(buffer)
+        if (reusableTarget !== reusableScratch) {
+            captureSourceRect.set(0, 0, width, height)
+            captureDestinationRect.set(0, 0, width, height)
+            captureCopyCanvas?.drawBitmap(
+                reusableScratch,
+                captureSourceRect,
+                captureDestinationRect,
+                null
+            ) ?: return null
+        }
+        latestFrameCopyElapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+        return reusableTarget
     }
 
     private fun stopCaptureOnly() {
