@@ -1695,6 +1695,22 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         return ready
     }
 
+    private fun retainTrustedPositionAfterForceSyncFailure(status: String, norm: NormalizedRect? = detectedNormRect) {
+        hasValidBoardSync = true
+        mainHandler.post {
+            if (norm != null) boardOverlayView.setBoardNormRect(norm)
+            LiveStateRepository.update {
+                it.copy(
+                    boardNormRect = norm ?: it.boardNormRect,
+                    isModalOccluded = false,
+                    statusMessage = status
+                )
+            }
+            floatingHudView.render(LiveStateRepository.current)
+        }
+        runEngineForCurrentPosition()
+    }
+
     private fun handleSyncPixels(pixels: IntArray, w: Int, h: Int, isManualUserSync: Boolean) {
         val prevBoardFen = gameTracker.position.boardFen()
         val prevWhiteToMove = gameTracker.position.whiteToMove
@@ -1704,6 +1720,10 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         resetLiveTrackingCache(clearEvaluatedThumb = false)
         val detected = BoardDetector.locateBoard(pixels, w, h)
         if (detected == null || detected.size < 80) {
+            if (isManualUserSync && wasSynced) {
+                retainTrustedPositionAfterForceSyncFailure("Force sync couldn't locate the board — keeping the last trusted position")
+                return
+            }
             hasValidBoardSync = false
             modalOccludedActive = false
             detectedNormRect = null
@@ -1778,13 +1798,22 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         val preferredOri = if (wasSynced && !isManualUserSync) vision.orientation else null
         var rec = vision.recognizeBestOrientation(canonical, null, preferredOri)
+        val recognizedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
+        if (recognizedPosition == null || !recognizedPosition.isPlausiblePieceCounts()) {
+            if (isManualUserSync && wasSynced) {
+                retainTrustedPositionAfterForceSyncFailure("Force sync recognition uncertain — keeping the last trusted position", norm)
+            } else {
+                LiveStateRepository.update { it.copy(statusMessage = "Recognition uncertain — hold the board steady and sync again") }
+            }
+            return
+        }
         val reconciled = gameTracker.reconcilePiecePlacement(
             observedBoardFen = rec.boardFen,
             highlightedSquares = rec.highlightedPair,
             singleHighlightSquare = rec.singleHighlightSquare,
             observedWhiteMask = rec.whiteBitboard,
             observedBlackMask = rec.blackBitboard,
-            maxSquareMismatches = 1,
+            maxSquareMismatches = if (isManualUserSync) 0 else 1,
             maxPlies = 4,
             allowFuzzyOrMultiPlyCommit = true
         )
@@ -1843,6 +1872,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             }
 
             if (!synced) {
+                if (isManualUserSync && wasSynced) {
+                    retainTrustedPositionAfterForceSyncFailure(
+                        "Force sync couldn't reconcile this position — keeping the last trusted position",
+                        norm
+                    )
+                    return
+                }
                 hasValidBoardSync = false
                 engineReqGen.incrementAndGet()
                 stockfish.stopCurrentSearch()
