@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.config.SettingsStore
@@ -80,7 +81,10 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile
     private var writer: BufferedWriter? = null
 
-    private var nativeFailed = false
+    @Volatile private var nativeFailed = false
+    @Volatile private var nativeFailureStreak = 0
+    @Volatile private var nextNativeRetryAtMs = 0L
+    @Volatile private var lastNativeFailureReason = ""
     @Volatile private var activeEngineMode: String? = null
     @Volatile private var activeBackendStatus: String = "Engine idle"
     @Volatile private var activeNativeEngineName: String = "Stockfish native"
@@ -280,7 +284,7 @@ class StockfishUciEngine(private val context: Context) {
         wasmEngine.setPreferFullEngine(selectedMode == "full")
         if (selectedEngineKey != activeEngineMode) {
             activeEngineMode = selectedEngineKey
-            nativeFailed = false
+            clearNativeFailureState()
             destroyProcess()
             wasmEngine.destroy()
             synchronized(cacheLock) { analysisCache.clear() }
@@ -290,13 +294,21 @@ class StockfishUciEngine(private val context: Context) {
         val cacheKey = AnalysisCacheKey(pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel)
         if (!continuous) getCachedAnalysis(cacheKey)?.let { return it }
 
+        // A native crash is recoverable: retry after a bounded cooldown instead of
+        // permanently pinning this engine selection to Lite until the user changes settings.
+        if (selectedMode == "full" && nativeFailed && SystemClock.elapsedRealtime() >= nextNativeRetryAtMs) {
+            nativeFailed = false
+        }
         if (selectedMode == "full" && !nativeFailed &&
             ensureNativeStartedWithRetries(currentSettings.nativeEngineVersion)) {
             val profile = resourceProfile()
             activeBackendStatus = nativeBackendLabel(profile)
             try {
-                return runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
-            } catch (_: Exception) {
+                val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
+                clearNativeFailureState()
+                return snapshot
+            } catch (e: Exception) {
+                recordNativeFailure("native search failed", e)
                 activeBackendStatus = "Native Full failed · attempting stable native engine"
                 destroyProcess()
                 val stableFallbackReady = currentSettings.nativeEngineVersion == "pr" &&
@@ -304,15 +316,18 @@ class StockfishUciEngine(private val context: Context) {
                 if (stableFallbackReady) {
                     activeBackendStatus = nativeBackendLabel(resourceProfile())
                     try {
-                        return runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
-                    } catch (_: Exception) {
+                        val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
+                        clearNativeFailureState()
+                        return snapshot
+                    } catch (e: Exception) {
+                        recordNativeFailure("stable native retry failed", e)
                         destroyProcess()
                     }
                 }
-                nativeFailed = true
+                markNativeUnavailable("native Full unavailable after launch checks")
             }
         } else if (selectedMode == "full") {
-            nativeFailed = true
+            markNativeUnavailable("native Full process could not be started")
         }
 
         // If native Full / Full PR fails its three spaced checks, explicitly select Stockfish Lite
@@ -382,23 +397,37 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     /**
-     * Re-check native Full three times, with a five-second interval between attempts.
-     * This tolerates transient package/extraction/process-start timing without leaving
-     * Full selected indefinitely when the executable is genuinely unavailable.
+     * Perform one bounded launch check per analysis request. Repeated five-second sleeps
+     * blocked the single engine worker and made live position updates appear frozen.
+     * Transient failures are retried by the recovery backoff on later fresh requests.
      */
-    private fun ensureNativeStartedWithRetries(nativeEngineVersion: String): Boolean {
-        repeat(3) { attempt ->
-            if (ensureStarted(nativeEngineVersion)) return true
-            if (attempt < 2) {
-                try {
-                    Thread.sleep(5_000L)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return false
-                }
-            }
+    private fun ensureNativeStartedWithRetries(nativeEngineVersion: String): Boolean =
+        ensureStarted(nativeEngineVersion)
+
+    private fun clearNativeFailureState() {
+        nativeFailed = false
+        nativeFailureStreak = 0
+        nextNativeRetryAtMs = 0L
+        lastNativeFailureReason = ""
+    }
+
+    private fun markNativeUnavailable(reason: String) {
+        recordNativeFailure(reason, null)
+    }
+
+    private fun recordNativeFailure(reason: String, error: Throwable?) {
+        val streak = (nativeFailureStreak + 1).coerceAtMost(6)
+        nativeFailureStreak = streak
+        val delayMs = (1_000L shl (streak - 1)).coerceAtMost(30_000L)
+        nextNativeRetryAtMs = SystemClock.elapsedRealtime() + delayMs
+        nativeFailed = true
+        lastNativeFailureReason = reason
+        if (error == null) {
+            Log.w("DuckChessEngine", "$reason; retry in ${delayMs}ms")
+        } else {
+            Log.e("DuckChessEngine", "$reason; retry in ${delayMs}ms", error)
         }
-        return false
+        activeBackendStatus = "Stockfish Full recovering · retry in ${delayMs / 1000}s"
     }
 
     private fun ensureStarted(nativeEngineVersion: String): Boolean {
