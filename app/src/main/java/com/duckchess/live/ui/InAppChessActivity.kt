@@ -173,6 +173,8 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     @Volatile
     private var pendingManualSync = false
+    private val forceSyncConsensus = ForceSyncConsensus(requiredFrames = 3)
+    private var inAppFrameSequence = 0L
 
     @Volatile
     private var pendingScrollRelocate = false
@@ -1189,8 +1191,15 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private fun requestManualSync() {
         settledBaseline = null
+        forceSyncConsensus.reset()
         pendingManualSync = true
         pendingSync = true
+        engineReqGen.incrementAndGet()
+        stockfish.stopCurrentSearch()
+        currentSuggestions = emptyList()
+        LiveStateRepository.update {
+            it.copy(analysis = null, statusMessage = "Force sync: scanning the full chessboard…")
+        }
     }
 
     private fun resetLiveTrackingCache(clearEvaluatedThumb: Boolean = true) {
@@ -1512,6 +1521,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private fun processCapturedPixels(pixels: IntArray, w: Int, h: Int) {
         val now = System.currentTimeMillis()
+        val frameSequence = ++inAppFrameSequence
 
         if (pendingScrollRelocate && hasValidBoardSync && !pendingSync) {
             pendingScrollRelocate = false
@@ -1573,6 +1583,11 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         if (pendingSync) {
             val isManual = pendingManualSync
+            if (isManual && !collectForceSyncSample(pixels, w, h, frameSequence)) {
+                pendingSync = true
+                pendingManualSync = true
+                return
+            }
             pendingSync = false
             pendingManualSync = false
             handleSyncPixels(pixels, w, h, isManualUserSync = isManual)
@@ -1650,6 +1665,34 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         } else if (prevEval != null) {
             settledBaseline = SettledBaseline(prevEval, norm)
         }
+    }
+
+    private fun collectForceSyncSample(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        frameSequence: Long
+    ): Boolean {
+        val detected = BoardDetector.locateBoard(pixels, w, h)
+        if (detected == null || detected.size < 80) {
+            forceSyncConsensus.reset()
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: finding the complete chessboard…") }
+            return false
+        }
+        val canonical = vision.cropAndCanonicalize(pixels, w, h, detected.left, detected.top, detected.size)
+        val reading = vision.recognizeBestOrientation(canonical, arrowMask = null, preferredOrientation = null)
+        val parsed = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")
+        if (parsed == null || !parsed.isPlausiblePieceCounts()) {
+            forceSyncConsensus.reset()
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: checking piece recognition…") }
+            return false
+        }
+        val ready = forceSyncConsensus.observe(frameSequence, reading.boardFen, vision.orientation)
+        val count = forceSyncConsensus.consecutiveCount
+        LiveStateRepository.update {
+            it.copy(statusMessage = "Force sync: validating board and pieces ($count/3)…")
+        }
+        return ready
     }
 
     private fun handleSyncPixels(pixels: IntArray, w: Int, h: Int, isManualUserSync: Boolean) {
