@@ -2074,7 +2074,7 @@ mod tests {
         let clear = live_confirmation_requirements(&current, &observed, &confidences, 0.90, false).unwrap();
         assert_eq!(clear.0, 1);
         assert!((clear.1 - 0.90).abs() < 1e-6);
-        assert_eq!(clear.2, 2);
+        assert_eq!(clear.2, 3);
         confidences[0] = 0.68;
         let uncertain = live_confirmation_requirements(&current, &observed, &confidences, 0.90, false).unwrap();
         assert_eq!(uncertain.0, 1);
@@ -2094,7 +2094,7 @@ mod tests {
         assert_eq!(black.2, 3);
         let white = live_confirmation_requirements(&current, &observed, &confidences, 0.90, false).unwrap();
         assert_eq!(white.0, 1);
-        assert_eq!(white.2, 2);
+        assert_eq!(white.2, 3);
     }
 
     #[test]
@@ -2104,7 +2104,7 @@ mod tests {
         let result = live_confirmation_requirements(&board, &board, &confidences, 0.80, false).unwrap();
         assert_eq!(result.0, 0);
         assert!((result.1 - 0.80).abs() < 1e-6);
-        assert_eq!(result.2, 2);
+        assert_eq!(result.2, 3);
     }
 
     #[test]
