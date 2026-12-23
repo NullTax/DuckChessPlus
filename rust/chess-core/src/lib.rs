@@ -137,6 +137,21 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetLi
     gate.reset();
 }
 
+fn live_transition_has_no_material_gain(current: &[u8], observed: &[u8]) -> bool {
+    if current.len() != 64 || observed.len() != 64 { return false; }
+    let (mut cw, mut cb, mut ow, mut ob) = (0usize, 0usize, 0usize, 0usize);
+    let (mut wk, mut bk) = (0usize, 0usize);
+    for i in 0..64 {
+        for piece in [current[i], observed[i]] { if piece != b'.' && !b"PNBRQKpnbrqk".contains(&piece) { return false; } }
+        if current[i] != b'.' { if current[i].is_ascii_uppercase() { cw += 1; } else { cb += 1; } }
+        if observed[i] != b'.' {
+            if observed[i].is_ascii_uppercase() { ow += 1; } else { ob += 1; }
+            if observed[i] == b'K' { wk += 1; } if observed[i] == b'k' { bk += 1; }
+        }
+    }
+    wk == 1 && bk == 1 && ow <= cw && ob <= cb
+}
+
 fn clear_ray(board: &[u8], from: usize, to: usize) -> bool {
     let sf = (from % 8) as i32;
     let sr = (from / 8) as i32;
@@ -215,6 +230,15 @@ fn plausible_position(board: &[u8]) -> bool {
     let rank_dist = (wk_sq / 8).abs_diff(bk_sq / 8);
     let file_dist = (wk_sq % 8).abs_diff(bk_sq % 8);
     rank_dist.max(file_dist) >= 2
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCanAcceptLiveTransition(
+    mut env: JNIEnv<'_>, _class: JClass, current_board: JString, observed_board: JString,
+) -> jboolean {
+    let current: String = match env.get_string(&current_board) { Ok(v) => v.into(), Err(_) => return JNI_FALSE };
+    let observed: String = match env.get_string(&observed_board) { Ok(v) => v.into(), Err(_) => return JNI_FALSE };
+    if live_transition_has_no_material_gain(current.as_bytes(), observed.as_bytes()) { JNI_TRUE } else { JNI_FALSE }
 }
 
 #[no_mangle]
@@ -2648,6 +2672,22 @@ mod tests {
             }}
         }
         (pixels,w,h,left,top,size)
+    }
+
+    #[test]
+    fn live_transition_rejects_phantom_piece_material_gain() {
+        let current = b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        let mut observed = *current; observed[20] = b'B';
+        assert!(!super::live_transition_has_no_material_gain(current, &observed));
+    }
+
+    #[test]
+    fn live_transition_allows_move_and_capture_material_changes() {
+        let current = b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        let mut moved = *current; moved[12] = b'.'; moved[28] = b'P';
+        assert!(super::live_transition_has_no_material_gain(current, &moved));
+        let mut captured = moved; captured[52] = b'.';
+        assert!(super::live_transition_has_no_material_gain(&moved, &captured));
     }
 
     #[test]
