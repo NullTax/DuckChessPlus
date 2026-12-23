@@ -331,12 +331,15 @@ class StockfishUciEngine(private val context: Context) {
         val requestedPv = multipv.coerceIn(1, MAX_MULTIPV)
         val clampedCacheMovetime = movetimeMs.coerceIn(50, 120_000)
         val cacheKey = AnalysisCacheKey(pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel)
-        if (!continuous) getCachedAnalysis(cacheKey)?.let { return it }
 
         // A native crash is recoverable: retry after a bounded cooldown instead of
         // permanently pinning this engine selection to Lite until the user changes settings.
         if (selectedMode == "full" && nativeFailed && NativeEngineRecoveryPolicy.shouldRetry(SystemClock.elapsedRealtime(), nextNativeRetryAtMs)) {
             nativeFailed = false
+        }
+        // Never let a cached Lite result short-circuit a scheduled native Full recovery.
+        if (!continuous && !(selectedMode == "full" && nativeFailed)) {
+            getCachedAnalysis(cacheKey)?.let { return it }
         }
         if (selectedMode == "full" && !nativeFailed &&
             ensureNativeStartedOnce(currentSettings.nativeEngineVersion)) {
@@ -368,8 +371,8 @@ class StockfishUciEngine(private val context: Context) {
             markNativeUnavailable("native Full process could not be started")
         }
 
-        // If native Full / Full PR fails its three spaced checks, explicitly select Stockfish Lite
-        // for this analysis instead of silently switching to the optional Full WASM build.
+        // During native Full recovery, use Lite for analysis and keep a scheduled retry
+        // for the newest trusted position instead of waiting for another player move.
         if (selectedMode == "full" && nativeFailed) {
             wasmEngine.setPreferFullEngine(false)
             scheduleNativeRecovery(reqGen)
