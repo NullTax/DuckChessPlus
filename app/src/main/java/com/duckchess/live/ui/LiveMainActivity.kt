@@ -526,6 +526,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
     private fun openEngineManagerDialog() {
         val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
+        val bundledNativeFullAvailable = hasNativeArm64 && StockfishEngineAssets.isNativeFullPackaged(this)
         val prInstalled = hasNativeArm64 && StockfishPrEngineAssets.isInstalled(this)
         val fullWasmInstalled = StockfishEngineAssets.isFullInstalled(this)
         val current = settingsStore.settings
@@ -579,7 +580,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             settingsStore.update { it.copy(engineMode = "lite", nativeEngineVersion = "stable") }
             dialog?.dismiss()
         }
-        if (hasNativeArm64) {
+        if (bundledNativeFullAvailable) {
             addEngineRow("Full - Built in", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
                 settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
                 dialog?.dismiss()
