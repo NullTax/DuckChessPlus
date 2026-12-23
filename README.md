@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.17-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.18-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,12 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v2.18
+
+- **Rust live-transition material guard:** The Rust core rejects a live board candidate that invents additional white or black material relative to the last trusted position. Normal moves preserve the mover's count, captures reduce the captured side's count, and promotions do not increase it. New-game reset detection remains a separate path. Kotlin fallback applies the same rule when native Rust is unavailable.
+- **Faster internal board refresh cadence:** Reduced the normal live-recognition scheduling gap from 28 ms to 20 ms and urgent follow-up gap from 18 ms to 14 ms. ImageReader arrival still drives immediate serialized processing; these are scheduling targets, not guaranteed device frame rates.
+- **Expanded Rust validation:** Added a dedicated JNI transition-validation operation and regression tests for phantom-piece rejection, ordinary movement, and capture-compatible material changes. Stockfish still receives only positions accepted by the existing confirmation and game-state reconciliation pipeline.
 
 ## New in v2.17
 
