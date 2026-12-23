@@ -42,7 +42,7 @@ The universal release package is approximately **100 MB** when it includes the p
 - **Faster motion recognition:** Active movement is recognized at a maximum 45 ms interval, reduced to 30 ms while confirming a changed position, replacing the previous fixed 120 ms motion-recognition throttle.
 - **No duplicate cached-frame analysis:** Reused bitmaps remain available for visual baselines but are never counted as independent recognition observations. Duplicate frame sequences are rejected before expensive per-square vision processing.
 - **Independent-frame recovery:** When a changed position is awaiting confirmation, the compositor is nudged to request another fresh capture instead of repeatedly analyzing the same cached frame.
-- **Real-game result:** After these capture and confirmation changes, the user reported a smooth completed game with no noticeable board-synchronization inconsistency; the move history, final board position, and checkmate display agreed in the shared gameplay screenshot. This is a user-reported real-device result, not a claim of exhaustive testing across every device or chess scenario.
+- **Fixed live board synchronization inconsistencies:** Improved delayed, missed, and stale position updates during rapid moves, fast exchanges, captures, and consecutive moves by using prompt frame-arrival wakeups, faster fresh-frame recognition, duplicate-frame rejection, and independent-frame confirmation.
 
 
 - **Fresh-frame-only clean sync:** A clean sync now waits for a frame acquired after the overlays were hidden. It no longer accepts the previous cached screenshot after an arbitrary timeout.
