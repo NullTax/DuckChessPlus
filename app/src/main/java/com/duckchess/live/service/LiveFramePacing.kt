@@ -13,6 +13,9 @@ internal object LiveFramePacing {
         return (gapMs - (nowMs - lastRecognitionMs)).coerceIn(0L, gapMs)
     }
 
+    fun shouldUseFollowUpGap(requested: Boolean, urgentUntilMs: Long, nowMs: Long): Boolean =
+        requested || (urgentUntilMs > 0L && nowMs < urgentUntilMs)
+
     fun isRedrawDue(nowMs: Long, lastRecognitionMs: Long, lastRedrawMs: Long): Boolean =
         nowMs - lastRecognitionMs >= STALLED_REDRAW_MS && nowMs - lastRedrawMs >= STALLED_REDRAW_MS
 }
