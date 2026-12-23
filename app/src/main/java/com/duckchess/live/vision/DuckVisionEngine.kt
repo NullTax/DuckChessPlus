@@ -975,10 +975,12 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 .take(3)
                 .toList()
             val bestDistance = ranked.firstOrNull()?.value ?: Float.MAX_VALUE
-            for ((index, piece) in classOrder.withIndex()) {
-                val distance = squareClassDistances[square][piece]
-                if (distance != null && distance.isFinite()) {
-                    flattenedCosts[square * classOrder.length + index] = distance
+            // Only expose the top-three candidates to Rust; legal context cannot invent
+            // a piece class that the visual recognizer did not retain as plausible.
+            for (candidate in ranked) {
+                val index = classOrder.indexOf(candidate.key)
+                if (index >= 0) {
+                    flattenedCosts[square * classOrder.length + index] = candidate.value
                 }
             }
             ranked.map { entry ->
