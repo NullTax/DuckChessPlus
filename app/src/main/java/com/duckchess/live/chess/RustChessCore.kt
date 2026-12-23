@@ -110,6 +110,16 @@ internal object RustChessCore {
         return RustLiveObservationDecision(status, changedSquares, minChangedConfidence, required)
     }
 
+    @Synchronized
+    fun rejectLiveObservationCandidate() {
+        clearFallbackCandidate()
+        if (available) {
+            try { nativeRejectLiveObservationCandidate() }
+            catch (_: UnsatisfiedLinkError) { }
+            catch (_: SecurityException) { }
+        }
+    }
+
     fun canAcceptLiveTransition(currentBoard: CharArray, observedBoard: CharArray): Boolean {
         if (currentBoard.size != 64 || observedBoard.size != 64) return false
         if (available) {
@@ -491,6 +501,9 @@ internal object RustChessCore {
         overallConfidence: Float,
         blackOrientation: Boolean
     ): IntArray
+
+    @JvmStatic
+    private external fun nativeRejectLiveObservationCandidate()
 
     @JvmStatic
     private external fun nativeCanAcceptLiveTransition(currentBoard: String, observedBoard: String): Boolean
