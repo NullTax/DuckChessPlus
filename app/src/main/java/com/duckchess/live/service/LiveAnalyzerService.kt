@@ -1014,7 +1014,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     if (refreshBaselineAt > 0L) {
                         if (now < refreshBaselineAt || frameMotion > 2.8f) {
                             if (!gotFreshImage) requestCompositorNudge()
-                            nextDelay = 45L
+                            nextDelay = 20L
                         } else {
                             // Lock baseline thumbnail WITH our suggestion arrows drawn so arrows stay rock-solid!
                             lastEvaluatedThumb = curThumb
