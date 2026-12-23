@@ -29,7 +29,6 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.os.SystemClock
 import android.util.Log
 import android.provider.Settings
 import android.util.DisplayMetrics
@@ -202,7 +201,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var liveFrameVerifyCounter = 0
     private var lastLiveRecognitionMs = 0L
     private var lastProcessedLiveFrameSequence = 0L
-    private var lastFrameProcessStartMs = 0L
     private var needsFollowUpCheck = false
     private var arrowsTemporarilySuppressed = false
     private var arrowSuppressedOnceForCurrentMove = false
@@ -738,7 +736,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
         latestFrameSequence = 0L
         latestFrameTimestampNs = 0L
         lastProcessedLiveFrameSequence = captureFrameSequence
-        lastFrameProcessStartMs = 0L
         RustChessCore.resetLiveObservationGate()
         val buf = framePixelsBuffer
         if (buf.isNotEmpty()) {
@@ -822,7 +819,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun processFrame() {
         if (!serviceAlive) return
-        lastFrameProcessStartMs = SystemClock.elapsedRealtime()
         var nextDelay = 35L
         var img: Image? = null
         try {
@@ -1052,7 +1048,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             }
                             // A cached bitmap is useful for display/baselines, never as a new
                             // recognition observation or a second confirmation of the same move.
-                            val recognitionGapMs = if (needsFollowUpCheck) 30L else 45L
+                            val recognitionGapMs = if (needsFollowUpCheck) 18L else 28L
                             if (gotFreshImage && now - lastLiveRecognitionMs >= recognitionGapMs) {
                                 lastLiveRecognitionMs = now
                                 handleLiveFrame(bmp, curThumb, now, latestFrameSequence, latestFrameTimestampNs)
