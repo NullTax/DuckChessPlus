@@ -2569,8 +2569,8 @@ mod tests {
         let to_visual = 40usize;
         previous[from_visual * stride..(from_visual + 1) * stride].fill(0.25);
         current[to_visual * stride..(to_visual + 1) * stride].fill(0.25);
-        let previous_occupancy = 1u64 << 56; // visual 48 with White orientation
-        let current_occupancy = 1u64 << 48;  // visual 40 with White orientation
+        let previous_occupancy = 1u64 << 8;  // visual 48 with White orientation
+        let current_occupancy = 1u64 << 16; // visual 40 with White orientation
 
         let tracks = estimate_piece_motion_tracks_rust(
             &previous, &current, previous_occupancy, current_occupancy, false
