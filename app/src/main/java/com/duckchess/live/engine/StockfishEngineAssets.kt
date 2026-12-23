@@ -14,8 +14,8 @@ import java.util.zip.ZipFile
 
 /**
  * Manages Stockfish 19 Full WASM downloads and the stable native ARM64 executable
- * packaged in the APK. The native resolver also handles APKs where Android did not
- * expose the executable in ApplicationInfo.nativeLibraryDir.
+ * packaged in the APK. Package inspection diagnoses a missing extraction; ProcessBuilder
+ * only receives the Android-managed nativeLibraryDir executable.
  */
 object StockfishEngineAssets {
     private const val RELEASE = "https://github.com/nmrugg/stockfish.js/releases/download/v19.0.2"
