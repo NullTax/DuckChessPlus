@@ -95,7 +95,8 @@ fn live_confirmation_requirements(
     }
     let safe_overall = if overall_confidence.is_finite() { overall_confidence.clamp(0.0, 1.0) } else { 0.0 };
     if changed_squares == 0 { min_changed_confidence = safe_overall; }
-    let required_frames = if safe_overall >= 0.72 && min_changed_confidence >= 0.70 { 2 } else { 3 };
+    // Require three distinct fresh frames for every changed board, including high-confidence moves.
+    let required_frames = 3;
     Some((changed_squares, min_changed_confidence, required_frames))
 }
 
@@ -2073,7 +2074,7 @@ mod tests {
         let clear = live_confirmation_requirements(&current, &observed, &confidences, 0.90, false).unwrap();
         assert_eq!(clear.0, 1);
         assert!((clear.1 - 0.90).abs() < 1e-6);
-        assert_eq!(clear.2, 2);
+        assert_eq!(clear.2, 3);
         confidences[0] = 0.68;
         let uncertain = live_confirmation_requirements(&current, &observed, &confidences, 0.90, false).unwrap();
         assert_eq!(uncertain.0, 1);
@@ -2093,7 +2094,7 @@ mod tests {
         assert_eq!(black.2, 3);
         let white = live_confirmation_requirements(&current, &observed, &confidences, 0.90, false).unwrap();
         assert_eq!(white.0, 1);
-        assert_eq!(white.2, 2);
+        assert_eq!(white.2, 3);
     }
 
     #[test]
@@ -2103,7 +2104,7 @@ mod tests {
         let result = live_confirmation_requirements(&board, &board, &confidences, 0.80, false).unwrap();
         assert_eq!(result.0, 0);
         assert!((result.1 - 0.80).abs() < 1e-6);
-        assert_eq!(result.2, 2);
+        assert_eq!(result.2, 3);
     }
 
     #[test]

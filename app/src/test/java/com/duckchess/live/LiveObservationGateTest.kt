@@ -31,7 +31,8 @@ class LiveObservationGateTest {
         val observed = current.copyOf().apply { this[56] = 'P' }
         assertEquals(RustChessCore.OBSERVATION_PENDING, observe(1, 1_000, current, observed).status)
         assertEquals(RustChessCore.OBSERVATION_STALE, observe(1, 1_000, current, observed).status)
-        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(2, 2_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(2, 2_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(3, 3_000, current, observed).status)
     }
 
     @Test fun lowerConfidenceCandidateNeedsThreeIndependentFrames() {
@@ -52,7 +53,8 @@ class LiveObservationGateTest {
         assertEquals(RustChessCore.OBSERVATION_PENDING, observe(2, 2_000, current, candidateB).status)
         assertEquals(RustChessCore.OBSERVATION_UNCHANGED, observe(3, 3_000, current, current).status)
         assertEquals(RustChessCore.OBSERVATION_PENDING, observe(4, 4_000, current, candidateB).status)
-        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(5, 5_000, current, candidateB).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(5, 5_000, current, candidateB).status)
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(6, 6_000, current, candidateB).status)
     }
 
     @Test fun outOfOrderTimestampCannotConfirmBoardChange() {
@@ -60,7 +62,8 @@ class LiveObservationGateTest {
         val observed = current.copyOf().apply { this[56] = 'P' }
         assertEquals(RustChessCore.OBSERVATION_PENDING, observe(1, 2_000, current, observed).status)
         assertEquals(RustChessCore.OBSERVATION_STALE, observe(2, 1_500, current, observed).status)
-        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(3, 3_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(3, 3_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(4, 4_000, current, observed).status)
     }
 
     @Test fun changedSquareConfidenceUsesTheSelectedBoardOrientation() {
@@ -74,7 +77,7 @@ class LiveObservationGateTest {
         assertEquals(1, black.changedSquares)
         assertEquals(3, black.requiredFrames)
         assertEquals(1, white.changedSquares)
-        assertEquals(2, white.requiredFrames)
+        assertEquals(3, white.requiredFrames)
     }
 
     @Test fun unchangedBoardUsesOverallConfidenceForConfirmationRequirement() {
@@ -83,7 +86,7 @@ class LiveObservationGateTest {
             1, 1_000, board, board, FloatArray(64) { 0.10f }, 0.80f, false
         )
         assertEquals(0, result.changedSquares)
-        assertEquals(2, result.requiredFrames)
+        assertEquals(3, result.requiredFrames)
         assertTrue(kotlin.math.abs(result.minimumChangedSquareConfidence - 0.80f) < 1e-6f)
         assertEquals(RustChessCore.OBSERVATION_UNCHANGED, result.status)
     }
