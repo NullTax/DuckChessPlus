@@ -869,7 +869,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             protos = activeModel,
             sqClassDists = squareClassDistances,
             fillLabs = features.fillLabs,
-            boardFen = labelsToBoardFen(labels),
+            boardFen = labelsToBoardFen(recognizedLabels),
             occBb = occBb,
             whiteBb = whiteBb,
             blackBb = blackBb
@@ -886,7 +886,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
 
         return RecognitionOutput(
             boardFen = repairedFen,
-            recognizedLabels = recognizedLabels,
+            labels = recognizedLabels,
             confidence = totalConfidence / 64f,
             whiteBitboard = finalWhiteBb,
             blackBitboard = finalBlackBb,
