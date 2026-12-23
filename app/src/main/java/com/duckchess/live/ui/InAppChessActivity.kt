@@ -77,6 +77,7 @@ import com.duckchess.live.overlay.BoardOverlayView
 import com.duckchess.live.overlay.FloatingHudView
 import com.duckchess.live.security.UrlSecurityValidator
 import com.duckchess.live.security.WebSessionCleaner
+import com.duckchess.live.service.ForceSyncConsensus
 import com.duckchess.live.service.LiveAnalyzerService
 import com.duckchess.live.vision.BoardDetector
 import com.duckchess.live.vision.DuckVisionEngine
@@ -173,6 +174,8 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     @Volatile
     private var pendingManualSync = false
+    private val forceSyncConsensus = ForceSyncConsensus(requiredFrames = 3)
+    private var inAppFrameSequence = 0L
 
     @Volatile
     private var pendingScrollRelocate = false
@@ -1189,8 +1192,15 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private fun requestManualSync() {
         settledBaseline = null
+        forceSyncConsensus.reset()
         pendingManualSync = true
         pendingSync = true
+        engineReqGen.incrementAndGet()
+        stockfish.stopCurrentSearch()
+        currentSuggestions = emptyList()
+        LiveStateRepository.update {
+            it.copy(analysis = null, statusMessage = "Force sync: scanning the full chessboard…")
+        }
     }
 
     private fun resetLiveTrackingCache(clearEvaluatedThumb: Boolean = true) {
@@ -1512,6 +1522,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private fun processCapturedPixels(pixels: IntArray, w: Int, h: Int) {
         val now = System.currentTimeMillis()
+        val frameSequence = ++inAppFrameSequence
 
         if (pendingScrollRelocate && hasValidBoardSync && !pendingSync) {
             pendingScrollRelocate = false
@@ -1573,9 +1584,15 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         if (pendingSync) {
             val isManual = pendingManualSync
+            if (isManual && !collectForceSyncSample(pixels, w, h, frameSequence)) {
+                pendingSync = true
+                pendingManualSync = true
+                return
+            }
             pendingSync = false
             pendingManualSync = false
             handleSyncPixels(pixels, w, h, isManualUserSync = isManual)
+            forceSyncConsensus.reset()
             staticSinceMs = now
             return
         }
@@ -1652,6 +1669,50 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
     }
 
+    private fun collectForceSyncSample(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        frameSequence: Long
+    ): Boolean {
+        val detected = BoardDetector.locateBoard(pixels, w, h)
+        if (detected == null || detected.size < 80) {
+            forceSyncConsensus.reset()
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: finding the complete chessboard…") }
+            return false
+        }
+        val canonical = vision.cropAndCanonicalize(pixels, w, h, detected.left, detected.top, detected.size)
+        val reading = vision.recognizeBestOrientation(canonical, arrowMask = null, preferredOrientation = null)
+        val parsed = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")
+        if (parsed == null || !parsed.isPlausiblePieceCounts()) {
+            forceSyncConsensus.reset()
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: checking piece recognition…") }
+            return false
+        }
+        val ready = forceSyncConsensus.observe(frameSequence, reading.boardFen, vision.orientation)
+        val count = forceSyncConsensus.consecutiveCount
+        LiveStateRepository.update {
+            it.copy(statusMessage = "Force sync: validating board and pieces ($count/3)…")
+        }
+        return ready
+    }
+
+    private fun retainTrustedPositionAfterForceSyncFailure(status: String, norm: NormalizedRect? = detectedNormRect) {
+        hasValidBoardSync = true
+        mainHandler.post {
+            if (norm != null) boardOverlayView.setBoardNormRect(norm)
+            LiveStateRepository.update {
+                it.copy(
+                    boardNormRect = norm ?: it.boardNormRect,
+                    isModalOccluded = false,
+                    statusMessage = status
+                )
+            }
+            floatingHudView.render(LiveStateRepository.current)
+        }
+        runEngineForCurrentPosition()
+    }
+
     private fun handleSyncPixels(pixels: IntArray, w: Int, h: Int, isManualUserSync: Boolean) {
         val prevBoardFen = gameTracker.position.boardFen()
         val prevWhiteToMove = gameTracker.position.whiteToMove
@@ -1661,6 +1722,10 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         resetLiveTrackingCache(clearEvaluatedThumb = false)
         val detected = BoardDetector.locateBoard(pixels, w, h)
         if (detected == null || detected.size < 80) {
+            if (isManualUserSync && wasSynced) {
+                retainTrustedPositionAfterForceSyncFailure("Force sync couldn't locate the board — keeping the last trusted position")
+                return
+            }
             hasValidBoardSync = false
             modalOccludedActive = false
             detectedNormRect = null
@@ -1735,13 +1800,22 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         val preferredOri = if (wasSynced && !isManualUserSync) vision.orientation else null
         var rec = vision.recognizeBestOrientation(canonical, null, preferredOri)
+        val recognizedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
+        if (recognizedPosition == null || !recognizedPosition.isPlausiblePieceCounts()) {
+            if (isManualUserSync && wasSynced) {
+                retainTrustedPositionAfterForceSyncFailure("Force sync recognition uncertain — keeping the last trusted position", norm)
+            } else {
+                LiveStateRepository.update { it.copy(statusMessage = "Recognition uncertain — hold the board steady and sync again") }
+            }
+            return
+        }
         val reconciled = gameTracker.reconcilePiecePlacement(
             observedBoardFen = rec.boardFen,
             highlightedSquares = rec.highlightedPair,
             singleHighlightSquare = rec.singleHighlightSquare,
             observedWhiteMask = rec.whiteBitboard,
             observedBlackMask = rec.blackBitboard,
-            maxSquareMismatches = 1,
+            maxSquareMismatches = if (isManualUserSync) 0 else 1,
             maxPlies = 4,
             allowFuzzyOrMultiPlyCommit = true
         )
@@ -1800,6 +1874,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             }
 
             if (!synced) {
+                if (isManualUserSync && wasSynced) {
+                    retainTrustedPositionAfterForceSyncFailure(
+                        "Force sync couldn't reconcile this position — keeping the last trusted position",
+                        norm
+                    )
+                    return
+                }
                 hasValidBoardSync = false
                 engineReqGen.incrementAndGet()
                 stockfish.stopCurrentSearch()

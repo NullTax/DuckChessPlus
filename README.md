@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.17-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.18-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,18 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v2.18
+
+- **Rust live-transition material guard:** The Rust core rejects a live board candidate that invents additional white or black material relative to the last trusted position. Normal moves preserve the mover's count, captures reduce the captured side's count, and promotions do not increase it. New-game reset detection remains a separate path. Kotlin fallback applies the same rule when native Rust is unavailable.
+- **Faster internal board refresh cadence:** Reduced the normal live-recognition scheduling gap from 28 ms to 20 ms and urgent follow-up gap from 18 ms to 14 ms. ImageReader arrival still drives immediate serialized processing; these are scheduling targets, not guaranteed device frame rates.
+- **Expanded Rust validation:** Added a dedicated JNI transition-validation operation and regression tests for phantom-piece rejection, ordinary movement, captures, and promotion-compatible material changes. Rejected observations now clear their pending confirmation candidate without resetting the monotonic frame watermark, so a rejected board must earn three fresh confirmations again.
+- **Piece identity hints:** Motion matching now emits a source-to-destination hint only when the signature match is uniquely best from both the vacated and destination squares. Ambiguous repeated-piece matches are discarded instead of being used to influence legal continuation scoring.
+- **Synchronization diagnostics:** Commit logs now include frame sequence, capture-to-commit age, recognition processing duration, motion-track count, and whether a legal visual correction was applied.
+- **Strict live reconciliation:** Live piece-placement and occupancy/color reconciliation no longer accepts square-mismatch tolerance. Fuzzy or multi-ply candidates must still pass the independent confirmation gate, and the legal game-history tracker remains the final authority.
+- **Force Sync button:** Manual Sync now cancels stale Stockfish analysis, hides the overlay while scanning, and requires three distinct consecutive frame captures to agree on the complete recognized board and orientation. It redetects the board region, reclassifies all 64 squares, validates the resulting position, tries legal game-history reconciliation first, then uses the explicit full-position resync path when necessary. Manual reconciliation requires an exact legal placement match before fallback resync. Both MediaProjection and in-app capture paths use the same tested consensus gate.
+- **Safe failure behavior:** If a manual force sync cannot detect or reconcile the board, the previous trusted position is retained and Stockfish analysis is restarted for that position instead of silently replacing it with a partial or invalid read.
+- **Visible action label:** The main screen and floating HUD now label the action **Force Sync**.
 
 ## New in v2.17
 

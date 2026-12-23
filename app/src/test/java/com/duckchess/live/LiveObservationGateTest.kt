@@ -26,6 +26,30 @@ class LiveObservationGateTest {
         )
     }
 
+    @Test fun liveTransitionGuardRejectsPhantomPiecesButAllowsMovesAndPromotion() {
+        val current = CharArray(64) { '.' }.apply {
+            this[4] = 'K'
+            this[60] = 'k'
+            this[12] = 'P'
+            this[48] = 'P'
+            this[52] = 'p'
+        }
+        val moved = current.copyOf().apply {
+            this[12] = '.'
+            this[28] = 'P'
+        }
+        assertTrue(RustChessCore.canAcceptLiveTransition(current, moved))
+
+        val promoted = current.copyOf().apply {
+            this[48] = '.'
+            this[56] = 'Q'
+        }
+        assertTrue(RustChessCore.canAcceptLiveTransition(current, promoted))
+
+        val phantom = current.copyOf().apply { this[20] = 'B' }
+        assertTrue(!RustChessCore.canAcceptLiveTransition(current, phantom))
+    }
+
     @Test fun cachedFrameCannotConfirmBoardChange() {
         val current = emptyBoard()
         val observed = current.copyOf().apply { this[56] = 'P' }
@@ -55,6 +79,17 @@ class LiveObservationGateTest {
         assertEquals(RustChessCore.OBSERVATION_PENDING, observe(4, 4_000, current, candidateB).status)
         assertEquals(RustChessCore.OBSERVATION_PENDING, observe(5, 5_000, current, candidateB).status)
         assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(6, 6_000, current, candidateB).status)
+    }
+
+    @Test fun rejectedCandidateMustCollectThreeNewFrames() {
+        val current = emptyBoard()
+        val observed = current.copyOf().apply { this[56] = 'P' }
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(1, 1_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(2, 2_000, current, observed).status)
+        RustChessCore.rejectLiveObservationCandidate()
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(3, 3_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(4, 4_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(5, 5_000, current, observed).status)
     }
 
     @Test fun outOfOrderTimestampCannotConfirmBoardChange() {

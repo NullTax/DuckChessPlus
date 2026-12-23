@@ -130,7 +130,7 @@ class FloatingHudView(
             marginEnd = dp(8)
         })
 
-        val syncBtn = makeActionBtn(R.drawable.ic_sync, "#D9FF61", "Sync") { callbacks.onSyncClicked() }
+        val syncBtn = makeActionBtn(R.drawable.ic_sync, "#D9FF61", "Force Sync") { callbacks.onSyncClicked() }
         val gearBtn = makeActionBtn(R.drawable.ic_settings, "#E8EBE2", "Quick settings") {
             isQuickOpen = !isQuickOpen
             if (!isQuickOpen) {

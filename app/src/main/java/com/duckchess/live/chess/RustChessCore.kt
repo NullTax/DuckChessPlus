@@ -111,6 +111,33 @@ internal object RustChessCore {
     }
 
     @Synchronized
+    fun rejectLiveObservationCandidate() {
+        clearFallbackCandidate()
+        if (available) {
+            try { nativeRejectLiveObservationCandidate() }
+            catch (_: UnsatisfiedLinkError) { }
+            catch (_: SecurityException) { }
+        }
+    }
+
+    fun canAcceptLiveTransition(currentBoard: CharArray, observedBoard: CharArray): Boolean {
+        if (currentBoard.size != 64 || observedBoard.size != 64) return false
+        if (available) {
+            try { return nativeCanAcceptLiveTransition(currentBoard.concatToString(), observedBoard.concatToString()) }
+            catch (_: UnsatisfiedLinkError) { } catch (_: SecurityException) { }
+        }
+        var cw = 0; var cb = 0; var ow = 0; var ob = 0; var wk = 0; var bk = 0
+        for (i in 0 until 64) {
+            val old = currentBoard[i]; val next = observedBoard[i]
+            if (old != '.' && old !in "PNBRQKpnbrqk") return false
+            if (next != '.' && next !in "PNBRQKpnbrqk") return false
+            if (old != '.') { if (old.isUpperCase()) cw++ else cb++ }
+            if (next != '.') { if (next.isUpperCase()) ow++ else ob++; if (next == 'K') wk++; if (next == 'k') bk++ }
+        }
+        return wk == 1 && bk == 1 && ow <= cw && ob <= cb
+    }
+
+    @Synchronized
     fun resetLiveObservationGate() {
         fallbackLastSequence = 0L
         fallbackLastTimestampNs = 0L
@@ -474,6 +501,12 @@ internal object RustChessCore {
         overallConfidence: Float,
         blackOrientation: Boolean
     ): IntArray
+
+    @JvmStatic
+    private external fun nativeRejectLiveObservationCandidate()
+
+    @JvmStatic
+    private external fun nativeCanAcceptLiveTransition(currentBoard: String, observedBoard: String): Boolean
 
     @JvmStatic
     private external fun nativeResetLiveObservationGate()

@@ -144,6 +144,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile
     private var pendingManualSync = false
 
+    // A manual Sync is a force-reconciliation request: require three consecutive,
+    // independently captured and identical board readings before changing game state.
+    private val forceSyncConsensus = ForceSyncConsensus(requiredFrames = 3)
+    private var forceSyncStartedAtMs = 0L
+
     @Volatile
     private var hasValidBoardSync = false
 
@@ -778,7 +783,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val now = System.currentTimeMillis()
         syncRequestedAtMs = now
         if (manualUserRequest) {
+            forceSyncConsensus.reset()
+            forceSyncStartedAtMs = now
             pendingManualSync = true
+            // Stop stale-position analysis immediately; it will restart only after the
+            // force-sync has produced and committed a stable, reconciled position.
+            engineReqGen.incrementAndGet()
+            stockfish.stopCurrentSearch()
+            currentSuggestions = emptyList()
+            currentArrowMask = null
+            LiveStateRepository.update {
+                it.copy(analysis = null, statusMessage = "Force sync: scanning the full chessboard…")
+            }
         }
         hideOverlaysUntilMs = now + max(150L, delayMs)
         mainHandler.post {
@@ -909,6 +925,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     return
                 }
                 val isManual = pendingManualSync
+                if (isManual && !collectForceSyncSample(bmp, latestFrameSequence)) {
+                    // Re-arm against the frame just consumed. The next iteration must receive
+                    // a newer ImageReader frame; cached pixels can never count as a sample.
+                    pendingSync = true
+                    pendingManualSync = true
+                    syncRequestedFrameSequence = latestFrameSequence
+                    syncRequestedTimestampNs = latestFrameTimestampNs
+                    syncRequestedAtMs = latestFrameTimestampMs
+                    nextDelay = 14L
+                    return
+                }
                 pendingSync = false
                 pendingManualSync = false
                 handleSyncFrame(bmp, isManualUserSync = isManual)
@@ -1334,6 +1361,77 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
     }
 
+    /**
+     * Collect three independent, consecutive visual readings before a user-requested
+     * force sync is allowed to reconcile or replace the tracked game position.
+     * The same board placement and orientation must be seen on all three fresh frames.
+     */
+    private fun collectForceSyncSample(bmp: Bitmap, frameSequence: Long): Boolean {
+        if (frameSequence <= 0L) return false
+
+        val now = System.currentTimeMillis()
+        if (forceSyncStartedAtMs <= 0L || now - forceSyncStartedAtMs > 5_000L) {
+            forceSyncStartedAtMs = now
+            forceSyncConsensus.reset()
+        }
+
+        if (isFrameBlackedOut(bmp)) {
+            forceSyncConsensus.reset()
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: screen capture is blocked") }
+            return false
+        }
+
+        val pixels = getFramePixels(bmp)
+        val region = BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
+        if (region == null || region.size < 80) {
+            forceSyncConsensus.reset()
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: finding the complete chessboard…") }
+            return false
+        }
+
+        val canonical = vision.cropAndCanonicalize(
+            pixels, bmp.width, bmp.height, region.left, region.top, region.size
+        )
+        val reading = vision.recognizeBestOrientation(canonical, arrowMask = null, preferredOrientation = null)
+        val parsed = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")
+        if (parsed == null || !parsed.isPlausiblePieceCounts()) {
+            forceSyncConsensus.reset()
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: checking piece recognition…") }
+            return false
+        }
+
+        val ready = forceSyncConsensus.observe(frameSequence, reading.boardFen, vision.orientation)
+        val count = forceSyncConsensus.consecutiveCount
+        LiveStateRepository.update {
+            it.copy(statusMessage = "Force sync: validating board and pieces ($count/3)…")
+        }
+        return ready
+    }
+
+    private fun retainTrustedPositionAfterForceSyncFailure(
+        wasSynced: Boolean,
+        status: String,
+        norm: NormalizedRect? = detectedNormRect
+    ) {
+        if (!wasSynced) return
+        hasValidBoardSync = true
+        mainHandler.post {
+            restoreOverlaysAfterSync()
+            if (norm != null) boardOverlayView?.setBoardNormRect(norm)
+            LiveStateRepository.update {
+                it.copy(
+                    boardNormRect = norm ?: it.boardNormRect,
+                    isModalOccluded = false,
+                    statusMessage = status
+                )
+            }
+            floatingHudView?.render(LiveStateRepository.current)
+        }
+        // The old search was cancelled at force-sync start. Recalculate the last trusted
+        // position rather than leaving the user with a blank engine panel after a failed scan.
+        runEngineForCurrentPosition()
+    }
+
     private fun handleSyncFrame(bmp: Bitmap, isManualUserSync: Boolean = false) {
         try {
             val prevBoardFen = gameTracker.position.boardFen()
@@ -1347,6 +1445,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val pixels = if (frameBlack) null else getFramePixels(bmp)
             val detected = if (pixels != null) BoardDetector.locateBoard(pixels, bmp.width, bmp.height) else null
             if (detected == null || detected.size < 80 || pixels == null) {
+                if (isManualUserSync && wasSynced) {
+                    retainTrustedPositionAfterForceSyncFailure(
+                        true,
+                        if (frameBlack) "Force sync blocked — keeping the last trusted position"
+                        else "Force sync couldn't locate the board — keeping the last trusted position"
+                    )
+                    return
+                }
                 if (framePixelsBuffer.isNotEmpty()) {
                     framePixelsBuffer.fill(0)
                 }
@@ -1441,7 +1547,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
             // reconciliation (especially important after captures, promotions and sparse endgames).
             val recognizedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
             if (recognizedPosition == null || !recognizedPosition.isPlausiblePieceCounts()) {
-                if (isManualUserSync) {
+                if (isManualUserSync && wasSynced) {
+                    retainTrustedPositionAfterForceSyncFailure(
+                        true,
+                        "Force sync recognition uncertain — keeping the last trusted position",
+                        norm
+                    )
+                } else if (isManualUserSync) {
                     mainHandler.post {
                         LiveStateRepository.update {
                             it.copy(statusMessage = "Recognition uncertain — hold board steady and sync again")
@@ -1457,7 +1569,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 singleHighlightSquare = rec.singleHighlightSquare,
                 observedWhiteMask = rec.whiteBitboard,
                 observedBlackMask = rec.blackBitboard,
-                maxSquareMismatches = 1,
+                maxSquareMismatches = if (isManualUserSync) 0 else 1,
                 maxPlies = 4,
                 allowFuzzyOrMultiPlyCommit = true
             )
@@ -1518,6 +1630,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 }
 
                 if (!synced) {
+                    if (isManualUserSync && wasSynced) {
+                        retainTrustedPositionAfterForceSyncFailure(
+                            true,
+                            "Force sync couldn't reconcile this position — keeping the last trusted position",
+                            norm
+                        )
+                        return
+                    }
                     hasValidBoardSync = false
                     engineReqGen.incrementAndGet()
                     stockfish.stopCurrentSearch()
@@ -1559,6 +1679,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             publishPositionUpdate(norm, syncLabel)
             runEngineForCurrentPosition()
         } finally {
+            forceSyncConsensus.reset()
             mainHandler.post { restoreOverlaysAfterSync() }
         }
     }
@@ -1593,6 +1714,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         frameTimestampNs: Long
     ) {
         if (frameSequence <= 0L || frameSequence <= lastProcessedLiveFrameSequence) return
+        val processingStartedNs = System.nanoTime()
         val norm = detectedNormRect ?: return
         val region = currentRegionForFrame(bmp.width, bmp.height) ?: return
         if (region.size < 64) return
@@ -1624,6 +1746,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         )
         val activeMask = if (arrowsTemporarilySuppressed) null else currentArrowMask
         val rawRecognition = vision.recognize(canonical, activeMask)
+        val recognitionElapsedMs = (System.nanoTime() - processingStartedNs) / 1_000_000L
         val trackedPosition = gameTracker.position
         val currentBoardForConfidence = trackedPosition.board
         val uncertainChangedSquares = (0 until 64).count { visualIndex ->
@@ -1661,6 +1784,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             observedPosition.isPlausiblePieceCounts() &&
             (rec.occupiedBitboard == 0L || rec.occupiedBitboard == observedPosition.occupiedBitboard)
         if (!rustValidatedObservation) {
+            RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             needsFollowUpCheck = true
             consecutiveRejectedLiveFrames++
@@ -1729,6 +1853,19 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
 
+        // Normal moves cannot increase either side's piece count; captures only reduce it.
+        // New-game resets are handled above. Reject phantom material before reconciliation.
+        if (!RustChessCore.canAcceptLiveTransition(trackedPosition.board, stableObservedPosition.board)) {
+            RustChessCore.rejectLiveObservationCandidate()
+            pendingConfirmFen = null
+            needsFollowUpCheck = true
+            consecutiveRejectedLiveFrames++
+            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) suppressOverlayArrowsForCleanRead()
+            requestCompositorNudge()
+            Log.w("DuckChessLive", "Rejected live board: observed material increased")
+            return
+        }
+
         val secondConfirmReady = (pendingConfirmFen != null && pendingConfirmFen == rec.boardFen)
         var res = gameTracker.reconcilePiecePlacement(
             observedBoardFen = rec.boardFen,
@@ -1736,7 +1873,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             singleHighlightSquare = rec.singleHighlightSquare,
             observedWhiteMask = rec.whiteBitboard,
             observedBlackMask = rec.blackBitboard,
-            maxSquareMismatches = 1,
+            maxSquareMismatches = 0,
             maxPlies = 2,
             allowFuzzyOrMultiPlyCommit = secondConfirmReady
         )
@@ -1807,7 +1944,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 highlightedSquares = rec.highlightedPair,
                 singleHighlightSquare = rec.singleHighlightSquare,
                 maxPlies = 2,
-                maxMismatches = 1,
+                maxMismatches = 0,
                 allowFuzzyOrMultiPlyCommit = secondConfirmReady
             )
             if (occRes.outcome == GameStateTracker.Outcome.HOLDING_PIECE) {
@@ -1915,11 +2052,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (rec.boardFen == gameTracker.position.boardFen()) {
                     vision.learnFromConfirmed(canonical, rec.boardFen, rec.squareConfidences, activeMask)
                 }
+                val frameAgeMs = if (frameTimestampNs > 0L) {
+                    ((System.nanoTime() - frameTimestampNs).coerceAtLeast(0L) / 1_000_000L)
+                } else -1L
+                Log.i(
+                    "DuckChessLive",
+                    "Committed board update: frame=$frameSequence frameAgeMs=$frameAgeMs recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
+                )
                 publishPositionUpdate(norm, "Detected ${res.lastMoveSan ?: res.lastMoveUci ?: ""}")
                 runEngineForCurrentPosition()
             }
             else -> {
-                // REJECTED or AMBIGUOUS
+                // REJECTED or AMBIGUOUS: discard this candidate's confirmation history while
+                // retaining the monotonic frame sequence/timestamp watermark.
+                RustChessCore.rejectLiveObservationCandidate()
                 pendingConfirmFen = null
                 needsFollowUpCheck = true
                 consecutiveRejectedLiveFrames++

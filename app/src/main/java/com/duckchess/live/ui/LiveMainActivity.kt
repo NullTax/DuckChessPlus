@@ -289,7 +289,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             setOnClickListener { onPrimaryActionClicked() }
         }
         syncBtn = Button(this).apply {
-            text = "Sync"
+            text = "Force Sync"
             setTextColor(Color.parseColor("#E8EBE2"))
             background = cardBg("#22291D", "#3A4630", 10)
             applyStartIcon(this, R.drawable.ic_sync, Color.parseColor("#E8EBE2"))
