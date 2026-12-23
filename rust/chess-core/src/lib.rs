@@ -18,6 +18,12 @@ impl LiveBoardObservationGate {
         *self = Self::default();
     }
 
+    fn reject_candidate(&mut self) {
+        self.candidate_fen.clear();
+        self.candidate_count = 0;
+        self.candidate_timestamp_ns = 0;
+    }
+
     // 0 = wait for another independent frame, 1 = stable candidate,
     // 2 = observation matches the trusted position, -1 = stale/duplicate,
     // -2 = invalid input.
@@ -237,9 +243,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRejectL
     _env: JNIEnv<'_>, _class: JClass,
 ) {
     let mut gate = live_observation_gate().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    gate.candidate_fen.clear();
-    gate.candidate_count = 0;
-    gate.candidate_timestamp_ns = 0;
+    gate.reject_candidate();
 }
 
 #[no_mangle]
@@ -2413,6 +2417,18 @@ mod tests {
         assert_eq!(gate.observe(3, 300, "old", "candidate-a", 2), 0);
         assert_eq!(gate.observe(4, 400, "old", "candidate-b", 2), 0);
         assert_eq!(gate.observe(5, 500, "old", "candidate-b", 2), 1);
+    }
+
+    #[test]
+    fn rejected_candidate_must_reconfirm_without_resetting_frame_order() {
+        let mut gate = LiveBoardObservationGate::default();
+        assert_eq!(gate.observe(1, 100, "old", "new", 3), 0);
+        assert_eq!(gate.observe(2, 200, "old", "new", 3), 0);
+        gate.reject_candidate();
+        assert_eq!(gate.observe(3, 300, "old", "new", 3), 0);
+        assert_eq!(gate.observe(4, 400, "old", "new", 3), 0);
+        assert_eq!(gate.observe(5, 500, "old", "new", 3), 1);
+        assert_eq!(gate.observe(4, 600, "old", "new", 3), -1);
     }
 
     #[test]
