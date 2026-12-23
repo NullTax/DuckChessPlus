@@ -1425,7 +1425,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFindExa
 
 fn score_legal_visual_candidate(
     candidate: &[u8; 64],
-    observed: &[u8; 64],
+    observed: &[u8],
     white_mask: u64,
     black_mask: u64,
     costs: &[f32],
@@ -1512,7 +1512,7 @@ fn select_legal_visual_position(
                 let mut path = parent.moves.clone();
                 path.push(mv);
                 if let Some(mut score) = score_legal_visual_candidate(
-                    &next_board, unsafe { &*(observed.as_ptr() as *const [u8; 64]) },
+                    &next_board, observed,
                     white_mask, black_mask, costs
                 ) {
                     let mut motion_bonus = 0.0f32;

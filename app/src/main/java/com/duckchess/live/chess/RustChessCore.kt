@@ -334,6 +334,33 @@ internal object RustChessCore {
         }
     }
 
+    fun selectLegalVisualPosition(
+        current: ChessPosition,
+        observedBoard: CharArray,
+        observedWhiteMask: Long,
+        observedBlackMask: Long,
+        classCosts: FloatArray,
+        motionHints: IntArray,
+        maxPlies: Int = 2
+    ): CharArray? {
+        if (!available || observedBoard.size != 64 || classCosts.size != 64 * 13 ||
+            motionHints.size > 12 || motionHints.size % 3 != 0 || maxPlies !in 1..2
+        ) return null
+        return try {
+            nativeSelectLegalVisualPosition(
+                current.board.concatToString(), current.whiteToMove, current.castlingMask,
+                current.epSquare, observedBoard.concatToString(), observedWhiteMask,
+                observedBlackMask, classCosts, motionHints, maxPlies
+            ).takeIf { it.length == 64 && it.all { ch -> ch in ".PNBRQKpnbrqk" } }?.toCharArray()
+        } catch (_: NullPointerException) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun matchesMoveGeometry(board: CharArray?, piece: Char, from: Int, to: Int): Boolean? {
         if (!available) return null
         val cells = board ?: CharArray(64) { '.' }
@@ -422,6 +449,20 @@ internal object RustChessCore {
         }
     }
 
+
+    @JvmStatic
+    private external fun nativeSelectLegalVisualPosition(
+        currentBoard: String,
+        whiteToMove: Boolean,
+        castlingMask: Int,
+        epSquare: Int,
+        observedBoard: String,
+        observedWhiteMask: Long,
+        observedBlackMask: Long,
+        classCosts: FloatArray,
+        motionHints: IntArray,
+        maxPlies: Int
+    ): String
 
     @JvmStatic
     private external fun nativeConfirmLiveObservation(
