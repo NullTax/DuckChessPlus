@@ -43,6 +43,7 @@ class LiveFramePacingTest {
         assertNull(CapturePlaneLayoutResolver.resolve(640, 480, 2, 1280))
         assertNull(CapturePlaneLayoutResolver.resolve(640, 480, 4, 2559))
         assertNull(CapturePlaneLayoutResolver.resolve(640, 480, 4, Int.MAX_VALUE))
+        assertNull(CapturePlaneLayoutResolver.resolve(1, 2, 4, Int.MAX_VALUE - 3))
     }
 
     @Test
