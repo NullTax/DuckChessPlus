@@ -1024,6 +1024,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         previousMotionSignatures = null
         previousMotionOccupancy = 0L
         previousMotionOrientation = orientation
+        RustChessCore.resetPieceMotionTracker()
     }
 
     private fun estimateMotionTracks(
@@ -1034,29 +1035,26 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         if (previousMotionOrientation != orientation) resetMotionTracking()
         val prior = previousMotionSignatures
         val tracks = ArrayList<PieceMotionTrack>(4)
-        if (prior != null) {
-            // The expensive 36x36 signature matching and bidirectional uniqueness checks run
-            // in Rust. Kotlin fallback preserves behavior on devices where JNI is unavailable.
-            val nativeTracks = RustChessCore.estimatePieceMotionTracks(
-                previousSignatures = prior,
-                currentSignatures = signatures,
-                previousOccupancy = previousMotionOccupancy,
-                currentOccupancy = occupiedBoard,
-                blackOrientation = orientation == "black"
-            )
-            if (nativeTracks != null) {
-                for (track in nativeTracks) {
-                    tracks.add(
-                        PieceMotionTrack(
-                            from = ChessPosition.visualIndexToSquare(track.fromVisual, orientation),
-                            to = ChessPosition.visualIndexToSquare(track.toVisual, orientation),
-                            confidence = track.confidence
-                        )
+        // Rust owns the temporal signature baseline and performs the bidirectional matching.
+        // Only this frame's signatures cross JNI; Kotlin keeps its own baseline solely for
+        // the compatibility fallback when the native library is unavailable.
+        val nativeTracks = RustChessCore.updatePieceMotionTracks(
+            currentSignatures = signatures,
+            currentOccupancy = occupiedBoard,
+            blackOrientation = orientation == "black"
+        )
+        if (nativeTracks != null) {
+            for (track in nativeTracks) {
+                tracks.add(
+                    PieceMotionTrack(
+                        from = ChessPosition.visualIndexToSquare(track.fromVisual, orientation),
+                        to = ChessPosition.visualIndexToSquare(track.toVisual, orientation),
+                        confidence = track.confidence
                     )
-                }
-            } else {
-                tracks.addAll(estimateMotionTracksKotlinFallback(prior, signatures, occupiedBoard))
+                )
             }
+        } else if (prior != null) {
+            tracks.addAll(estimateMotionTracksKotlinFallback(prior, signatures, occupiedBoard))
         }
 
         var stored = previousMotionSignatures
