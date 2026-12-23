@@ -1729,6 +1729,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
 
+        // Normal moves cannot increase either side's piece count; captures only reduce it.
+        // New-game resets are handled above. Reject phantom material before reconciliation.
+        if (!RustChessCore.canAcceptLiveTransition(trackedPosition.board, stableObservedPosition.board)) {
+            pendingConfirmFen = null
+            needsFollowUpCheck = true
+            consecutiveRejectedLiveFrames++
+            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) suppressOverlayArrowsForCleanRead()
+            requestCompositorNudge()
+            Log.w("DuckChessLive", "Rejected live board: observed material increased")
+            return
+        }
+
         val secondConfirmReady = (pendingConfirmFen != null && pendingConfirmFen == rec.boardFen)
         var res = gameTracker.reconcilePiecePlacement(
             observedBoardFen = rec.boardFen,
