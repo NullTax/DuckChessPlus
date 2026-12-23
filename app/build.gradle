@@ -32,7 +32,10 @@ android {
     // Stockfish's native Android executable must be extracted so ProcessBuilder can launch it.
     packaging {
         jniLibs {
+            // Stockfish is launched with ProcessBuilder, so Android must extract the packaged
+            // executable into the read-only nativeLibraryDir on both APK and bundle installs.
             useLegacyPackaging = true
+            useLegacyPackagingFromBundle = true
             // These executables are intentionally packaged unchanged; AGP cannot strip them.
             keepDebugSymbols += ["**/libduckchess_core.so", "**/libstockfish.so"]
         }
