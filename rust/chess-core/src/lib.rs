@@ -2559,6 +2559,66 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn rust_motion_tracker_finds_a_unique_vacated_to_filled_signature_match() {
+        let stride = VISION_SIG_STRIDE;
+        let mut previous = vec![0.0f32; 64 * stride];
+        let mut current = vec![0.0f32; 64 * stride];
+        let from_visual = 48usize;
+        let to_visual = 40usize;
+        previous[from_visual * stride..(from_visual + 1) * stride].fill(0.25);
+        current[to_visual * stride..(to_visual + 1) * stride].fill(0.25);
+        let previous_occupancy = 1u64 << 56; // visual 48 with White orientation
+        let current_occupancy = 1u64 << 48;  // visual 40 with White orientation
+
+        let tracks = estimate_piece_motion_tracks_rust(
+            &previous, &current, previous_occupancy, current_occupancy, false
+        );
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].from_visual, from_visual);
+        assert_eq!(tracks[0].to_visual, to_visual);
+        assert!(tracks[0].confidence >= 0.99);
+    }
+
+    #[test]
+    fn rust_motion_tracker_rejects_repeated_piece_ambiguity() {
+        let stride = VISION_SIG_STRIDE;
+        let mut previous = vec![0.0f32; 64 * stride];
+        let mut current = vec![0.0f32; 64 * stride];
+        for from in [48usize, 49usize] {
+            previous[from * stride..(from + 1) * stride].fill(0.25);
+        }
+        for to in [40usize, 41usize] {
+            current[to * stride..(to + 1) * stride].fill(0.25);
+        }
+        let previous_occupancy = (1u64 << 56) | (1u64 << 57);
+        let current_occupancy = (1u64 << 48) | (1u64 << 49);
+
+        let tracks = estimate_piece_motion_tracks_rust(
+            &previous, &current, previous_occupancy, current_occupancy, false
+        );
+        assert!(tracks.is_empty());
+    }
+
+    #[test]
+    fn rust_motion_tracker_maps_black_orientation_squares() {
+        let stride = VISION_SIG_STRIDE;
+        let mut previous = vec![0.0f32; 64 * stride];
+        let mut current = vec![0.0f32; 64 * stride];
+        previous[48 * stride..49 * stride].fill(0.25);
+        current[40 * stride..41 * stride].fill(0.25);
+        let previous_occupancy = 1u64 << 55; // visual 48 with Black orientation
+        let current_occupancy = 1u64 << 47;  // visual 40 with Black orientation
+
+        let tracks = estimate_piece_motion_tracks_rust(
+            &previous, &current, previous_occupancy, current_occupancy, true
+        );
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].from_visual, 48);
+        assert_eq!(tracks[0].to_visual, 40);
+    }
+
     #[test]
     fn live_confirmation_uses_the_least_confident_changed_square() {
         let current = [b'.'; 64];
