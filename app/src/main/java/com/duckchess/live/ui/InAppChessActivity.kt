@@ -368,6 +368,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         visionThread = null
         visionHandler = null
         stockfish.shutdown()
+        if (::vision.isInitialized) vision.releaseMotionTracking()
         if (!webViewDestroyed) {
             webViewDestroyed = true
             try {
