@@ -2096,6 +2096,141 @@ fn shift_search_mse_rust(a:&[f32],b:&[f32])->f32 {
     }}
     best
 }
+#[derive(Clone, Copy)]
+struct MotionTrackCandidate {
+    from_visual: usize,
+    to_visual: usize,
+    cost: f32,
+    confidence: f32,
+}
+
+fn unique_motion_candidate(
+    candidates: &[MotionTrackCandidate],
+    selected: MotionTrackCandidate,
+    compare_from: bool,
+) -> bool {
+    let mut best_cost = f32::MAX;
+    let mut second_cost = f32::MAX;
+    let mut best_matches = 0usize;
+    let mut selected_index = usize::MAX;
+    for (index, candidate) in candidates.iter().enumerate() {
+        let same_group = if compare_from {
+            candidate.from_visual == selected.from_visual
+        } else {
+            candidate.to_visual == selected.to_visual
+        };
+        if !same_group { continue; }
+        if candidate.cost < best_cost {
+            second_cost = best_cost;
+            best_cost = candidate.cost;
+            best_matches = 1;
+            selected_index = index;
+        } else if candidate.cost == best_cost {
+            best_matches += 1;
+        } else if candidate.cost < second_cost {
+            second_cost = candidate.cost;
+        }
+    }
+    // An exact tie is ambiguous even when it is shared by multiple repeated pieces.
+    if best_matches != 1 { return false; }
+    let selected_position = candidates.iter().position(|candidate|
+        candidate.from_visual == selected.from_visual &&
+        candidate.to_visual == selected.to_visual
+    );
+    if selected_position != Some(selected_index) { return false; }
+    if second_cost == f32::MAX { return true; }
+    second_cost - best_cost >= 0.008f32.max(best_cost * 0.12)
+}
+
+fn estimate_piece_motion_tracks_rust(
+    previous_signatures: &[f32],
+    current_signatures: &[f32],
+    previous_occupancy: u64,
+    current_occupancy: u64,
+    black_orientation: bool,
+) -> Vec<MotionTrackCandidate> {
+    const STRIDE: usize = VISION_SIG_STRIDE;
+    if previous_signatures.len() != 64 * STRIDE || current_signatures.len() != 64 * STRIDE {
+        return Vec::new();
+    }
+
+    let mut emptied = Vec::with_capacity(4);
+    let mut filled_or_changed = Vec::with_capacity(8);
+    for visual_index in 0..64usize {
+        let row = visual_index / 8;
+        let col = visual_index % 8;
+        let square = if black_orientation {
+            row * 8 + (7 - col)
+        } else {
+            (7 - row) * 8 + col
+        };
+        let bit = 1u64 << square;
+        let was_occupied = (previous_occupancy & bit) != 0;
+        let is_occupied = (current_occupancy & bit) != 0;
+        let start = visual_index * STRIDE;
+        let end = start + STRIDE;
+        if was_occupied && !is_occupied {
+            emptied.push(visual_index);
+        } else if is_occupied {
+            let difference = shift_search_mse_rust(
+                &previous_signatures[start..end],
+                &current_signatures[start..end],
+            );
+            if !was_occupied || difference >= 0.012 {
+                filled_or_changed.push(visual_index);
+            }
+        }
+    }
+
+    let mut candidates = Vec::with_capacity(emptied.len() * filled_or_changed.len());
+    for from_visual in emptied {
+        let from_start = from_visual * STRIDE;
+        let from_end = from_start + STRIDE;
+        for &to_visual in &filled_or_changed {
+            if from_visual == to_visual { continue; }
+            let to_start = to_visual * STRIDE;
+            let to_end = to_start + STRIDE;
+            let cost = shift_search_mse_rust(
+                &previous_signatures[from_start..from_end],
+                &current_signatures[to_start..to_end],
+            );
+            if cost.is_finite() && cost <= 0.20 {
+                let confidence = (1.0 / (1.0 + cost * 18.0)).clamp(0.0, 1.0);
+                if confidence >= 0.30 {
+                    candidates.push(MotionTrackCandidate {
+                        from_visual,
+                        to_visual,
+                        cost,
+                        confidence,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut clear_candidates: Vec<MotionTrackCandidate> = candidates.iter().copied()
+        .filter(|candidate|
+            unique_motion_candidate(&candidates, *candidate, true) &&
+            unique_motion_candidate(&candidates, *candidate, false)
+        )
+        .collect();
+    clear_candidates.sort_by(|a, b|
+        b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal)
+    );
+
+    let mut used_from = [false; 64];
+    let mut used_to = [false; 64];
+    let mut tracks = Vec::with_capacity(4);
+    for candidate in clear_candidates {
+        if used_from[candidate.from_visual] || used_to[candidate.to_visual] { continue; }
+        used_from[candidate.from_visual] = true;
+        used_to[candidate.to_visual] = true;
+        tracks.push(candidate);
+        if tracks.len() == 4 { break; }
+    }
+    tracks
+}
+
 fn masked_shift_search_mse_rust(a:&[f32],b:&[f32],mask:&[u8;1296])->f32 {
     let mut best=f32::MAX;
     for dy in -2..=2 {for dx in -2..=2 {
@@ -2295,6 +2430,72 @@ fn classify_piece_signatures_rust(
     *cache_guard=Some(next_cache);
     Some(result)
 }
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEstimatePieceMotionTracks(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    previous_signatures: JObjectArray,
+    current_signatures: JObjectArray,
+    previous_occupancy: jlong,
+    current_occupancy: jlong,
+    black_orientation: jboolean,
+) -> jintArray {
+    const STRIDE: usize = VISION_SIG_STRIDE;
+    if env.get_array_length(&previous_signatures).unwrap_or(-1) != 64 ||
+        env.get_array_length(&current_signatures).unwrap_or(-1) != 64 {
+        return std::ptr::null_mut();
+    }
+
+    let mut previous = vec![0.0f32; 64 * STRIDE];
+    let mut current = vec![0.0f32; 64 * STRIDE];
+    for index in 0..64usize {
+        let previous_object = match env.get_object_array_element(&previous_signatures, index as i32) {
+            Ok(value) => value,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let current_object = match env.get_object_array_element(&current_signatures, index as i32) {
+            Ok(value) => value,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let previous_array = JFloatArray::from(previous_object);
+        let current_array = JFloatArray::from(current_object);
+        if env.get_array_length(&previous_array).unwrap_or(-1) as usize != STRIDE ||
+            env.get_array_length(&current_array).unwrap_or(-1) as usize != STRIDE {
+            return std::ptr::null_mut();
+        }
+        let offset = index * STRIDE;
+        if env.get_float_array_region(&previous_array, 0, &mut previous[offset..offset + STRIDE]).is_err() ||
+            env.get_float_array_region(&current_array, 0, &mut current[offset..offset + STRIDE]).is_err() {
+            return std::ptr::null_mut();
+        }
+    }
+
+    let tracks = estimate_piece_motion_tracks_rust(
+        &previous,
+        &current,
+        previous_occupancy as u64,
+        current_occupancy as u64,
+        black_orientation == JNI_TRUE,
+    );
+    // [count, from0, to0, confidenceBits0, ...] — fixed size keeps JNI decoding simple.
+    let mut values = [0i32; 13];
+    values[0] = tracks.len() as i32;
+    for (index, track) in tracks.iter().enumerate() {
+        let offset = 1 + index * 3;
+        values[offset] = track.from_visual as i32;
+        values[offset + 1] = track.to_visual as i32;
+        values[offset + 2] = track.confidence.to_bits() as i32;
+    }
+    let output = match env.new_int_array(values.len() as i32) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_int_array_region(&output, 0, &values).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyPieceSignatures(
     env:JNIEnv<'_>,_class:JClass,signatures:JFloatArray,class_codes:JIntArray,counts:JIntArray,
