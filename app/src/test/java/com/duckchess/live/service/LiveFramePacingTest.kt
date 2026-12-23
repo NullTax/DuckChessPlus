@@ -27,6 +27,13 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun adaptiveUrgencyUsesFollowUpGapOnlyDuringItsWindow() {
+        assertTrue(LiveFramePacing.shouldUseFollowUpGap(false, 1500L, 1200L))
+        assertFalse(LiveFramePacing.shouldUseFollowUpGap(false, 1500L, 1500L))
+        assertTrue(LiveFramePacing.shouldUseFollowUpGap(true, 0L, 1500L))
+    }
+
+    @Test
     fun stalledFollowUpRequestsBoundedRedraws() {
         assertFalse(LiveFramePacing.isRedrawDue(1100L, 1000L, 0L))
         assertTrue(LiveFramePacing.isRedrawDue(1120L, 1000L, 0L))

@@ -200,6 +200,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var premoveQueuedSinceMs = 0L
     private var liveFrameVerifyCounter = 0
     private var lastLiveRecognitionMs = 0L
+    private var adaptiveRecognitionUntilMs = 0L
     private var lastFollowUpNudgeMs = 0L
     private var lastProcessedLiveFrameSequence = 0L
     private var needsFollowUpCheck = false
@@ -1030,23 +1031,32 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         // This lets the preview react before the board has been completely still.
                         staticSinceMs = now
                         val waitMs = recognizeLatestFrame(bmp, curThumb, now)
-                        nextDelay = if (waitMs > 0L) waitMs else if (needsFollowUpCheck) 12L else 20L
+                        val urgent = LiveFramePacing.shouldUseFollowUpGap(
+                            needsFollowUpCheck, adaptiveRecognitionUntilMs, now
+                        )
+                        nextDelay = if (waitMs > 0L) waitMs else if (urgent) 12L else 20L
                     } else {
                         // Board is 100% stationary!
                         val prevEval = lastEvaluatedThumb
                         val deltaFromEvaluated = if (prevEval != null) maxSquareDiff48(prevEval, curThumb) else 999f
                         val isGameOver = gameTracker.position.isGameOver()
                         val heartbeatDue = currentSuggestions.isEmpty() && !isGameOver && (now - lastHeartbeatMs) >= 600L
+                        val adaptiveUrgent = LiveFramePacing.shouldUseFollowUpGap(
+                            needsFollowUpCheck, adaptiveRecognitionUntilMs, now
+                        )
 
-                        if (deltaFromEvaluated > 1.25f || needsFollowUpCheck || heartbeatDue) {
+                        if (deltaFromEvaluated > 1.25f || adaptiveUrgent || heartbeatDue) {
                             if (deltaFromEvaluated > 4.0f && !arrowsTemporarilySuppressed) {
                                 arrowSuppressedOnceForCurrentMove = false
                             }
                             val waitMs = recognizeLatestFrame(bmp, curThumb, now)
+                            val urgentAfterFrame = LiveFramePacing.shouldUseFollowUpGap(
+                                needsFollowUpCheck, adaptiveRecognitionUntilMs, now
+                            )
                             nextDelay = when {
                                 modalOccludedActive -> 750L
                                 waitMs > 0L -> waitMs
-                                needsFollowUpCheck -> 12L
+                                urgentAfterFrame -> 12L
                                 gameTracker.position.isGameOver() -> 380L
                                 else -> 20L
                             }
@@ -1131,6 +1141,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         holdingPieceSinceMs = 0L
         premoveQueuedSinceMs = 0L
         needsFollowUpCheck = false
+        adaptiveRecognitionUntilMs = 0L
         arrowsTemporarilySuppressed = false
         arrowSuppressedOnceForCurrentMove = false
         rejectedWithArrowsCount = 0
@@ -1554,16 +1565,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun recognizeLatestFrame(bmp: Bitmap, curThumb: IntArray, nowMs: Long): Long {
         if (LiveFramePacing.hasUnprocessedFrame(latestFrameSequence, lastProcessedLiveFrameSequence)) {
-            val waitMs = LiveFramePacing.remainingGapMs(nowMs, lastLiveRecognitionMs, needsFollowUpCheck)
+            val urgent = LiveFramePacing.shouldUseFollowUpGap(
+                needsFollowUpCheck, adaptiveRecognitionUntilMs, nowMs
+            )
+            val waitMs = LiveFramePacing.remainingGapMs(nowMs, lastLiveRecognitionMs, urgent)
             if (waitMs == 0L) {
                 lastLiveRecognitionMs = nowMs
                 handleLiveFrame(bmp, curThumb, nowMs, latestFrameSequence, latestFrameTimestampNs)
             }
             return waitMs
         }
-        if (needsFollowUpCheck &&
-            LiveFramePacing.isRedrawDue(nowMs, lastLiveRecognitionMs, lastFollowUpNudgeMs)
-        ) {
+        val urgent = LiveFramePacing.shouldUseFollowUpGap(
+            needsFollowUpCheck, adaptiveRecognitionUntilMs, nowMs
+        )
+        if (urgent && LiveFramePacing.isRedrawDue(nowMs, lastLiveRecognitionMs, lastFollowUpNudgeMs)) {
             lastFollowUpNudgeMs = nowMs
             requestCompositorNudge()
         }
@@ -1608,7 +1623,35 @@ class LiveAnalyzerService : Service(), SettingsListener {
             region.size
         )
         val activeMask = if (arrowsTemporarilySuppressed) null else currentArrowMask
-        val rec = vision.recognize(canonical, activeMask)
+        val rawRecognition = vision.recognize(canonical, activeMask)
+        val trackedPosition = gameTracker.position
+        val currentBoardForConfidence = trackedPosition.board
+        val uncertainChangedSquares = (0 until 64).count { visualIndex ->
+            val square = ChessPosition.visualIndexToSquare(visualIndex, vision.orientation)
+            val changed = currentBoardForConfidence[square] != rawRecognition.labels[visualIndex]
+            val candidates = rawRecognition.squareHypotheses.getOrNull(visualIndex).orEmpty()
+            changed && candidates.any { candidate ->
+                candidate.piece != rawRecognition.labels[visualIndex] && candidate.relativeGap <= 0.85f
+            }
+        }
+        // Avoid running legal-path search on every animation/transient frame. It is reserved for
+        // changed squares where the visual classifier actually retained a plausible alternative.
+        val rec = if (uncertainChangedSquares > 0) {
+            vision.selectLegalContinuation(rawRecognition, trackedPosition, maxPlies = 2)
+        } else {
+            rawRecognition
+        }
+        if (rec.legalCorrectionApplied || rec.motionTracks.any { it.confidence >= 0.35f } ||
+            uncertainChangedSquares > 0
+        ) {
+            adaptiveRecognitionUntilMs = max(adaptiveRecognitionUntilMs, nowMs + 420L)
+        }
+        if (rec.legalCorrectionApplied) {
+            Log.i(
+                "DuckChessLive",
+                "Rust predictive visual tracker resolved an ambiguous board label; motionTracks=${rec.motionTracks.size}, cacheHits=${rec.classifierCacheHits}"
+            )
+        }
 
         // Rust-backed structural gate for EVERY live observation, not only initial sync.
         // Never let an impossible/noisy recognition advance the authoritative game state
@@ -1631,7 +1674,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // Shared Rust core applies changed-square confidence, orientation mapping
         // and independent-frame confirmation identically for every thinking level.
         val stableObservedPosition = observedPosition ?: return
-        val trackedPosition = gameTracker.position
         val observation = RustChessCore.evaluateLiveObservation(
             frameSequence = frameSequence,
             captureTimestampNs = frameTimestampNs,

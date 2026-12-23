@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.16-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.17-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,16 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v2.17
+
+- **Predictive legal visual tracking:** Rust compares noisy board readings against legal one- and two-ply continuations from the last trusted position. It scores each candidate using per-square piece-class distances, occupancy/color masks, and motion hints. Exact legal observations are left unchanged; visually decisive contradictions are rejected rather than forced into a legal-looking board.
+- **Special-move-aware position prediction:** Candidate generation uses the existing Rust legal move and position-state routines, preserving capture, castling, en passant, promotion, castling-rights, and en-passant-square behavior. The existing Kotlin game-state tracker remains the final commit authority and retains its lifted-piece/premove safeguards.
+- **Three-way piece hypotheses:** Recognition now retains the three strongest available piece-class matches and their visual distance margins for each square. Rust can use that evidence to resolve an ambiguous label without replacing the complete visual classifier with move legality alone.
+- **Changed-square classification reuse:** Rust caches a square's previous classification when its local visual signature, theme prototypes, orientation, occupancy/color state, and local mask still match. The board is still scanned every recognition pass; cached squares avoid repeating expensive prototype comparisons while changed squares are reclassified.
+- **Motion-aware evidence:** A temporal signature tracker compares newly occupied or visually changed squares with recently vacated squares. Its top movement matches are supplemental hints for legal-position scoring, never standalone proof of a move.
+- **Adaptive live processing:** A detected motion match, ambiguous changed square, or legal visual correction temporarily requests the existing faster follow-up recognition cadence. Stable boards return to the normal cadence, and Android ImageReader capture/lifecycle remains in Kotlin.
+- **Rust-first tracking boundary:** Legal continuation search, candidate scoring, and per-square classification reuse run in the Rust core. Kotlin continues to own Android screen capture, service lifecycle, overlay rendering, and the established final game-state commit flow.
 
 ## New in v2.16
 

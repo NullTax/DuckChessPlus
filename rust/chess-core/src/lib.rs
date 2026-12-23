@@ -1423,6 +1423,164 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFindExa
     out.into_raw()
 }
 
+fn score_legal_visual_candidate(
+    candidate: &[u8; 64],
+    observed: &[u8],
+    white_mask: u64,
+    black_mask: u64,
+    costs: &[f32],
+) -> Option<f32> {
+    if costs.len() != 64 * RECOGNITION_CLASSES.len() || white_mask & black_mask != 0 {
+        return None;
+    }
+    let occupied = white_mask | black_mask;
+    let mut changed = 0usize;
+    let mut score = 0.0f32;
+    for square in 0..64 {
+        let expected = candidate[square];
+        if expected != observed[square] { changed += 1; }
+        let bit = 1u64 << square;
+        let is_occupied = occupied & bit != 0;
+        let observed_piece = observed[square];
+        // Occupancy/color evidence and the raw piece labels must agree before any correction.
+        if (observed_piece != b'.') != is_occupied { return None; }
+        if observed_piece != b'.' &&
+            (white_mask & bit != 0) != observed_piece.is_ascii_uppercase() {
+            return None;
+        }
+        if expected == b'.' {
+            if is_occupied { return None; }
+            continue;
+        }
+        if !is_occupied { return None; }
+        let white_piece = expected.is_ascii_uppercase();
+        if (white_mask & bit != 0) != white_piece { return None; }
+        let class = class_index(expected)?;
+        let expected_cost = costs[square * 13 + class];
+        if !expected_cost.is_finite() || expected_cost >= f32::MAX / 2.0 { return None; }
+        let mut best_cost = f32::MAX;
+        for class_slot in 1..13 {
+            let piece = RECOGNITION_CLASSES[class_slot];
+            if piece.is_ascii_uppercase() != white_piece { continue; }
+            let cost = costs[square * 13 + class_slot];
+            if cost.is_finite() && cost < best_cost { best_cost = cost; }
+        }
+        if best_cost >= f32::MAX / 2.0 { return None; }
+        let relative_gap = (expected_cost - best_cost).max(0.0) / (best_cost.abs() + 0.02);
+        // A legal continuation may resolve a genuinely ambiguous piece class, but it must
+        // never override a visually decisive classification.
+        if expected != observed[square] && relative_gap > 0.85 { return None; }
+        score += relative_gap.min(4.0);
+    }
+    if changed == 0 || changed > 8 { return None; }
+    let mean_gap = score / changed as f32;
+    if mean_gap > 0.70 { return None; }
+    Some(mean_gap + changed as f32 * 0.005)
+}
+
+fn select_legal_visual_position(
+    board: &[u8],
+    white: bool,
+    castle: i32,
+    ep: i32,
+    observed: &[u8],
+    white_mask: u64,
+    black_mask: u64,
+    costs: &[f32],
+    motion_hints: &[i32],
+    max_plies: usize,
+) -> Option<[u8; 64]> {
+    if board.len() != 64 || observed.len() != 64 || costs.len() != 64 * 13 ||
+       !board.iter().all(|p| b".PNBRQKpnbrqk".contains(p)) ||
+       !observed.iter().all(|p| b".PNBRQKpnbrqk".contains(p)) ||
+       white_mask & black_mask != 0 || motion_hints.len() % 3 != 0 {
+        return None;
+    }
+    if board == observed { return None; }
+    // Preserve a visually exact observation whenever the legal path search can explain it.
+    if !find_exact_paths(board, white, castle, ep, observed, max_plies).is_empty() {
+        return None;
+    }
+    let mut current = [b'.'; 64];
+    current.copy_from_slice(board);
+    let mut frontier = vec![ExactSearchNode {
+        board: current, white, castle, ep, moves: Vec::new()
+    }];
+    let mut best: Option<(f32, [u8; 64])> = None;
+    let depth_limit = max_plies.clamp(1, 2);
+    for depth in 1..=depth_limit {
+        let mut next = Vec::<ExactSearchNode>::with_capacity(1024);
+        for parent in frontier.iter() {
+            for mv in legal_moves(&parent.board, parent.white, parent.castle, parent.ep) {
+                let Some((next_board, next_white, next_castle, next_ep, _, _)) =
+                    apply_position_move(&parent.board, parent.white, parent.castle, parent.ep,
+                        0, 1, mv.0, mv.1, mv.2) else { continue; };
+                if next_board.as_slice() == observed { return None; }
+                let mut path = parent.moves.clone();
+                path.push(mv);
+                if let Some(mut score) = score_legal_visual_candidate(
+                    &next_board, observed,
+                    white_mask, black_mask, costs
+                ) {
+                    let mut motion_bonus = 0.0f32;
+                    for (from, to, _) in path.iter() {
+                        for hint in motion_hints.chunks_exact(3) {
+                            if hint[0] == *from as i32 && hint[1] == *to as i32 {
+                                motion_bonus = motion_bonus.max((hint[2].clamp(0, 1000) as f32 / 1000.0) * 0.08);
+                            }
+                        }
+                    }
+                    score += (depth.saturating_sub(1) as f32) * 0.04;
+                    score = (score - motion_bonus).max(0.0);
+                    if best.as_ref().map_or(true, |(best_score, _)| score < *best_score) {
+                        best = Some((score, next_board));
+                    }
+                }
+                if depth < depth_limit && next.len() < 4500 {
+                    next.push(ExactSearchNode {
+                        board: next_board, white: next_white, castle: next_castle,
+                        ep: next_ep, moves: path
+                    });
+                }
+            }
+        }
+        frontier = next;
+        if frontier.is_empty() { break; }
+    }
+    best.map(|(_, board)| board)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSelectLegalVisualPosition(
+    mut env: JNIEnv<'_>, _class: JClass,
+    current_board: JString, white_to_move: jboolean, castling: jint, ep_square: jint,
+    observed_board: JString, white_mask: jlong, black_mask: jlong,
+    class_costs: JFloatArray, motion_hints: JIntArray, max_plies: jint,
+) -> jstring {
+    let current: String = match env.get_string(&current_board) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let observed: String = match env.get_string(&observed_board) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    if current.len() != 64 || observed.len() != 64 ||
+       env.get_array_length(&class_costs).unwrap_or(-1) != 64 * 13 {
+        return std::ptr::null_mut();
+    }
+    let hint_len = env.get_array_length(&motion_hints).unwrap_or(-1);
+    if hint_len < 0 || hint_len > 12 || hint_len % 3 != 0 { return std::ptr::null_mut(); }
+    let mut costs = vec![f32::MAX; 64 * 13];
+    let mut hints = vec![0i32; hint_len as usize];
+    if env.get_float_array_region(&class_costs, 0, &mut costs).is_err() ||
+       (!hints.is_empty() && env.get_int_array_region(&motion_hints, 0, &mut hints).is_err()) {
+        return std::ptr::null_mut();
+    }
+    let Some(selected) = select_legal_visual_position(
+        current.as_bytes(), white_to_move == JNI_TRUE, castling, ep_square,
+        observed.as_bytes(), white_mask as u64, black_mask as u64,
+        &costs, &hints, max_plies.max(1) as usize
+    ) else { return std::ptr::null_mut(); };
+    match std::str::from_utf8(&selected) {
+        Ok(value) => match env.new_string(value) { Ok(output) => output.into_raw(), Err(_) => std::ptr::null_mut() },
+        Err(_) => std::ptr::null_mut(),
+    }
+}
 
 const VISION_BOARD_SIZE:usize=384;
 const VISION_STEP:usize=48;
@@ -1923,6 +2081,67 @@ fn masked_shift_search_mse_rust(a:&[f32],b:&[f32],mask:&[u8;1296])->f32 {
 }
 const AMBIGUOUS_MARGIN:f32=0.08;
 const AMBIGUOUS_CONFIDENCE:f32=0.5;
+#[derive(Clone)]
+struct CachedPieceSquare {
+    key: u64,
+    label: u8,
+    confidence: f32,
+    distances: [f32; 13],
+}
+impl Default for CachedPieceSquare {
+    fn default() -> Self {
+        Self { key: 0, label: 0, confidence: 0.0, distances: [f32::MAX; 13] }
+    }
+}
+#[derive(Clone)]
+struct PieceClassificationCache {
+    model_key: u64,
+    squares: [CachedPieceSquare; 64],
+}
+static PIECE_CLASSIFICATION_CACHE: OnceLock<Mutex<Option<PieceClassificationCache>>> = OnceLock::new();
+
+fn cache_hash(mut hash: u64, value: u64) -> u64 {
+    hash ^= value;
+    hash.wrapping_mul(1099511628211)
+}
+fn classifier_model_key(codes: &[i32], counts: &[i32], prototypes: &[f32]) -> u64 {
+    let mut hash = 1469598103934665603u64;
+    for value in codes.iter().chain(counts.iter()) {
+        hash = cache_hash(hash, *value as u32 as u64);
+    }
+    for value in prototypes {
+        hash = cache_hash(hash, value.to_bits() as u64);
+    }
+    hash
+}
+fn classifier_square_key(
+    model_key: u64, signature: &[f32], mask: &[u8], visual_index: usize, square: usize,
+    white_bb: u64, black_bb: u64, occupied_bb: u64,
+    black_orientation: bool, mask_allowed: bool,
+) -> u64 {
+    let mut hash = cache_hash(model_key, visual_index as u64);
+    hash = cache_hash(hash, square as u64);
+    let bit = 1u64 << square;
+    let state = ((white_bb & bit != 0) as u64)
+        | (((black_bb & bit != 0) as u64) << 1)
+        | (((occupied_bb & bit != 0) as u64) << 2)
+        | ((black_orientation as u64) << 3)
+        | ((mask_allowed as u64) << 4)
+        | (((occupied_bb == 0) as u64) << 5);
+    hash = cache_hash(hash, state);
+    for value in signature { hash = cache_hash(hash, value.to_bits() as u64); }
+    if !mask.is_empty() {
+        let y0 = (visual_index / 8) * 48;
+        let x0 = (visual_index % 8) * 48;
+        for y in y0..y0 + 48 {
+            for x in x0..x0 + 48 {
+                hash = cache_hash(hash, mask[y * 384 + x] as u64);
+            }
+        }
+    }
+    hash
+}
+
 fn classify_piece_signatures_rust(
     signatures:&[f32],class_codes:&[i32],counts:&[i32],prototypes:&[f32],
     mask:&[u8],white_bb:u64,black_bb:u64,occ_bb:u64,black_orientation:bool,mask_allowed:bool
@@ -1942,12 +2161,39 @@ fn classify_piece_signatures_rust(
         if ch!=b'.'&&ch.is_ascii_uppercase(){white.push(*c);}
         else if ch!=b'.'&&ch.is_ascii_lowercase(){black.push(*c);}
     }
-    let mut result=vec![0.0f32;1+64+64+64*13];
-    result[1+64+64..].fill(f32::MAX);
+    let model_key = classifier_model_key(class_codes, counts, prototypes);
+    let cache = PIECE_CLASSIFICATION_CACHE.get_or_init(|| Mutex::new(None));
+    let mut cache_guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous = cache_guard.as_ref()
+        .filter(|entry| entry.model_key == model_key)
+        .cloned();
+    let mut next_cache = PieceClassificationCache {
+        model_key,
+        squares: std::array::from_fn(|_| CachedPieceSquare::default()),
+    };
+    let mut result=vec![0.0f32;1+64+64+64*13+1];
+    result[1+64+64..1+64+64+64*13].fill(f32::MAX);
     let mut conf_sum=0.0f32;
+    let mut cache_hits=0usize;
     for vis in 0..64 {
         let row=vis/8;let col=vis%8;
         let sq=if black_orientation {row*8+(7-col)} else {(7-row)*8+col};
+        let signature=&signatures[vis*SIG_LEN..(vis+1)*SIG_LEN];
+        let key=classifier_square_key(model_key,signature,mask,vis,sq,white_bb,black_bb,occ_bb,black_orientation,mask_allowed);
+        if let Some(previous_cache)=previous.as_ref() {
+            let entry=&previous_cache.squares[vis];
+            if entry.label!=0 && entry.key==key {
+                result[1+vis]=entry.label as f32;
+                result[1+64+vis]=entry.confidence;
+                let offset=1+64+64+vis*13;
+                result[offset..offset+13].copy_from_slice(&entry.distances);
+                conf_sum+=entry.confidence;
+                next_cache.squares[vis]=entry.clone();
+                cache_hits+=1;
+                continue;
+            }
+        }
+
         let bit=1u64<<sq;
         let mask_frac=if mask.is_empty(){0.0}else{square_mask_fraction_rust(mask,vis)};
         let candidates:Vec<usize>;
@@ -1958,54 +2204,57 @@ fn classify_piece_signatures_rust(
         } else {
             (occ_bb&bit)==0
         };
+        let mut label=b'.';
+        let mut confidence=0.0f32;
+        let mut distances=[f32::MAX;13];
         if empty_gate {
-            result[1+vis]=b'.' as u8 as f32;
-            let empty_conf=if mask_allowed{0.94}else{0.8};
-            result[1+64+vis]=empty_conf;
-            conf_sum+=empty_conf;
-            continue;
-        }
-        if restrict_to_army {
-            if (white_bb&bit)!=0&&!white.is_empty(){candidates=white.clone();use_mask=mask_allowed;}
-            else if (black_bb&bit)!=0&&!black.is_empty(){candidates=black.clone();use_mask=mask_allowed;}
-            else{candidates=all.clone();}
-        } else {candidates=all.clone();}
-        let mask36=if mask_allowed&&use_mask&&!mask.is_empty()&&mask_frac>=0.08&&mask_frac<=0.88 {
-            Some(build_mask36_rust(mask,vis))
-        } else {None};
-        let a=&signatures[vis*SIG_LEN..(vis+1)*SIG_LEN];
-        let(mut best_class,mut best_dist,mut second_dist)=(b'.' as u8 as f32,f32::MAX,f32::MAX);
-        for c in candidates {
-            let base=c*MAX_PER*SIG_LEN;
-            let mut class_min=f32::MAX;
-            for proto_i in 0..counts[c] as usize {
-                let start=base+proto_i*SIG_LEN;
-                let p=&prototypes[start..start+SIG_LEN];
-                let d=if let Some(ref m)=mask36{masked_shift_search_mse_rust(a,p,m)}else{shift_search_mse_rust(a,p)};
-                if d<class_min{class_min=d;}
-            }
-            let label=class_codes[c] as u8;
-            if label!=b'.' {
-                result[1+64+64+vis*13+c]=class_min;
-            }
-            if class_min<best_dist {
-                second_dist=best_dist;best_dist=class_min;best_class=label as f32;
-            } else if class_min<second_dist {second_dist=class_min;}
-        }
-        result[1+vis]=best_class;
-        let margin=if second_dist>1e-6&&second_dist<f32::MAX{((second_dist-best_dist)/second_dist).max(0.0)}else{1.0};
-        let absolute=1.0/(1.0+best_dist*12.0);
-        let confidence=if mask_allowed {
-            (0.7*margin+0.3*absolute).clamp(0.0,1.0)
-        } else if second_dist<f32::MAX&&margin<AMBIGUOUS_MARGIN {
-            (1.0/(1.0+best_dist*10.0)).clamp(0.0,AMBIGUOUS_CONFIDENCE)
+            confidence=if mask_allowed{0.94}else{0.8};
         } else {
-            (1.0/(1.0+best_dist*10.0)).clamp(0.0,1.0)
-        };
+            if restrict_to_army {
+                if (white_bb&bit)!=0&&!white.is_empty(){candidates=white.clone();use_mask=mask_allowed;}
+                else if (black_bb&bit)!=0&&!black.is_empty(){candidates=black.clone();use_mask=mask_allowed;}
+                else{candidates=all.clone();}
+            } else {candidates=all.clone();}
+            let mask36=if mask_allowed&&use_mask&&!mask.is_empty()&&mask_frac>=0.08&&mask_frac<=0.88 {
+                Some(build_mask36_rust(mask,vis))
+            } else {None};
+            let(mut best_class,mut best_dist,mut second_dist)=(b'.',f32::MAX,f32::MAX);
+            for c in candidates {
+                let base=c*MAX_PER*SIG_LEN;
+                let mut class_min=f32::MAX;
+                for proto_i in 0..counts[c] as usize {
+                    let start=base+proto_i*SIG_LEN;
+                    let p=&prototypes[start..start+SIG_LEN];
+                    let d=if let Some(ref m)=mask36{masked_shift_search_mse_rust(signature,p,m)}else{shift_search_mse_rust(signature,p)};
+                    if d<class_min{class_min=d;}
+                }
+                let candidate_label=class_codes[c] as u8;
+                if candidate_label!=b'.' { distances[c]=class_min; }
+                if class_min<best_dist {
+                    second_dist=best_dist;best_dist=class_min;best_class=candidate_label;
+                } else if class_min<second_dist {second_dist=class_min;}
+            }
+            label=best_class;
+            let margin=if second_dist>1e-6&&second_dist<f32::MAX{((second_dist-best_dist)/second_dist).max(0.0)}else{1.0};
+            let absolute=1.0/(1.0+best_dist*12.0);
+            confidence=if mask_allowed {
+                (0.7*margin+0.3*absolute).clamp(0.0,1.0)
+            } else if second_dist<f32::MAX&&margin<AMBIGUOUS_MARGIN {
+                (1.0/(1.0+best_dist*10.0)).clamp(0.0,AMBIGUOUS_CONFIDENCE)
+            } else {
+                (1.0/(1.0+best_dist*10.0)).clamp(0.0,1.0)
+            };
+        }
+        result[1+vis]=label as f32;
         result[1+64+vis]=confidence;
+        let offset=1+64+64+vis*13;
+        result[offset..offset+13].copy_from_slice(&distances);
         conf_sum+=confidence;
+        next_cache.squares[vis]=CachedPieceSquare { key, label, confidence, distances };
     }
     result[0]=conf_sum;
+    result[1+64+64+64*13]=cache_hits as f32;
+    *cache_guard=Some(next_cache);
     Some(result)
 }
 #[no_mangle]
@@ -2037,6 +2286,12 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
 
 #[cfg(test)]
 mod tests {
+    struct ChessPositionForTest;
+    impl ChessPositionForTest {
+        fn start_board() -> [u8; 64] {
+            *b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr"
+        }
+    }
     fn uncalibrated_confidence(first: f32, second: f32) -> f32 {
         let length = 2592;
         let signatures = vec![0.0f32; 64 * length];
@@ -2132,6 +2387,125 @@ mod tests {
         assert_eq!(gate.observe(1, 100, "old", "new", 2), 0);
         assert_eq!(gate.observe(2, 1_000_000_101, "old", "new", 2), 0);
         assert_eq!(gate.observe(3, 1_000_000_201, "old", "new", 2), 1);
+    }
+
+    fn position_masks(board: &[u8; 64]) -> (u64, u64) {
+        let mut white = 0u64;
+        let mut black = 0u64;
+        for (square, piece) in board.iter().copied().enumerate() {
+            if piece == b'.' { continue; }
+            if piece.is_ascii_uppercase() { white |= 1u64 << square; }
+            else { black |= 1u64 << square; }
+        }
+        (white, black)
+    }
+
+    fn class_costs_for(board: &[u8; 64], ambiguous_square: Option<(usize, u8, f32)>) -> Vec<f32> {
+        let mut costs = vec![f32::MAX; 64 * 13];
+        for square in 0..64 {
+            let piece = board[square];
+            if piece == b'.' { continue; }
+            let index = super::class_index(piece).unwrap();
+            costs[square * 13 + index] = 0.020;
+        }
+        if let Some((square, alternate, alternate_cost)) = ambiguous_square {
+            let alternate_index = super::class_index(alternate).unwrap();
+            costs[square * 13 + alternate_index] = alternate_cost;
+        }
+        costs
+    }
+
+    #[test]
+    fn legal_visual_tracker_repairs_ambiguous_piece_using_move_legality() {
+        let current = ChessPositionForTest::start_board();
+        let mut expected = current;
+        expected[12] = b'.'; // e2
+        expected[28] = b'P'; // e4
+        let mut observed = expected;
+        observed[28] = b'N'; // visually ambiguous: recognizer's top class is wrong
+        let (white, black) = position_masks(&expected);
+        let costs = class_costs_for(&expected, Some((28, b'N', 0.019)));
+        let selected = super::select_legal_visual_position(
+            &current, true, 15, -1, &observed, white, black, &costs,
+            &[12, 28, 950], 2
+        ).expect("legal e2-e4 should resolve the ambiguous destination piece");
+        assert_eq!(selected, expected);
+    }
+
+    #[test]
+    fn legal_visual_tracker_does_not_override_a_decisive_visual_class() {
+        let current = ChessPositionForTest::start_board();
+        let mut expected = current;
+        expected[12] = b'.';
+        expected[28] = b'P';
+        let mut observed = expected;
+        observed[28] = b'N';
+        let (white, black) = position_masks(&expected);
+        // N is overwhelmingly more likely than P, so move legality cannot force a relabel.
+        let costs = class_costs_for(&expected, Some((28, b'N', 0.001)));
+        let mut decisive = costs.clone();
+        decisive[28 * 13 + super::class_index(b'P').unwrap()] = 0.50;
+        decisive[28 * 13 + super::class_index(b'N').unwrap()] = 0.001;
+        assert!(super::select_legal_visual_position(
+            &current, true, 15, -1, &observed, white, black, &decisive, &[12, 28, 1000], 2
+        ).is_none());
+    }
+
+    #[test]
+    fn legal_visual_tracker_does_not_force_an_illegal_teleport() {
+        let current = ChessPositionForTest::start_board();
+        let mut observed = current;
+        observed[8] = b'.';
+        observed[40] = b'P'; // a2 -> a6 is not a legal move
+        let (white, black) = position_masks(&observed);
+        let costs = class_costs_for(&observed, None);
+        assert!(super::select_legal_visual_position(
+            &current, true, 15, -1, &observed, white, black, &costs, &[], 2
+        ).is_none());
+    }
+
+    #[test]
+    fn legal_path_search_covers_special_moves() {
+        // White kingside castling.
+        let mut castle = [b'.'; 64];
+        castle[4] = b'K'; castle[7] = b'R'; castle[60] = b'k';
+        let mut castle_after = castle;
+        castle_after[4] = b'.'; castle_after[7] = b'.';
+        castle_after[6] = b'K'; castle_after[5] = b'R';
+        assert!(!super::find_exact_paths(&castle, true, 1, -1, &castle_after, 1).is_empty());
+
+        // A normal capture removes the captured unit from the destination square.
+        let mut capture = [b'.'; 64];
+        capture[4] = b'K'; capture[60] = b'k'; capture[0] = b'R'; capture[56] = b'n';
+        let mut captured = capture;
+        captured[0] = b'.'; captured[56] = b'R';
+        assert!(!super::find_exact_paths(&capture, true, 0, -1, &captured, 1).is_empty());
+
+        // En passant: e5xd6 removes the pawn from d5.
+        let mut ep = [b'.'; 64];
+        ep[4] = b'K'; ep[60] = b'k'; ep[36] = b'P'; ep[35] = b'p';
+        let mut ep_after = ep;
+        ep_after[36] = b'.'; ep_after[43] = b'P'; ep_after[35] = b'.';
+        assert!(!super::find_exact_paths(&ep, true, 0, 43, &ep_after, 1).is_empty());
+
+        // Promotion is represented as a legal move to the back rank.
+        let mut promotion = [b'.'; 64];
+        promotion[4] = b'K'; promotion[60] = b'k'; promotion[48] = b'P';
+        let mut promoted = promotion;
+        promoted[48] = b'.'; promoted[56] = b'Q';
+        assert!(!super::find_exact_paths(&promotion, true, 0, -1, &promoted, 1).is_empty());
+    }
+
+    #[test]
+    fn classifier_cache_key_changes_with_visual_evidence() {
+        let model = 123u64;
+        let a = vec![0.1f32; 2592];
+        let b = vec![0.2f32; 2592];
+        let first = super::classifier_square_key(model, &a, &[], 0, 0, 1, 0, 1, false, false);
+        let same = super::classifier_square_key(model, &a, &[], 0, 0, 1, 0, 1, false, false);
+        let changed = super::classifier_square_key(model, &b, &[], 0, 0, 1, 0, 1, false, false);
+        assert_eq!(first, same);
+        assert_ne!(first, changed);
     }
 
     #[test]
@@ -2378,7 +2752,7 @@ mod tests {
         }
         let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false,true).unwrap();
         assert_eq!(result[1],b'P' as u8 as f32);
-        assert_eq!(result.len(),1+64+64+64*13);
+        assert_eq!(result.len(),1+64+64+64*13+1);
     }
 
 
