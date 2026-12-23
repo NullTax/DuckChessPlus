@@ -1,5 +1,5 @@
 use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
-use jni::sys::{jboolean, jint, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::{Mutex, OnceLock};
 
@@ -70,32 +70,61 @@ fn live_observation_gate() -> &'static Mutex<LiveBoardObservationGate> {
     GATE.get_or_init(|| Mutex::new(LiveBoardObservationGate::default()))
 }
 
+fn live_confirmation_requirements(
+    current_board: &[u8],
+    observed_board: &[u8],
+    square_confidences: &[f32],
+    overall_confidence: f32,
+    black_orientation: bool,
+) -> Option<(u32, f32, u32)> {
+    if current_board.len() != 64 || observed_board.len() != 64 || square_confidences.len() != 64 {
+        return None;
+    }
+    let mut changed_squares = 0u32;
+    let mut min_changed_confidence = 1.0f32;
+    for visual_index in 0..64usize {
+        let row = visual_index / 8;
+        let col = visual_index % 8;
+        let square = if black_orientation { row * 8 + (7 - col) } else { (7 - row) * 8 + col };
+        if current_board[square] != observed_board[square] {
+            changed_squares += 1;
+            let confidence = square_confidences[visual_index];
+            let safe = if confidence.is_finite() { confidence.clamp(0.0, 1.0) } else { 0.0 };
+            min_changed_confidence = min_changed_confidence.min(safe);
+        }
+    }
+    let safe_overall = if overall_confidence.is_finite() { overall_confidence.clamp(0.0, 1.0) } else { 0.0 };
+    if changed_squares == 0 { min_changed_confidence = safe_overall; }
+    let required_frames = if safe_overall >= 0.72 && min_changed_confidence >= 0.70 { 2 } else { 3 };
+    Some((changed_squares, min_changed_confidence, required_frames))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeConfirmLiveObservation(
     mut env: JNIEnv<'_>,
     _class: JClass,
     frame_sequence: jlong,
     capture_timestamp_ns: jlong,
-    current_board_fen: JString,
-    observed_board_fen: JString,
-    required_frames: jint,
-) -> jint {
-    let current: String = match env.get_string(&current_board_fen) {
-        Ok(value) => value.into(),
-        Err(_) => return -2,
-    };
-    let observed: String = match env.get_string(&observed_board_fen) {
-        Ok(value) => value.into(),
-        Err(_) => return -2,
-    };
+    current_board: JString,
+    observed_board: JString,
+    square_confidences: JFloatArray,
+    overall_confidence: jfloat,
+    black_orientation: jboolean,
+) -> jintArray {
+    let current: String = match env.get_string(&current_board) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let observed: String = match env.get_string(&observed_board) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    if env.get_array_length(&square_confidences).unwrap_or(-1) != 64 { return std::ptr::null_mut(); }
+    let mut confidences = vec![0.0f32; 64];
+    if env.get_float_array_region(&square_confidences, 0, &mut confidences).is_err() { return std::ptr::null_mut(); }
+    let Some((changed_squares, min_confidence, required_frames)) = live_confirmation_requirements(
+        current.as_bytes(), observed.as_bytes(), &confidences, overall_confidence, black_orientation == JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
     let mut gate = live_observation_gate().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    gate.observe(
-        frame_sequence,
-        capture_timestamp_ns,
-        &current,
-        &observed,
-        required_frames as u32,
-    )
+    let decision = gate.observe(frame_sequence, capture_timestamp_ns, &current, &observed, required_frames);
+    let values = [decision, changed_squares as jint, required_frames as jint, min_confidence.to_bits() as jint];
+    let output = match env.new_int_array(values.len() as i32) { Ok(array) => array, Err(_) => return std::ptr::null_mut() };
+    if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
 }
 
 #[no_mangle]
@@ -2004,6 +2033,48 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_confirmation_uses_the_least_confident_changed_square() {
+        let current = [b'.'; 64];
+        let mut observed = [b'.'; 64];
+        observed[56] = b'P';
+        let mut confidences = [0.90f32; 64];
+        let clear = live_confirmation_requirements(&current, &observed, &confidences, 0.90, false).unwrap();
+        assert_eq!(clear.0, 1);
+        assert!((clear.1 - 0.90).abs() < 1e-6);
+        assert_eq!(clear.2, 2);
+        confidences[0] = 0.68;
+        let uncertain = live_confirmation_requirements(&current, &observed, &confidences, 0.90, false).unwrap();
+        assert_eq!(uncertain.0, 1);
+        assert!((uncertain.1 - 0.68).abs() < 1e-6);
+        assert_eq!(uncertain.2, 3);
+    }
+
+    #[test]
+    fn live_confirmation_maps_confidence_by_board_orientation() {
+        let current = [b'.'; 64];
+        let mut observed = [b'.'; 64];
+        observed[7] = b'p';
+        let mut confidences = [0.90f32; 64];
+        confidences[0] = 0.60;
+        let black = live_confirmation_requirements(&current, &observed, &confidences, 0.90, true).unwrap();
+        assert_eq!(black.0, 1);
+        assert_eq!(black.2, 3);
+        let white = live_confirmation_requirements(&current, &observed, &confidences, 0.90, false).unwrap();
+        assert_eq!(white.0, 1);
+        assert_eq!(white.2, 2);
+    }
+
+    #[test]
+    fn live_confirmation_uses_overall_confidence_when_board_is_unchanged() {
+        let board = [b'.'; 64];
+        let confidences = [0.10f32; 64];
+        let result = live_confirmation_requirements(&board, &board, &confidences, 0.80, false).unwrap();
+        assert_eq!(result.0, 0);
+        assert!((result.1 - 0.80).abs() < 1e-6);
+        assert_eq!(result.2, 2);
+    }
+
     #[test]
     fn live_observation_requires_distinct_monotonic_frames() {
         let mut gate = LiveBoardObservationGate::default();
