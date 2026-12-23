@@ -1674,7 +1674,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // Shared Rust core applies changed-square confidence, orientation mapping
         // and independent-frame confirmation identically for every thinking level.
         val stableObservedPosition = observedPosition ?: return
-        val trackedPosition = gameTracker.position
         val observation = RustChessCore.evaluateLiveObservation(
             frameSequence = frameSequence,
             captureTimestampNs = frameTimestampNs,
