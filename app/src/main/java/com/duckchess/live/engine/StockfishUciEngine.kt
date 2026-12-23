@@ -311,7 +311,7 @@ class StockfishUciEngine(private val context: Context) {
                 activeBackendStatus = "Native Full failed · attempting stable native engine"
                 destroyProcess()
                 val stableFallbackReady = currentSettings.nativeEngineVersion == "pr" &&
-                    ensureNativeStartedWithRetries("stable")
+                    ensureNativeStartedOnce("stable")
                 if (stableFallbackReady) {
                     activeBackendStatus = nativeBackendLabel(resourceProfile())
                     try {
@@ -323,7 +323,7 @@ class StockfishUciEngine(private val context: Context) {
                         destroyProcess()
                     }
                 }
-                markNativeUnavailable("native Full unavailable after launch checks")
+                if (!nativeFailed) markNativeUnavailable("native Full unavailable after launch checks")
             }
         } else if (selectedMode == "full" && !nativeFailed) {
             markNativeUnavailable("native Full process could not be started")
@@ -400,7 +400,7 @@ class StockfishUciEngine(private val context: Context) {
      * blocked the single engine worker and made live position updates appear frozen.
      * Transient failures are retried by the recovery backoff on later fresh requests.
      */
-    private fun ensureNativeStartedWithRetries(nativeEngineVersion: String): Boolean =
+    private fun ensureNativeStartedOnce(nativeEngineVersion: String): Boolean =
         ensureStarted(nativeEngineVersion)
 
     private fun clearNativeFailureState() {
