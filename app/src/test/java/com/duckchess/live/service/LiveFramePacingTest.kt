@@ -9,8 +9,8 @@ class LiveFramePacingTest {
     @Test
     fun throttledFinalFrameStaysPendingUntilRecognized() {
         assertTrue(LiveFramePacing.hasUnprocessedFrame(8L, 7L))
-        assertEquals(18L, LiveFramePacing.remainingGapMs(1010L, 1000L, false))
-        assertEquals(0L, LiveFramePacing.remainingGapMs(1028L, 1000L, false))
+        assertEquals(10L, LiveFramePacing.remainingGapMs(1010L, 1000L, false))
+        assertEquals(0L, LiveFramePacing.remainingGapMs(1020L, 1000L, false))
         assertTrue(LiveFramePacing.hasUnprocessedFrame(8L, 7L))
     }
 
@@ -23,7 +23,7 @@ class LiveFramePacingTest {
 
     @Test
     fun followUpUsesShorterGap() {
-        assertEquals(8L, LiveFramePacing.remainingGapMs(1010L, 1000L, true))
+        assertEquals(4L, LiveFramePacing.remainingGapMs(1010L, 1000L, true))
     }
 
     @Test
