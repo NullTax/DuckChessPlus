@@ -104,6 +104,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         get() = themeBank.size
 
     init {
+        resetMotionTracking()
         loadThemeBank()
     }
 
