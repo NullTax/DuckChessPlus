@@ -34,6 +34,23 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun forceSyncRequiresThreeDistinctMatchingBoardFrames() {
+        val consensus = ForceSyncConsensus(3)
+        assertFalse(consensus.observe(10L, "fen-a", "white"))
+        assertFalse(consensus.observe(10L, "fen-a", "white")) // duplicate frame
+        assertFalse(consensus.observe(11L, "fen-a", "white"))
+        assertFalse(consensus.observe(12L, "fen-b", "white")) // changed board resets count
+        assertFalse(consensus.observe(13L, "fen-a", "white"))
+        assertFalse(consensus.observe(14L, "fen-a", "black")) // orientation must also agree
+        assertFalse(consensus.observe(15L, "fen-a", "white"))
+        assertFalse(consensus.observe(16L, "fen-a", "white"))
+        assertTrue(consensus.observe(17L, "fen-a", "white"))
+        assertFalse(consensus.observe(16L, "fen-a", "white")) // out-of-order frame
+        consensus.reset()
+        assertFalse(consensus.observe(18L, "fen-a", "white"))
+    }
+
+    @Test
     fun stalledFollowUpRequestsBoundedRedraws() {
         assertFalse(LiveFramePacing.isRedrawDue(1100L, 1000L, 0L))
         assertTrue(LiveFramePacing.isRedrawDue(1120L, 1000L, 0L))
