@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.13-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.14-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,15 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v2.14
+
+- **Immediate capture-event processing:** ImageReader callbacks now process the newest available frame directly on the serialized capture worker instead of posting a second wakeup and then waiting for the 20–28 ms polling interval. The scheduled frame task remains as a watchdog when Android does not deliver a new buffer.
+- **Faster movement recognition:** The live recognizer now targets a 28 ms interval during ordinary movement and 18 ms while a confirmation or recovery check is pending. The fallback watchdog is shortened to 20 ms during motion and 12 ms for follow-up checks. Existing fresh-frame, sequence/timestamp, changed-square confidence, and two-frame/three-frame confirmation rules are preserved.
+- **More responsive engine streaming:** Live Stockfish analysis snapshots can now publish every 60 ms instead of 120 ms, while the position-generation and exact-FEN guards continue to discard stale results.
+- **Reliable bundled Full detection:** The Engine panel checks for the actual packaged ARM64 Stockfish 19 executable rather than assuming it exists solely because the device supports ARM64. The runtime validates the ELF64 little-endian AArch64 header, prefers Android's native library directory, and can extract the bundled executable from the installed base or split APK into app-private storage when the normal native path is absent.
+- **Clearer Full fallback status:** When the embedded executable is present but cannot start, the HUD now reports a native launch failure separately from an APK that genuinely does not contain the Full binary. Downloaded Full WASM remains available as a fallback.
+- **Native binary regression coverage:** Added JVM tests for the ARM64 ELF header validator, including wrong architecture, wrong ELF class/endianness, and truncated-header cases.
 
 ## New in v2.13
 
