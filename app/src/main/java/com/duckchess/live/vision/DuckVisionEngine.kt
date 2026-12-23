@@ -1038,8 +1038,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             for (visualIndex in 0 until 64) {
                 val square = ChessPosition.visualIndexToSquare(visualIndex, orientation)
                 val bit = 1L shl square
-                val wasOccupied = previousMotionOccupancy and bit != 0L
-                val isOccupied = occupiedBoard and bit != 0L
+                val wasOccupied = (previousMotionOccupancy and bit) != 0L
+                val isOccupied = (occupiedBoard and bit) != 0L
                 if (wasOccupied && !isOccupied) {
                     emptied.add(visualIndex)
                 } else if (isOccupied) {

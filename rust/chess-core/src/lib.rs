@@ -2474,6 +2474,13 @@ mod tests {
         castle_after[6] = b'K'; castle_after[5] = b'R';
         assert!(!super::find_exact_paths(&castle, true, 1, -1, &castle_after, 1).is_empty());
 
+        // A normal capture removes the captured unit from the destination square.
+        let mut capture = [b'.'; 64];
+        capture[4] = b'K'; capture[60] = b'k'; capture[0] = b'R'; capture[56] = b'n';
+        let mut captured = capture;
+        captured[0] = b'.'; captured[56] = b'R';
+        assert!(!super::find_exact_paths(&capture, true, 0, -1, &captured, 1).is_empty());
+
         // En passant: e5xd6 removes the pawn from d5.
         let mut ep = [b'.'; 64];
         ep[4] = b'K'; ep[60] = b'k'; ep[36] = b'P'; ep[35] = b'p';
