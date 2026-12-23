@@ -29,7 +29,17 @@ The universal release package is approximately **100 MB** when it includes the p
 
 ---
 
-${section}## New in v2.16
+## New in v2.17
+
+- **Predictive legal visual tracking:** Rust compares noisy board readings against legal one- and two-ply continuations from the last trusted position. It scores each candidate using per-square piece-class distances, occupancy/color masks, and motion hints. Exact legal observations are left unchanged; visually decisive contradictions are rejected rather than forced into a legal-looking board.
+- **Special-move-aware position prediction:** Candidate generation uses the existing Rust legal move and position-state routines, preserving capture, castling, en passant, promotion, castling-rights, and en-passant-square behavior. The existing Kotlin game-state tracker remains the final commit authority and retains its lifted-piece/premove safeguards.
+- **Three-way piece hypotheses:** Recognition now retains the three strongest available piece-class matches and their visual distance margins for each square. Rust can use that evidence to resolve an ambiguous label without replacing the complete visual classifier with move legality alone.
+- **Changed-square classification reuse:** Rust caches a square's previous classification when its local visual signature, theme prototypes, orientation, occupancy/color state, and local mask still match. The board is still scanned every recognition pass; cached squares avoid repeating expensive prototype comparisons while changed squares are reclassified.
+- **Motion-aware evidence:** A temporal signature tracker compares newly occupied or visually changed squares with recently vacated squares. Its top movement matches are supplemental hints for legal-position scoring, never standalone proof of a move.
+- **Adaptive live processing:** A detected motion match, ambiguous changed square, or legal visual correction temporarily requests the existing faster follow-up recognition cadence. Stable boards return to the normal cadence, and Android ImageReader capture/lifecycle remains in Kotlin.
+- **Rust-first tracking boundary:** Legal continuation search, candidate scoring, and per-square classification reuse run in the Rust core. Kotlin continues to own Android screen capture, service lifecycle, overlay rendering, and the established final game-state commit flow.
+
+## New in v2.16
 
 - **Three spaced native Full checks:** Full and Full PR now retry native startup up to three times, with five seconds between checks, to tolerate transient startup or extraction timing.
 - **Reliable Lite fallback:** If native Full / Full PR still cannot start, the current analysis explicitly switches to Stockfish 19 Lite instead of attempting the optional Full WASM engine. The selected Full preference remains available for a later retry after the engine selection changes.

@@ -966,7 +966,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
 
         val classOrder = ".PNBRQKpnbrqk"
         val flattenedCosts = FloatArray(64 * classOrder.length) { Float.MAX_VALUE }
-        val hypotheses = Array(64) { square ->
+        val hypotheses = Array(64) { visualIndex ->
+            val square = ChessPosition.visualIndexToSquare(visualIndex, orientation)
             val ranked = squareClassDistances[square].entries
                 .asSequence()
                 .filter { it.value.isFinite() && it.value < Float.MAX_VALUE / 2f }
