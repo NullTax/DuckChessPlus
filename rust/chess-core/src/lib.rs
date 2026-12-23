@@ -233,6 +233,16 @@ fn plausible_position(board: &[u8]) -> bool {
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRejectLiveObservationCandidate(
+    _env: JNIEnv<'_>, _class: JClass,
+) {
+    let mut gate = live_observation_gate().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    gate.candidate_fen.clear();
+    gate.candidate_count = 0;
+    gate.candidate_timestamp_ns = 0;
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCanAcceptLiveTransition(
     mut env: JNIEnv<'_>, _class: JClass, current_board: JString, observed_board: JString,
 ) -> jboolean {
