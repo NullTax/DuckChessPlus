@@ -369,13 +369,14 @@ internal object RustChessCore {
 
     @Synchronized
     fun updatePieceMotionTracks(
+        sessionId: Long,
         currentSignatures: Array<FloatArray>,
         currentOccupancy: Long,
         blackOrientation: Boolean
     ): List<RustMotionTrack>? {
         if (!available || currentSignatures.size != 64 || currentSignatures.any { it.size != 2592 }) return null
         return try {
-            val result = nativeUpdatePieceMotionTracks(currentSignatures, currentOccupancy, blackOrientation)
+            val result = nativeUpdatePieceMotionTracks(sessionId, currentSignatures, currentOccupancy, blackOrientation)
             if (result.size != 13 || result[0] !in 0..4) return null
             val tracks = ArrayList<RustMotionTrack>(result[0])
             for (index in 0 until result[0]) {
@@ -397,10 +398,10 @@ internal object RustChessCore {
     }
 
     @Synchronized
-    fun resetPieceMotionTracker() {
+    fun resetPieceMotionTracker(sessionId: Long) {
         if (available) {
             try {
-                nativeResetPieceMotionTracker()
+                nativeResetPieceMotionTracker(sessionId)
             } catch (_: UnsatisfiedLinkError) {
             } catch (_: SecurityException) {
             }
@@ -525,13 +526,14 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeUpdatePieceMotionTracks(
+        sessionId: Long,
         currentSignatures: Array<FloatArray>,
         currentOccupancy: Long,
         blackOrientation: Boolean
     ): IntArray
 
     @JvmStatic
-    private external fun nativeResetPieceMotionTracker()
+    private external fun nativeResetPieceMotionTracker(sessionId: Long)
 
     @JvmStatic
     private external fun nativeSelectLegalVisualPosition(
