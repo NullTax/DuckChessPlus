@@ -360,7 +360,17 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
         }
-        activeBackendStatus = "Fallback tactical analyzer · Stockfish unavailable"
+        activeBackendStatus = when {
+            selectedMode == "full" && nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
+                "Full is in the APK but Android did not extract it · reinstall v2.14"
+            selectedMode == "full" && nativeFullRunnableAvailable ->
+                "Bundled Stockfish Full failed to launch · WASM fallback unavailable"
+            selectedMode == "full" && fullWasmAvailable ->
+                "Stockfish Full WASM failed to start · tactical fallback active"
+            selectedMode == "full" ->
+                "Stockfish Full is missing from this APK · tactical fallback active"
+            else -> "Fallback tactical analyzer · Stockfish unavailable"
+        }
         return fallback.analyze(pos, clampedCacheMovetime, requestedPv)
     }
 
