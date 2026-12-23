@@ -1,6 +1,7 @@
 use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 
@@ -18,6 +19,11 @@ struct PieceMotionTrackingState {
     previous_signatures: Vec<f32>,
     previous_occupancy: u64,
     black_orientation: bool,
+}
+
+fn piece_motion_tracking_states() -> &'static Mutex<HashMap<i64, PieceMotionTrackingState>> {
+    static STATES: OnceLock<Mutex<HashMap<i64, PieceMotionTrackingState>>> = OnceLock::new();
+    STATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 impl PieceMotionTrackingState {
@@ -44,11 +50,6 @@ impl PieceMotionTrackingState {
         self.black_orientation = black_orientation;
         tracks
     }
-}
-
-fn piece_motion_tracking_state() -> &'static Mutex<PieceMotionTrackingState> {
-    static STATE: OnceLock<Mutex<PieceMotionTrackingState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(PieceMotionTrackingState::default()))
 }
 
 impl LiveBoardObservationGate {
@@ -2472,6 +2473,7 @@ fn classify_piece_signatures_rust(
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdatePieceMotionTracks(
     mut env: JNIEnv<'_>,
     _class: JClass,
+    session_id: jlong,
     current_signatures: JObjectArray,
     current_occupancy: jlong,
     black_orientation: jboolean,
@@ -2501,9 +2503,9 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdateP
 
     let black = black_orientation == JNI_TRUE;
     let occupancy = current_occupancy as u64;
-    let mut state = piece_motion_tracking_state().lock()
+    let mut states = piece_motion_tracking_states().lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let tracks = state.update(current, occupancy, black);
+    let tracks = states.entry(session_id).or_default().update(current, occupancy, black);
 
     let mut values = [0i32; 13];
     values[0] = tracks.len() as i32;
@@ -2527,10 +2529,11 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdateP
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetPieceMotionTracker(
     _env: JNIEnv<'_>,
     _class: JClass,
+    session_id: jlong,
 ) {
-    let mut state = piece_motion_tracking_state().lock()
+    let mut states = piece_motion_tracking_states().lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *state = PieceMotionTrackingState::default();
+    states.remove(&session_id);
 }
 
 #[no_mangle]
