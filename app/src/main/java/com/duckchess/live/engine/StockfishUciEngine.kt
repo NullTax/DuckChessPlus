@@ -826,7 +826,7 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private fun awaitWasmReady(timeoutMs: Long): Boolean {
-        wasmEngine.sendCommandChecked("isready")
+        wasmEngine.sendCommand("isready")
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             when (val ev = wasmEngine.pollEvent(100L)) {
@@ -906,21 +906,21 @@ class StockfishUciEngine(private val context: Context) {
             configuredWasmSkill = targetSkill
         }
 
-        wasmEngine.sendCommandChecked("setoption name UCI_ShowWDL value true")
+        wasmEngine.sendCommand("setoption name UCI_ShowWDL value true")
         val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         if (wasmHashMb != configuredWasmHashMb) {
             wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
             configuredWasmHashMb = wasmHashMb
         }
-        wasmEngine.sendCommandChecked("setoption name MultiPV value $searchPv")
-        wasmEngine.sendCommandChecked("position fen ${pos.toFen()}")
+        wasmEngine.sendCommand("setoption name MultiPV value $searchPv")
+        wasmEngine.sendCommand("position fen ${pos.toFen()}")
         val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
         wasmSearchActive = true
         var sentStop = false
         try {
             pendingWasmBestMoves++
-            wasmEngine.sendCommandChecked(if (continuous) "go infinite" else "go movetime $clampedMovetime")
+            wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
             // Mirror the native stop-before-go guard for the WASM engine path.
             if (reqGen != generation.get()) {
                 wasmEngine.sendCommand("stop")
