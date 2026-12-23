@@ -1050,10 +1050,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
                                 arrowSuppressedOnceForCurrentMove = false
                             }
                             val waitMs = recognizeLatestFrame(bmp, curThumb, now)
+                            val urgentAfterFrame = LiveFramePacing.shouldUseFollowUpGap(
+                                needsFollowUpCheck, adaptiveRecognitionUntilMs, now
+                            )
                             nextDelay = when {
                                 modalOccludedActive -> 750L
                                 waitMs > 0L -> waitMs
-                                adaptiveUrgent -> 12L
+                                urgentAfterFrame -> 12L
                                 gameTracker.position.isGameOver() -> 380L
                                 else -> 20L
                             }
