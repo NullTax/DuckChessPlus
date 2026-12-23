@@ -316,6 +316,8 @@ class StockfishUciEngine(private val context: Context) {
 
         val nativeFullPackagedAvailable = selectedMode == "full" &&
             StockfishEngineAssets.isNativeFullPackaged(context)
+        val nativeFullRunnableAvailable = selectedMode == "full" &&
+            StockfishEngineAssets.isNativeFullRunnable(context)
         val fullWasmAvailable = selectedMode == "full" &&
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
@@ -334,7 +336,9 @@ class StockfishUciEngine(private val context: Context) {
             }
             activeBackendStatus = when {
                 fullWasmAvailable -> "$levelLabel · Stockfish 19 Full · WASM · 1T/${wasmHashMb}MB"
-                selectedMode == "full" && nativeFullPackagedAvailable ->
+                selectedMode == "full" && nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · Full is in APK but not extracted · reinstall v2.14 · 1T/${wasmHashMb}MB"
+                selectedMode == "full" && nativeFullRunnableAvailable ->
                     "$levelLabel · Stockfish 19 Lite · WASM fallback · bundled Full native failed to launch · 1T/${wasmHashMb}MB"
                 selectedMode == "full" ->
                     "$levelLabel · Stockfish 19 Lite · WASM fallback · Full binary not found in this APK · 1T/${wasmHashMb}MB"
@@ -372,7 +376,7 @@ class StockfishUciEngine(private val context: Context) {
             destroyProcess()
         }
         val stableBinary = StockfishEngineAssets.resolveNativeFullBinary(context) ?: run {
-            Log.w("DuckChessEngine", "No verified bundled Stockfish 19 Full ARM64 executable is available in this APK.")
+            Log.w("DuckChessEngine", "No executable Stockfish 19 Full ARM64 binary is available in Android nativeLibraryDir.")
             return false
         }
         val requestedBinary = if (nativeEngineVersion == "pr") StockfishPrEngineAssets.nativeBinary(context) else null
