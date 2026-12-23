@@ -33,7 +33,9 @@ The universal release package is approximately **100 MB** when it includes the p
 
 - **Rust live-transition material guard:** The Rust core rejects a live board candidate that invents additional white or black material relative to the last trusted position. Normal moves preserve the mover's count, captures reduce the captured side's count, and promotions do not increase it. New-game reset detection remains a separate path. Kotlin fallback applies the same rule when native Rust is unavailable.
 - **Faster internal board refresh cadence:** Reduced the normal live-recognition scheduling gap from 28 ms to 20 ms and urgent follow-up gap from 18 ms to 14 ms. ImageReader arrival still drives immediate serialized processing; these are scheduling targets, not guaranteed device frame rates.
-- **Expanded Rust validation:** Added a dedicated JNI transition-validation operation and regression tests for phantom-piece rejection, ordinary movement, and capture-compatible material changes. Stockfish still receives only positions accepted by the existing confirmation and game-state reconciliation pipeline.
+- **Expanded Rust validation:** Added a dedicated JNI transition-validation operation and regression tests for phantom-piece rejection, ordinary movement, captures, and promotion-compatible material changes. Rejected observations now clear their pending confirmation candidate without resetting the monotonic frame watermark, so a rejected board must earn three fresh confirmations again.
+- **Piece identity hints:** Motion matching now emits a source-to-destination hint only when the signature match is uniquely best from both the vacated and destination squares. Ambiguous repeated-piece matches are discarded instead of being used to influence legal continuation scoring.
+- **Synchronization diagnostics:** Commit logs now include frame sequence, capture-to-commit age, recognition processing duration, motion-track count, and whether a legal visual correction was applied.
 
 ## New in v2.17
 
