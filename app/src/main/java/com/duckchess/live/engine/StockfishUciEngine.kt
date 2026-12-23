@@ -326,7 +326,7 @@ class StockfishUciEngine(private val context: Context) {
                 }
                 markNativeUnavailable("native Full unavailable after launch checks")
             }
-        } else if (selectedMode == "full") {
+        } else if (selectedMode == "full" && !nativeFailed) {
             markNativeUnavailable("native Full process could not be started")
         }
 
