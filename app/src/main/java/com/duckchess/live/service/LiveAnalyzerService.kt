@@ -1621,13 +1621,22 @@ class LiveAnalyzerService : Service(), SettingsListener {
         )
         val activeMask = if (arrowsTemporarilySuppressed) null else currentArrowMask
         val rawRecognition = vision.recognize(canonical, activeMask)
-        val rec = vision.selectLegalContinuation(rawRecognition, gameTracker.position, maxPlies = 2)
-        val currentBoardForConfidence = gameTracker.position.board
+        val trackedPosition = gameTracker.position
+        val currentBoardForConfidence = trackedPosition.board
         val uncertainChangedSquares = (0 until 64).count { visualIndex ->
             val square = ChessPosition.visualIndexToSquare(visualIndex, vision.orientation)
-            val changed = currentBoardForConfidence[square] != rec.labels[visualIndex]
-            val candidates = rec.squareHypotheses.getOrNull(visualIndex).orEmpty()
-            changed && candidates.size > 1 && candidates[1].relativeGap < 0.45f
+            val changed = currentBoardForConfidence[square] != rawRecognition.labels[visualIndex]
+            val candidates = rawRecognition.squareHypotheses.getOrNull(visualIndex).orEmpty()
+            changed && candidates.any { candidate ->
+                candidate.piece != rawRecognition.labels[visualIndex] && candidate.relativeGap <= 0.85f
+            }
+        }
+        // Avoid running legal-path search on every animation/transient frame. It is reserved for
+        // changed squares where the visual classifier actually retained a plausible alternative.
+        val rec = if (uncertainChangedSquares > 0) {
+            vision.selectLegalContinuation(rawRecognition, trackedPosition, maxPlies = 2)
+        } else {
+            rawRecognition
         }
         if (rec.legalCorrectionApplied || rec.motionTracks.any { it.confidence >= 0.35f } ||
             uncertainChangedSquares > 0
