@@ -41,6 +41,18 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         val confidence: Float
     )
 
+    data class PieceHypothesis(
+        val piece: Char,
+        val distance: Float,
+        val relativeGap: Float
+    )
+
+    data class PieceMotionTrack(
+        val from: Int,
+        val to: Int,
+        val confidence: Float
+    )
+
     data class RecognitionOutput(
         val boardFen: String,
         val labels: CharArray,
@@ -50,7 +62,12 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         val occupiedBitboard: Long,
         val highlightedPair: Pair<Int, Int>?,
         val singleHighlightSquare: Int? = null,
-        val squareConfidences: FloatArray = FloatArray(64) { confidence }
+        val squareConfidences: FloatArray = FloatArray(64) { confidence },
+        val classDistances: FloatArray = FloatArray(64 * 13) { Float.MAX_VALUE },
+        val squareHypotheses: Array<List<PieceHypothesis>> = emptyArray(),
+        val motionTracks: List<PieceMotionTrack> = emptyList(),
+        val classifierCacheHits: Int = 0,
+        val legalCorrectionApplied: Boolean = false
     )
 
     private data class ThemeProfile(
@@ -65,6 +82,11 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     private val themeBank: ArrayList<ThemeProfile> = ArrayList()
     private val builtInThemes: List<ThemeProfile> by lazy { loadBuiltInThemeProfiles() }
     private val universalPriors: Map<Char, List<FloatArray>> by lazy { UniversalPiecePriors.buildBaselinePrototypes() }
+
+    // Reused per-square temporal signatures avoid a full reallocation on every captured frame.
+    private var previousMotionSignatures: Array<FloatArray>? = null
+    private var previousMotionOccupancy: Long = 0L
+    private var previousMotionOrientation: String = "white"
 
     @Volatile
     private var calibratedWhiteL: Float = Float.NaN
@@ -86,6 +108,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     }
 
     fun clearThemeBank() {
+        resetMotionTracking()
         themeBank.clear()
         activePrototypes.clear()
         calibratedWhiteL = Float.NaN
@@ -128,6 +151,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
      */
     fun calibrate(canonicalPixels: IntArray, boardFen: String, ori: String, arrowMask: BooleanArray? = null): Boolean {
         val pos = ChessPosition.fromFen("$boardFen w - - 0 1") ?: return false
+        resetMotionTracking()
         orientation = if (ori == "black") "black" else "white"
         val sigs = extractAllSignatures(canonicalPixels, arrowMask)
         val protos = HashMap<Char, MutableList<FloatArray>>()
@@ -771,7 +795,12 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             blackOrientation = orientation == "black",
             maskAllowed = protos != null
         )
-        if (nativeRecognition != null && nativeRecognition.size == 1 + 64 + 64 + 64 * MAX_PROTO_CLASSES) {
+        var classifierCacheHits = 0
+        if (nativeRecognition != null && nativeRecognition.size >= 1 + 64 + 64 + 64 * MAX_PROTO_CLASSES) {
+            val cacheHitIndex = 1 + 64 + 64 + 64 * MAX_PROTO_CLASSES
+            if (nativeRecognition.size > cacheHitIndex) {
+                classifierCacheHits = nativeRecognition[cacheHitIndex].toInt().coerceIn(0, 64)
+            }
             totalConfidence = nativeRecognition[0]
             for (visIdx in 0 until 64) {
                 recognizedLabels[visIdx] = nativeRecognition[1 + visIdx].toInt().toChar()
@@ -935,6 +964,33 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             }
         }
 
+        val classOrder = ".PNBRQKpnbrqk"
+        val flattenedCosts = FloatArray(64 * classOrder.length) { Float.MAX_VALUE }
+        val hypotheses = Array(64) { square ->
+            val ranked = squareClassDistances[square].entries
+                .asSequence()
+                .filter { it.value.isFinite() && it.value < Float.MAX_VALUE / 2f }
+                .sortedBy { it.value }
+                .take(3)
+                .toList()
+            val bestDistance = ranked.firstOrNull()?.value ?: Float.MAX_VALUE
+            for ((index, piece) in classOrder.withIndex()) {
+                val distance = squareClassDistances[square][piece]
+                if (distance != null && distance.isFinite()) {
+                    flattenedCosts[square * classOrder.length + index] = distance
+                }
+            }
+            ranked.map { entry ->
+                PieceHypothesis(
+                    piece = entry.key,
+                    distance = entry.value,
+                    relativeGap = if (bestDistance < Float.MAX_VALUE / 2f)
+                        ((entry.value - bestDistance).coerceAtLeast(0f) / (abs(bestDistance) + 0.02f))
+                    else 1f
+                )
+            }
+        }
+        val motionTracks = estimateMotionTracks(sigs, finalWhiteBb or finalBlackBb)
         val (hlVisPair, hlVisSingle) = inferHighlightedVisualSquares(canonicalPixels, arrowMask)
         val hlSquares = if (hlVisPair != null) {
             ChessPosition.visualIndexToSquare(hlVisPair.first, orientation) to
@@ -953,7 +1009,130 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             occupiedBitboard = finalWhiteBb or finalBlackBb,
             highlightedPair = hlSquares,
             singleHighlightSquare = singleHlSquare,
-            squareConfidences = squareConfidences
+            squareConfidences = squareConfidences,
+            classDistances = flattenedCosts,
+            squareHypotheses = hypotheses,
+            motionTracks = motionTracks,
+            classifierCacheHits = classifierCacheHits
+        )
+    }
+
+    private fun resetMotionTracking() {
+        previousMotionSignatures = null
+        previousMotionOccupancy = 0L
+        previousMotionOrientation = orientation
+    }
+
+    private fun estimateMotionTracks(
+        signatures: Array<FloatArray>,
+        occupiedBoard: Long
+    ): List<PieceMotionTrack> {
+        if (signatures.size != 64 || signatures.any { it.size != 2 * SIG_AREA }) return emptyList()
+        if (previousMotionOrientation != orientation) resetMotionTracking()
+        val prior = previousMotionSignatures
+        val tracks = ArrayList<PieceMotionTrack>(4)
+        if (prior != null) {
+            val emptied = ArrayList<Int>(4)
+            val filledOrChanged = ArrayList<Int>(8)
+            for (visualIndex in 0 until 64) {
+                val square = ChessPosition.visualIndexToSquare(visualIndex, orientation)
+                val bit = 1L shl square
+                val wasOccupied = previousMotionOccupancy and bit != 0L
+                val isOccupied = occupiedBoard and bit != 0L
+                if (wasOccupied && !isOccupied) {
+                    emptied.add(visualIndex)
+                } else if (isOccupied) {
+                    val difference = shiftSearchMse(prior[visualIndex], signatures[visualIndex])
+                    if (!wasOccupied || difference >= 0.012f) filledOrChanged.add(visualIndex)
+                }
+            }
+            val matches = ArrayList<Triple<Int, Int, Float>>()
+            for (fromVisual in emptied) {
+                for (toVisual in filledOrChanged) {
+                    if (fromVisual == toVisual) continue
+                    val cost = shiftSearchMse(prior[fromVisual], signatures[toVisual])
+                    if (cost.isFinite() && cost <= 0.20f) {
+                        val confidence = (1f / (1f + cost * 18f)).coerceIn(0f, 1f)
+                        if (confidence >= 0.30f) matches.add(Triple(fromVisual, toVisual, confidence))
+                    }
+                }
+            }
+            val usedFrom = HashSet<Int>()
+            val usedTo = HashSet<Int>()
+            for ((fromVisual, toVisual, confidence) in matches.sortedByDescending { it.third }) {
+                if (usedFrom.contains(fromVisual) || usedTo.contains(toVisual)) continue
+                usedFrom.add(fromVisual)
+                usedTo.add(toVisual)
+                tracks.add(
+                    PieceMotionTrack(
+                        from = ChessPosition.visualIndexToSquare(fromVisual, orientation),
+                        to = ChessPosition.visualIndexToSquare(toVisual, orientation),
+                        confidence = confidence
+                    )
+                )
+                if (tracks.size == 4) break
+            }
+        }
+        var stored = previousMotionSignatures
+        if (stored == null || stored.size != 64) {
+            stored = Array(64) { signatures[it].copyOf() }
+            previousMotionSignatures = stored
+        } else {
+            for (i in 0 until 64) signatures[i].copyInto(stored[i])
+        }
+        previousMotionOccupancy = occupiedBoard
+        previousMotionOrientation = orientation
+        return tracks
+    }
+
+    /**
+     * Resolve ambiguous piece labels against legal Rust continuations. The authoritative game
+     * state remains in GameStateTracker, which still commits only after its own fresh-frame gate.
+     */
+    fun selectLegalContinuation(
+        observation: RecognitionOutput,
+        current: ChessPosition,
+        maxPlies: Int = 2
+    ): RecognitionOutput {
+        if (observation.classDistances.size != 64 * 13 || observation.squareHypotheses.size != 64) {
+            return observation
+        }
+        val observed = ChessPosition.fromFen("${observation.boardFen} w - - 0 1") ?: return observation
+        val motionHints = IntArray(observation.motionTracks.take(4).size * 3)
+        var cursor = 0
+        for (track in observation.motionTracks.take(4)) {
+            motionHints[cursor++] = track.from
+            motionHints[cursor++] = track.to
+            motionHints[cursor++] = (track.confidence * 1000f).toInt().coerceIn(0, 1000)
+        }
+        val correctedBoard = RustChessCore.selectLegalVisualPosition(
+            current = current,
+            observedBoard = observed.board,
+            observedWhiteMask = observation.whiteBitboard,
+            observedBlackMask = observation.blackBitboard,
+            classCosts = observation.classDistances,
+            motionHints = motionHints,
+            maxPlies = maxPlies
+        ) ?: return observation
+        val corrected = ChessPosition.fromFen("${correctedBoard.concatToString()} w - - 0 1") ?: return observation
+        val labels = CharArray(64) { visualIndex ->
+            corrected.pieceAt(ChessPosition.visualIndexToSquare(visualIndex, orientation))
+        }
+        val confidence = observation.squareConfidences.copyOf()
+        for (visualIndex in 0 until 64) {
+            val square = ChessPosition.visualIndexToSquare(visualIndex, orientation)
+            if (observed.pieceAt(square) != corrected.pieceAt(square)) {
+                confidence[visualIndex] = min(confidence[visualIndex], 0.55f)
+            }
+        }
+        return observation.copy(
+            boardFen = corrected.boardFen(),
+            labels = labels,
+            whiteBitboard = corrected.whiteBitboard,
+            blackBitboard = corrected.blackBitboard,
+            occupiedBitboard = corrected.occupiedBitboard,
+            squareConfidences = confidence,
+            legalCorrectionApplied = true
         )
     }
 

@@ -2410,7 +2410,7 @@ mod tests {
 
     #[test]
     fn legal_visual_tracker_repairs_ambiguous_piece_using_move_legality() {
-        let current = super::ChessPositionForTest::start_board();
+        let current = ChessPositionForTest::start_board();
         let mut expected = current;
         expected[12] = b'.'; // e2
         expected[28] = b'P'; // e4
@@ -2427,7 +2427,7 @@ mod tests {
 
     #[test]
     fn legal_visual_tracker_does_not_force_an_illegal_teleport() {
-        let current = super::ChessPositionForTest::start_board();
+        let current = ChessPositionForTest::start_board();
         let mut observed = current;
         observed[8] = b'.';
         observed[40] = b'P'; // a2 -> a6 is not a legal move
