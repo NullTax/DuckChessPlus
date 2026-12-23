@@ -34,6 +34,7 @@ The universal release package is approximately **100 MB** when it includes the p
 - **Three spaced native Full checks:** Full and Full PR now retry native startup up to three times, with five seconds between checks, to tolerate transient startup or extraction timing.
 - **Reliable Lite fallback:** If native Full / Full PR still cannot start, the current analysis explicitly switches to Stockfish 19 Lite instead of attempting the optional Full WASM engine. The selected Full preference remains available for a later retry after the engine selection changes.
 - **Stricter live board confirmation:** Changed board positions now require three distinct, fresh frames even when confidence is high. Rust and the Kotlin fallback use the same policy, reducing one-frame classification errors that can make pieces appear to jump to incorrect squares.
+- **Tighter live position reconciliation:** Live observations now reconcile at most two legal plies per frame instead of searching four-ply jumps. Manual Sync retains its wider recovery search, while live tracking is less likely to accept an implausibly distant board transition.
 
 ## New in v2.15
 
