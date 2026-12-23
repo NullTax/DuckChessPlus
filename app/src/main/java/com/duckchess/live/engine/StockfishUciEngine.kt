@@ -248,9 +248,9 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     fun stopCurrentSearch() {
-        generation.incrementAndGet()
-        latestAsyncRequest = null
         synchronized(nativeRecoveryLock) {
+            generation.incrementAndGet()
+            latestAsyncRequest = null
             nativeRecoveryFuture?.cancel(false)
             nativeRecoveryFuture = null
         }
@@ -275,26 +275,37 @@ class StockfishUciEngine(private val context: Context) {
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         onResult: (AnalysisSnapshot) -> Unit
     ) {
-        val reqGen = generation.incrementAndGet()
-        val request = PendingAnalysisRequest(
-            pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult, reqGen
-        )
-        latestAsyncRequest = request
         synchronized(nativeRecoveryLock) {
+            val reqGen = generation.incrementAndGet()
+            val request = PendingAnalysisRequest(
+                pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult, reqGen
+            )
+            latestAsyncRequest = request
             nativeRecoveryFuture?.cancel(false)
             nativeRecoveryFuture = null
+            requestActiveSearchStop()
+            enqueueAnalysisRequest(request)
         }
-        requestActiveSearchStop()
-        // Only the newest board position/settings request is useful. Keep one queued slot:
-        // a slow shutdown/recovery can never build up a backlog of obsolete FENs.
+    }
+
+    /** Must be called while holding nativeRecoveryLock. */
+    private fun enqueueAnalysisRequest(request: PendingAnalysisRequest) {
         executor.queue.clear()
         executor.purge()
         try {
             executor.execute {
-                if (reqGen != generation.get()) return@execute
-                val result = analyzeSync(pos, movetimeMs, multipv, elo, reqGen, continuous, onUpdate)
-                if (reqGen == generation.get()) {
-                    onResult(result)
+                if (request.generation != generation.get()) return@execute
+                val result = analyzeSync(
+                    request.position,
+                    request.movetimeMs,
+                    request.multipv,
+                    request.elo,
+                    request.generation,
+                    request.continuous,
+                    request.onUpdate
+                )
+                if (request.generation == generation.get()) {
+                    request.onResult(result)
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -490,21 +501,25 @@ class StockfishUciEngine(private val context: Context) {
             nativeRecoveryFuture?.cancel(false)
             nativeRecoveryFuture = try {
                 watchdog.schedule({
-                    val latest = latestAsyncRequest
-                    if (generation.get() == expectedGeneration &&
-                        latest != null && latest.generation == expectedGeneration &&
-                        latest.position.toFen() == expectedFen
-                    ) {
-                        Log.i("DuckChessEngine", "Retrying native Full for the latest trusted position after cooldown")
-                        analyzeAsync(
-                            latest.position,
-                            latest.movetimeMs,
-                            latest.multipv,
-                            latest.elo,
-                            latest.continuous,
-                            latest.onUpdate,
-                            latest.onResult
-                        )
+                    synchronized(nativeRecoveryLock) {
+                        val latest = latestAsyncRequest
+                        if (generation.get() == expectedGeneration &&
+                            latest != null && latest.generation == expectedGeneration &&
+                            latest.position.toFen() == expectedFen
+                        ) {
+                            Log.i("DuckChessEngine", "Retrying native Full for the latest trusted position after cooldown")
+                            // Reentrant monitor: analyzeAsync installs the new generation
+                            // before any user position update can enter this critical section.
+                            analyzeAsync(
+                                latest.position,
+                                latest.movetimeMs,
+                                latest.multipv,
+                                latest.elo,
+                                latest.continuous,
+                                latest.onUpdate,
+                                latest.onResult
+                            )
+                        }
                     }
                 }, delayMs, TimeUnit.MILLISECONDS)
             } catch (_: RejectedExecutionException) {
