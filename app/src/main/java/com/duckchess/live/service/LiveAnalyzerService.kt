@@ -1870,6 +1870,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 recordBlackFrameObservation(false)
                 lastEvaluatedThumb = curThumb
                 staticSinceMs = nowMs
+                if (rec.boardFen == gameTracker.position.boardFen()) {
+                    vision.learnFromConfirmed(canonical, rec.boardFen, rec.squareConfidences, activeMask)
+                }
                 publishPositionUpdate(norm, "Detected ${res.lastMoveSan ?: res.lastMoveUci ?: ""}")
                 runEngineForCurrentPosition()
             }

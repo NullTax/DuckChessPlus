@@ -2039,6 +2039,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 lastEvaluatedThumb = curThumb
                 settledBaseline = SettledBaseline(curThumb, norm)
                 staticSinceMs = nowMs
+                if (rec.boardFen == gameTracker.position.boardFen()) {
+                    vision.learnFromConfirmed(canonical, rec.boardFen, rec.squareConfidences, null)
+                }
                 publishPositionUpdate(norm, "Đã nhận ${res.lastMoveSan ?: res.lastMoveUci ?: ""}")
                 runEngineForCurrentPosition()
             }

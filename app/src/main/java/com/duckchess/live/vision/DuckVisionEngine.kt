@@ -185,6 +185,38 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     }
 
     /**
+     * Learns new looks of each piece (e.g. light vs dark square) from a frame whose
+     * position was confirmed by a legal move. In memory only; saved themes stay untouched.
+     */
+    fun learnFromConfirmed(
+        canonicalPixels: IntArray,
+        boardFen: String,
+        squareConfidences: FloatArray,
+        arrowMask: BooleanArray? = null
+    ) {
+        if (activePrototypes.isEmpty()) return
+        val pos = ChessPosition.fromFen("$boardFen w - - 0 1") ?: return
+        val sigs = extractAllSignatures(canonicalPixels, arrowMask)
+        val step = BOARD_SIZE / 8
+        val updated = HashMap<Char, MutableList<FloatArray>>()
+        for ((label, list) in activePrototypes) updated[label] = ArrayList(list)
+        var changed = false
+
+        for (visIdx in 0 until 64) {
+            if (squareConfidences[visIdx] < 0.60f) continue
+            if (arrowMask != null && squareMaskFraction(arrowMask, visIdx, step) > 0f) continue
+            val label = pos.pieceAt(ChessPosition.visualIndexToSquare(visIdx, orientation))
+            val list = updated.getOrPut(label) { ArrayList(MAX_PROTOS_PER_CLASS) }
+            if (list.size >= MAX_PROTOS_PER_CLASS) continue
+            if (list.all { zeroShiftMse(sigs[visIdx], it) > 0.012f }) {
+                list.add(sigs[visIdx])
+                changed = true
+            }
+        }
+        if (changed) activePrototypes = updated
+    }
+
+    /**
      * Auto-select the closest matching learned or built-in theme for this board frame.
      * Runs mid-game orientation auto-detection when keepOrientation is false,
      * and never overwrites orientation with built-in theme defaults ("white") when inferredOri is null.
