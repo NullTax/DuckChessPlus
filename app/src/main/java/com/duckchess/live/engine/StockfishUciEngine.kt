@@ -84,7 +84,6 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile private var nativeFailed = false
     @Volatile private var nativeFailureStreak = 0
     @Volatile private var nextNativeRetryAtMs = 0L
-    @Volatile private var lastNativeFailureReason = ""
     @Volatile private var activeEngineMode: String? = null
     @Volatile private var activeBackendStatus: String = "Engine idle"
     @Volatile private var activeNativeEngineName: String = "Stockfish native"
@@ -300,7 +299,7 @@ class StockfishUciEngine(private val context: Context) {
             nativeFailed = false
         }
         if (selectedMode == "full" && !nativeFailed &&
-            ensureNativeStartedWithRetries(currentSettings.nativeEngineVersion)) {
+            ensureNativeStartedOnce(currentSettings.nativeEngineVersion)) {
             val profile = resourceProfile()
             activeBackendStatus = nativeBackendLabel(profile)
             try {
@@ -408,7 +407,6 @@ class StockfishUciEngine(private val context: Context) {
         nativeFailed = false
         nativeFailureStreak = 0
         nextNativeRetryAtMs = 0L
-        lastNativeFailureReason = ""
     }
 
     private fun markNativeUnavailable(reason: String) {
@@ -421,7 +419,6 @@ class StockfishUciEngine(private val context: Context) {
         val delayMs = (1_000L shl (streak - 1)).coerceAtMost(30_000L)
         nextNativeRetryAtMs = SystemClock.elapsedRealtime() + delayMs
         nativeFailed = true
-        lastNativeFailureReason = reason
         if (error == null) {
             Log.w("DuckChessEngine", "$reason; retry in ${delayMs}ms")
         } else {
