@@ -20,6 +20,32 @@ struct PieceMotionTrackingState {
     black_orientation: bool,
 }
 
+impl PieceMotionTrackingState {
+    fn update(
+        &mut self,
+        current_signatures: Vec<f32>,
+        current_occupancy: u64,
+        black_orientation: bool,
+    ) -> Vec<MotionTrackCandidate> {
+        let tracks = if self.previous_signatures.len() == 64 * VISION_SIG_STRIDE &&
+            self.black_orientation == black_orientation {
+            estimate_piece_motion_tracks_rust(
+                &self.previous_signatures,
+                &current_signatures,
+                self.previous_occupancy,
+                current_occupancy,
+                black_orientation,
+            )
+        } else {
+            Vec::new()
+        };
+        self.previous_signatures = current_signatures;
+        self.previous_occupancy = current_occupancy;
+        self.black_orientation = black_orientation;
+        tracks
+    }
+}
+
 fn piece_motion_tracking_state() -> &'static Mutex<PieceMotionTrackingState> {
     static STATE: OnceLock<Mutex<PieceMotionTrackingState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(PieceMotionTrackingState::default()))
@@ -2477,21 +2503,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdateP
     let occupancy = current_occupancy as u64;
     let mut state = piece_motion_tracking_state().lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let tracks = if state.previous_signatures.len() == 64 * STRIDE &&
-        state.black_orientation == black {
-        estimate_piece_motion_tracks_rust(
-            &state.previous_signatures,
-            &current,
-            state.previous_occupancy,
-            occupancy,
-            black,
-        )
-    } else {
-        Vec::new()
-    };
-    state.previous_signatures = current;
-    state.previous_occupancy = occupancy;
-    state.black_orientation = black;
+    let tracks = state.update(current, occupancy, black);
 
     let mut values = [0i32; 13];
     values[0] = tracks.len() as i32;
@@ -2584,6 +2596,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn persistent_motion_state_requires_a_baseline_and_resets_on_orientation_change() {
+        let stride = VISION_SIG_STRIDE;
+        let mut state = PieceMotionTrackingState::default();
+        let mut first = vec![0.0f32; 64 * stride];
+        first[48 * stride..49 * stride].fill(0.25);
+        assert!(state.update(first, 1u64 << 8, false).is_empty());
+        assert_eq!(state.previous_signatures.len(), 64 * stride);
+
+        let mut second = vec![0.0f32; 64 * stride];
+        second[40 * stride..41 * stride].fill(0.25);
+        let tracks = state.update(second, 1u64 << 16, false);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].from_visual, 48);
+        assert_eq!(tracks[0].to_visual, 40);
+
+        let mut rotated = vec![0.0f32; 64 * stride];
+        rotated[40 * stride..41 * stride].fill(0.25);
+        assert!(state.update(rotated, 1u64 << 47, true).is_empty());
+    }
 
     #[test]
     fn rust_motion_tracker_finds_a_unique_vacated_to_filled_signature_match() {
