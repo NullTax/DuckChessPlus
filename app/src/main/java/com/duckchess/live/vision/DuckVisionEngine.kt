@@ -1053,16 +1053,20 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                     )
                 )
             }
-        } else if (prior != null) {
-            tracks.addAll(estimateMotionTracksKotlinFallback(prior, signatures, occupiedBoard))
-        }
-
-        var stored = previousMotionSignatures
-        if (stored == null || stored.size != 64) {
-            stored = Array(64) { signatures[it].copyOf() }
-            previousMotionSignatures = stored
+            // The Rust tracker owns its temporal baseline; avoid a second 64x-signature copy
+            // in Kotlin on every captured frame.
+            previousMotionSignatures = null
         } else {
-            for (i in 0 until 64) signatures[i].copyInto(stored[i])
+            if (prior != null) {
+                tracks.addAll(estimateMotionTracksKotlinFallback(prior, signatures, occupiedBoard))
+            }
+            var stored = previousMotionSignatures
+            if (stored == null || stored.size != 64) {
+                stored = Array(64) { signatures[it].copyOf() }
+                previousMotionSignatures = stored
+            } else {
+                for (i in 0 until 64) signatures[i].copyInto(stored[i])
+            }
         }
         previousMotionOccupancy = occupiedBoard
         previousMotionOrientation = orientation
