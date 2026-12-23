@@ -375,12 +375,18 @@ class StockfishUciEngine(private val context: Context) {
             }
             destroyProcess()
         }
-        val stableBinary = StockfishEngineAssets.resolveNativeFullBinary(context) ?: run {
+        val requestedBinary = if (
+            nativeEngineVersion == "pr" && StockfishPrEngineAssets.isInstalled(context)
+        ) {
+            StockfishPrEngineAssets.nativeBinary(context)
+        } else {
+            null
+        }
+        val stableBinary = StockfishEngineAssets.resolveNativeFullBinary(context)
+        val bin = requestedBinary ?: stableBinary ?: run {
             Log.w("DuckChessEngine", "No executable Stockfish 19 Full ARM64 binary is available in Android nativeLibraryDir.")
             return false
         }
-        val requestedBinary = if (nativeEngineVersion == "pr") StockfishPrEngineAssets.nativeBinary(context) else null
-        val bin = requestedBinary ?: stableBinary
         if (!bin.exists()) {
             if (requestedBinary != null) return ensureStarted("stable")
             return false
