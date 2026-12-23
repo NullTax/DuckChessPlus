@@ -107,20 +107,24 @@ class LiveAnalyzerService : Service(), SettingsListener {
     // coalesces bursts of callbacks while vision is processing a prior frame.
     private val frameSignalPending = AtomicBoolean(false)
     private val processFrameRunnable = Runnable { processFrame() }
+
+    // ImageReader invokes this listener on captureHandler. Process the newest image immediately
+    // instead of adding a second post plus a 20-28 ms timer delay after the frame already arrived.
+    // processFrame remains serialized on the same HandlerThread; its delayed callback is only a
+    // watchdog for periods when Android has not produced another buffer.
     private val imageAvailableListener = ImageReader.OnImageAvailableListener { reader ->
         val handler = captureHandler
         if (handler != null && reader === imageReader &&
             frameSignalPending.compareAndSet(false, true)
         ) {
-            val posted = handler.post {
-                frameSignalPending.set(false)
+            try {
                 if (serviceAlive && captureHandler === handler && reader === imageReader) {
-                    val elapsedMs = SystemClock.elapsedRealtime() - lastFrameProcessStartMs
-                    val minimumGapMs = if (needsFollowUpCheck) 20L else 28L
-                    scheduleNextFrame((minimumGapMs - elapsedMs).coerceAtLeast(0L))
+                    handler.removeCallbacks(processFrameRunnable)
+                    processFrame()
                 }
+            } finally {
+                frameSignalPending.set(false)
             }
-            if (!posted) frameSignalPending.set(false)
         }
     }
 
@@ -693,7 +697,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (!LiveStateRepository.isMainActivityVisible) {
             triggerCleanSync()
         }
-        scheduleNextFrame(80L)
+        scheduleNextFrame(16L)
     }
 
     private fun isScreenUnlockedAndInteractive(): Boolean {
@@ -903,7 +907,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     latestFrameTimestampMs < syncRequestedAtMs
                 ) {
                     requestCompositorNudge()
-                    nextDelay = 45L
+                    nextDelay = 20L
                     return
                 }
                 val isManual = pendingManualSync
@@ -915,7 +919,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     releaseLatestFrameBitmap()
                 }
                 staticSinceMs = now
-                nextDelay = if (modalOccludedActive) 750L else if (!hasValidBoardSync) 380L else 35L
+                nextDelay = if (modalOccludedActive) 750L else if (!hasValidBoardSync) 380L else 20L
             } else if (!hasValidBoardSync) {
                 val curFullThumb = extractFullFrameThumb48(bmp)
                 val prevFailed = lastFailedProbeThumb
@@ -1027,14 +1031,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         // lifted-piece/premove guards prevent transient animation frames from committing.
                         // This lets the preview react before the board has been completely still.
                         staticSinceMs = now
-                        val recognitionGapMs = if (needsFollowUpCheck) 30L else 45L
+                        val recognitionGapMs = if (needsFollowUpCheck) 18L else 28L
                         if (gotFreshImage && now - lastLiveRecognitionMs >= recognitionGapMs) {
                             lastLiveRecognitionMs = now
                             handleLiveFrame(bmp, curThumb, now, latestFrameSequence, latestFrameTimestampNs)
                         }
                         // Keep the capture loop responsive during rapid moves; ImageReader events
                         // can wake it promptly, while this short timer is the fallback watchdog.
-                        nextDelay = if (needsFollowUpCheck) 20L else 28L
+                        nextDelay = if (needsFollowUpCheck) 12L else 20L
                     } else {
                         // Board is 100% stationary!
                         val prevEval = lastEvaluatedThumb
@@ -1055,9 +1059,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             }
                             nextDelay = when {
                                 modalOccludedActive -> 750L
-                                needsFollowUpCheck -> 20L
+                                needsFollowUpCheck -> 12L
                                 gameTracker.position.isGameOver() -> 380L
-                                else -> 28L
+                                else -> 20L
                             }
                         } else if (isGameOver) {
                             if (!gotFreshImage && (now - lastAutoProbeMs) >= 1100L) {
