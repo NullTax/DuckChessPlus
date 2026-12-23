@@ -29,6 +29,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import android.provider.Settings
 import android.util.DisplayMetrics
@@ -65,6 +66,7 @@ import com.duckchess.live.vision.GeometricArrowMask
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.max
@@ -100,6 +102,28 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     @Volatile
     private var captureHandler: Handler? = null
+
+    // Wake the capture loop as soon as ImageReader has a new buffer. The atomic flag
+    // coalesces bursts of callbacks while vision is processing a prior frame.
+    private val frameSignalPending = AtomicBoolean(false)
+    private val processFrameRunnable = Runnable { processFrame() }
+    private val imageAvailableListener = ImageReader.OnImageAvailableListener { reader ->
+        val handler = captureHandler
+        if (handler != null && reader === imageReader &&
+            frameSignalPending.compareAndSet(false, true)
+        ) {
+            val posted = handler.post {
+                frameSignalPending.set(false)
+                if (serviceAlive && captureHandler === handler && reader === imageReader) {
+                    val elapsedMs = SystemClock.elapsedRealtime() - lastFrameProcessStartMs
+                    val minimumGapMs = if (needsFollowUpCheck) 20L else 28L
+                    scheduleNextFrame((minimumGapMs - elapsedMs).coerceAtLeast(0L))
+                }
+            }
+            if (!posted) frameSignalPending.set(false)
+        }
+    }
+
     private var lastAppliedSettings: LiveSettings? = null
     private val engineReqGen = AtomicLong(0L)
 
@@ -172,7 +196,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var holdingPieceSinceMs = 0L
     private var premoveQueuedSinceMs = 0L
     private var liveFrameVerifyCounter = 0
-    private var lastMotionRecognitionMs = 0L
+    private var lastLiveRecognitionMs = 0L
+    private var lastProcessedLiveFrameSequence = 0L
+    private var lastFrameProcessStartMs = 0L
     private var needsFollowUpCheck = false
     private var arrowsTemporarilySuppressed = false
     private var arrowSuppressedOnceForCurrentMove = false
@@ -640,6 +666,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         capH = ((capW.toFloat() * realScreenH) / realScreenW).roundToInt().coerceAtLeast(360)
         val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
         imageReader = reader
+        reader.setOnImageAvailableListener(imageAvailableListener, handler)
 
         virtualDisplay = proj.createVirtualDisplay(
             "duckchess_live_display",
@@ -706,6 +733,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         latestFrameTimestampMs = 0L
         latestFrameSequence = 0L
         latestFrameTimestampNs = 0L
+        lastProcessedLiveFrameSequence = captureFrameSequence
+        lastFrameProcessStartMs = 0L
         RustChessCore.resetLiveObservationGate()
         val buf = framePixelsBuffer
         if (buf.isNotEmpty()) {
@@ -782,11 +811,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun scheduleNextFrame(delayMs: Long) {
         if (!serviceAlive) return
-        captureHandler?.postDelayed(::processFrame, delayMs)
+        val handler = captureHandler ?: return
+        handler.removeCallbacks(processFrameRunnable)
+        handler.postDelayed(processFrameRunnable, delayMs.coerceAtLeast(0L))
     }
 
     private fun processFrame() {
         if (!serviceAlive) return
+        lastFrameProcessStartMs = SystemClock.elapsedRealtime()
         var nextDelay = 35L
         var img: Image? = null
         try {
@@ -972,7 +1004,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         frameMotion = if (prevFrame != null) maxSquareDiff48(prevFrame, curThumb) else 0f
                         prevFrameThumb = curThumb
                     } else {
-                        // acquireLatestImage() returned null => SurfaceFlinger confirms 0 pixels changed!
+                        // No new ImageReader buffer arrived. This cached bitmap is a baseline only;
+                        // it must not be treated as a new observation or confirmation frame.
                         frameMotion = 0f
                         prevFrameThumb = curThumb
                     }
@@ -994,11 +1027,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         // lifted-piece/premove guards prevent transient animation frames from committing.
                         // This lets the preview react before the board has been completely still.
                         staticSinceMs = now
-                        if (now - lastMotionRecognitionMs >= 120L) {
-                            lastMotionRecognitionMs = now
+                        val recognitionGapMs = if (needsFollowUpCheck) 30L else 45L
+                        if (gotFreshImage && now - lastLiveRecognitionMs >= recognitionGapMs) {
+                            lastLiveRecognitionMs = now
                             handleLiveFrame(bmp, curThumb, now, latestFrameSequence, latestFrameTimestampNs)
                         }
-                        nextDelay = 45L
+                        // Keep the capture loop responsive during rapid moves; ImageReader events
+                        // can wake it promptly, while this short timer is the fallback watchdog.
+                        nextDelay = if (needsFollowUpCheck) 20L else 28L
                     } else {
                         // Board is 100% stationary!
                         val prevEval = lastEvaluatedThumb
@@ -1010,12 +1046,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             if (deltaFromEvaluated > 4.0f && !arrowsTemporarilySuppressed) {
                                 arrowSuppressedOnceForCurrentMove = false
                             }
-                            handleLiveFrame(bmp, curThumb, now, latestFrameSequence, latestFrameTimestampNs)
+                            // A cached bitmap is useful for display/baselines, never as a new
+                            // recognition observation or a second confirmation of the same move.
+                            val recognitionGapMs = if (needsFollowUpCheck) 30L else 45L
+                            if (gotFreshImage && now - lastLiveRecognitionMs >= recognitionGapMs) {
+                                lastLiveRecognitionMs = now
+                                handleLiveFrame(bmp, curThumb, now, latestFrameSequence, latestFrameTimestampNs)
+                            }
                             nextDelay = when {
                                 modalOccludedActive -> 750L
-                                needsFollowUpCheck -> 35L
+                                needsFollowUpCheck -> 20L
                                 gameTracker.position.isGameOver() -> 380L
-                                else -> 35L
+                                else -> 28L
                             }
                         } else if (isGameOver) {
                             if (!gotFreshImage && (now - lastAutoProbeMs) >= 1100L) {
@@ -1065,8 +1107,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (virtualDisplay != null) {
             val newReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
             imageReader = newReader
+            captureHandler?.let { newReader.setOnImageAvailableListener(imageAvailableListener, it) }
             virtualDisplay?.resize(capW, capH, max(160, (screenDpi * capW) / realScreenW))
             virtualDisplay?.setSurface(newReader.surface)
+            oldReader?.setOnImageAvailableListener(null, null)
             oldReader?.close()
         }
 
@@ -1102,6 +1146,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         consecutiveRejectedLiveFrames = 0
         overlayBaselineRefreshAtMs = 0L
         pendingConfirmFen = null
+        lastProcessedLiveFrameSequence = latestFrameSequence
+        lastLiveRecognitionMs = 0L
         RustChessCore.resetLiveObservationGate()
         mainHandler.post {
             mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
@@ -1522,10 +1568,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
         frameSequence: Long,
         frameTimestampNs: Long
     ) {
-        lastHeartbeatMs = nowMs
+        if (frameSequence <= 0L || frameSequence <= lastProcessedLiveFrameSequence) return
         val norm = detectedNormRect ?: return
         val region = currentRegionForFrame(bmp.width, bmp.height) ?: return
         if (region.size < 64) return
+        lastProcessedLiveFrameSequence = frameSequence
+        lastHeartbeatMs = nowMs
 
         val pixels = getFramePixels(bmp)
         if (enableModalOcclusionPause && BoardDetector.isCenterModalOccluded(pixels, bmp.width, bmp.height, region)) {
@@ -1608,6 +1656,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     "DuckChessLive",
                     "Board observation pending: frame=$frameSequence confidence=${rec.confidence} changedMin=$minChangedSquareConfidence changedSquares=$changedSquareCount required=$requiredConfirmations"
                 )
+                // A static board may not produce another ImageReader buffer on its own.
+                // Nudge the compositor so an independent confirmation frame arrives promptly.
+                requestCompositorNudge()
                 return
             }
             RustChessCore.OBSERVATION_STALE -> {
@@ -2338,6 +2389,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         captureThread = null
         val handler = captureHandler
         captureHandler = null
+        frameSignalPending.set(false)
+        try {
+            reader?.setOnImageAvailableListener(null, null)
+        } catch (_: Exception) {
+        }
 
         if (proj != null && cb != null) {
             try {

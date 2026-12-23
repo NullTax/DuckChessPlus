@@ -38,6 +38,12 @@ The universal release package is approximately **100 MB** when it includes the p
 
 ## Changes in v2.11
 
+- **Frame-arrival-driven capture wakeups:** ImageReader notifications now wake the serialized capture loop promptly, coalescing bursts of callbacks while retaining a watchdog. The wakeup cadence is rate-limited to 28 ms normally and 20 ms while a confirmation is pending.
+- **Faster motion recognition:** Active movement is recognized at a maximum 45 ms interval, reduced to 30 ms while confirming a changed position, replacing the previous fixed 120 ms motion-recognition throttle.
+- **No duplicate cached-frame analysis:** Reused bitmaps remain available for visual baselines but are never counted as independent recognition observations. Duplicate frame sequences are rejected before expensive per-square vision processing.
+- **Independent-frame recovery:** When a changed position is awaiting confirmation, the compositor is nudged to request another fresh capture instead of repeatedly analyzing the same cached frame.
+
+
 - **Fresh-frame-only clean sync:** A clean sync now waits for a frame acquired after the overlays were hidden. It no longer accepts the previous cached screenshot after an arbitrary timeout.
 - **Monotonic capture metadata:** Each successfully decoded ImageReader image receives a strictly increasing sequence number and its capture timestamp. Reprocessing the same bitmap is not treated as a new observation.
 - **Live diagnostics:** Internal logs record pending and confirmed board observations, frame sequence, and recognition confidence without adding verification-status sections to the app UI.
