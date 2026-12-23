@@ -674,7 +674,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 stockfish.stopCurrentSearch()
                 if (serviceAlive) {
                     mainHandler.post {
-                        stopFullService()
+                        stopFullService("Screen-capture session ended · restart monitoring to continue")
                     }
                 }
             }
@@ -2732,7 +2732,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
     }
 
-    private fun stopFullService() {
+    private fun stopFullService(statusMessage: String = "Live monitoring stopped") {
         serviceAlive = false
         engineReqGen.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
@@ -2751,7 +2751,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 hasProjection = false,
                 isProtectedBlackFrame = false,
                 isModalOccluded = false,
-                statusMessage = "Live monitoring stopped"
+                statusMessage = statusMessage
             )
         }
         try {
