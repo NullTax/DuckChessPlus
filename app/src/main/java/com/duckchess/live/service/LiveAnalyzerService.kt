@@ -1931,9 +1931,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (rec.boardFen == gameTracker.position.boardFen()) {
                     vision.learnFromConfirmed(canonical, rec.boardFen, rec.squareConfidences, activeMask)
                 }
+                val frameAgeMs = if (frameTimestampNs > 0L) {
+                    ((System.nanoTime() - frameTimestampNs).coerceAtLeast(0L) / 1_000_000L)
+                } else -1L
                 Log.i(
                     "DuckChessLive",
-                    "Committed board update: frame=$frameSequence recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
+                    "Committed board update: frame=$frameSequence frameAgeMs=$frameAgeMs recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
                 )
                 publishPositionUpdate(norm, "Detected ${res.lastMoveSan ?: res.lastMoveUci ?: ""}")
                 runEngineForCurrentPosition()
