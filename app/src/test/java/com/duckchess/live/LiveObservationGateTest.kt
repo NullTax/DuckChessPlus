@@ -57,6 +57,17 @@ class LiveObservationGateTest {
         assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(6, 6_000, current, candidateB).status)
     }
 
+    @Test fun rejectedCandidateMustCollectThreeNewFrames() {
+        val current = emptyBoard()
+        val observed = current.copyOf().apply { this[56] = 'P' }
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(1, 1_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(2, 2_000, current, observed).status)
+        RustChessCore.rejectLiveObservationCandidate()
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(3, 3_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(4, 4_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(5, 5_000, current, observed).status)
+    }
+
     @Test fun outOfOrderTimestampCannotConfirmBoardChange() {
         val current = emptyBoard()
         val observed = current.copyOf().apply { this[56] = 'P' }
