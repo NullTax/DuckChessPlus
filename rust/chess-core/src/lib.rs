@@ -1441,6 +1441,13 @@ fn score_legal_visual_candidate(
         if expected != observed[square] { changed += 1; }
         let bit = 1u64 << square;
         let is_occupied = occupied & bit != 0;
+        let observed_piece = observed[square];
+        // Occupancy/color evidence and the raw piece labels must agree before any correction.
+        if (observed_piece != b'.') != is_occupied { return None; }
+        if observed_piece != b'.' &&
+            (white_mask & bit != 0) != observed_piece.is_ascii_uppercase() {
+            return None;
+        }
         if expected == b'.' {
             if is_occupied { return None; }
             continue;
@@ -2423,6 +2430,25 @@ mod tests {
             &[12, 28, 950], 2
         ).expect("legal e2-e4 should resolve the ambiguous destination piece");
         assert_eq!(selected, expected);
+    }
+
+    #[test]
+    fn legal_visual_tracker_does_not_override_a_decisive_visual_class() {
+        let current = ChessPositionForTest::start_board();
+        let mut expected = current;
+        expected[12] = b'.';
+        expected[28] = b'P';
+        let mut observed = expected;
+        observed[28] = b'N';
+        let (white, black) = position_masks(&expected);
+        // N is overwhelmingly more likely than P, so move legality cannot force a relabel.
+        let costs = class_costs_for(&expected, Some((28, b'N', 0.001)));
+        let mut decisive = costs.clone();
+        decisive[28 * 13 + super::class_index(b'P').unwrap()] = 0.50;
+        decisive[28 * 13 + super::class_index(b'N').unwrap()] = 0.001;
+        assert!(super::select_legal_visual_position(
+            &current, true, 15, -1, &observed, white, black, &decisive, &[12, 28, 1000], 2
+        ).is_none());
     }
 
     #[test]
