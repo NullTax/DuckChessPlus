@@ -1592,6 +1592,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             pendingSync = false
             pendingManualSync = false
             handleSyncPixels(pixels, w, h, isManualUserSync = isManual)
+            forceSyncConsensus.reset()
             staticSinceMs = now
             return
         }
