@@ -95,7 +95,8 @@ fn live_confirmation_requirements(
     }
     let safe_overall = if overall_confidence.is_finite() { overall_confidence.clamp(0.0, 1.0) } else { 0.0 };
     if changed_squares == 0 { min_changed_confidence = safe_overall; }
-    let required_frames = if safe_overall >= 0.72 && min_changed_confidence >= 0.70 { 2 } else { 3 };
+    // Require three distinct fresh frames for every changed board, including high-confidence moves.
+    let required_frames = 3;
     Some((changed_squares, min_changed_confidence, required_frames))
 }
 
