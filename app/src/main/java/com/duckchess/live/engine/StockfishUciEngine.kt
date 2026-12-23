@@ -313,6 +313,8 @@ class StockfishUciEngine(private val context: Context) {
             nativeFailed = true
         }
 
+        val nativeFullPackagedAvailable = selectedMode == "full" &&
+            StockfishEngineAssets.isNativeFullPackaged(context)
         val fullWasmAvailable = selectedMode == "full" &&
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
@@ -331,7 +333,10 @@ class StockfishUciEngine(private val context: Context) {
             }
             activeBackendStatus = when {
                 fullWasmAvailable -> "$levelLabel · Stockfish 19 Full · WASM · 1T/${wasmHashMb}MB"
-                selectedMode == "full" -> "$levelLabel · Stockfish 19 Lite · WASM fallback · Full unavailable · 1T/${wasmHashMb}MB"
+                selectedMode == "full" && nativeFullPackagedAvailable ->
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · bundled Full native failed to launch · 1T/${wasmHashMb}MB"
+                selectedMode == "full" ->
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · Full binary not found in this APK · 1T/${wasmHashMb}MB"
                 else -> "$levelLabel · Stockfish 19 Lite · WASM · 1T/${wasmHashMb}MB"
             }
             try {
@@ -365,8 +370,7 @@ class StockfishUciEngine(private val context: Context) {
             }
             destroyProcess()
         }
-        val libDir = context.applicationInfo?.nativeLibraryDir ?: return false
-        val stableBinary = File(libDir, "libstockfish.so")
+        val stableBinary = StockfishEngineAssets.resolveNativeFullBinary(context) ?: return false
         val requestedBinary = if (nativeEngineVersion == "pr") StockfishPrEngineAssets.nativeBinary(context) else null
         val bin = requestedBinary ?: stableBinary
         if (!bin.exists()) {
