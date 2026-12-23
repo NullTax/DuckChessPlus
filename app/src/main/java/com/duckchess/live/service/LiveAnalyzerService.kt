@@ -2788,6 +2788,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         stopCaptureOnly()
         scrubCaptureMemory(releaseArrays = true)
         stockfish.shutdown()
+        if (::vision.isInitialized) vision.releaseMotionTracking()
         val wm = windowManager
         if (wm != null) {
             boardOverlayView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
