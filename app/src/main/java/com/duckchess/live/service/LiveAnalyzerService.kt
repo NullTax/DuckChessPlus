@@ -1593,6 +1593,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         frameTimestampNs: Long
     ) {
         if (frameSequence <= 0L || frameSequence <= lastProcessedLiveFrameSequence) return
+        val processingStartedNs = System.nanoTime()
         val norm = detectedNormRect ?: return
         val region = currentRegionForFrame(bmp.width, bmp.height) ?: return
         if (region.size < 64) return
@@ -1624,6 +1625,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         )
         val activeMask = if (arrowsTemporarilySuppressed) null else currentArrowMask
         val rawRecognition = vision.recognize(canonical, activeMask)
+        val recognitionElapsedMs = (System.nanoTime() - processingStartedNs) / 1_000_000L
         val trackedPosition = gameTracker.position
         val currentBoardForConfidence = trackedPosition.board
         val uncertainChangedSquares = (0 until 64).count { visualIndex ->
@@ -1661,6 +1663,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             observedPosition.isPlausiblePieceCounts() &&
             (rec.occupiedBitboard == 0L || rec.occupiedBitboard == observedPosition.occupiedBitboard)
         if (!rustValidatedObservation) {
+            RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             needsFollowUpCheck = true
             consecutiveRejectedLiveFrames++
@@ -1732,6 +1735,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // Normal moves cannot increase either side's piece count; captures only reduce it.
         // New-game resets are handled above. Reject phantom material before reconciliation.
         if (!RustChessCore.canAcceptLiveTransition(trackedPosition.board, stableObservedPosition.board)) {
+            RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             needsFollowUpCheck = true
             consecutiveRejectedLiveFrames++
@@ -1927,11 +1931,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (rec.boardFen == gameTracker.position.boardFen()) {
                     vision.learnFromConfirmed(canonical, rec.boardFen, rec.squareConfidences, activeMask)
                 }
+                Log.i(
+                    "DuckChessLive",
+                    "Committed board update: frame=$frameSequence recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
+                )
                 publishPositionUpdate(norm, "Detected ${res.lastMoveSan ?: res.lastMoveUci ?: ""}")
                 runEngineForCurrentPosition()
             }
             else -> {
-                // REJECTED or AMBIGUOUS
+                // REJECTED or AMBIGUOUS: discard this candidate's confirmation history while
+                // retaining the monotonic frame sequence/timestamp watermark.
+                RustChessCore.rejectLiveObservationCandidate()
                 pendingConfirmFen = null
                 needsFollowUpCheck = true
                 consecutiveRejectedLiveFrames++
