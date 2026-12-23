@@ -37,8 +37,9 @@ class LiveObservationGateTest {
     @Test fun lowerConfidenceCandidateNeedsThreeIndependentFrames() {
         val current = emptyBoard()
         val observed = current.copyOf().apply { this[56] = 'P' }
-        assertEquals(3, observe(1, 1_000, current, observed, changedSquareConfidence = 0.68f).requiredFrames)
-        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(1, 1_000, current, observed, changedSquareConfidence = 0.68f).status)
+        val first = observe(1, 1_000, current, observed, changedSquareConfidence = 0.68f)
+        assertEquals(3, first.requiredFrames)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, first.status)
         assertEquals(RustChessCore.OBSERVATION_PENDING, observe(2, 2_000, current, observed, changedSquareConfidence = 0.68f).status)
         assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(3, 3_000, current, observed, changedSquareConfidence = 0.68f).status)
     }
