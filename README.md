@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.19-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.0-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,17 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v3.0
+
+- **Reusable live-capture bitmaps:** The MediaProjection frame path now reuses its padded RGBA decode bitmap and cropped target bitmap across frames. It validates the ImageReader row layout before copying and only rebuilds the surfaces when capture dimensions change, reducing repeated bitmap allocation and recycling during live play.
+- **Latest-position engine scheduling:** The native/WASM analysis executor now holds only one queued request and always prioritizes the newest generation. Older queued positions are discarded instead of accumulating behind slow engine startup or recovery.
+- **Rust-owned temporal piece tracking:** Rust now retains the previous 64-square visual-signature baseline and compares it with each new frame inside the native core. It returns only uniquely matched source-to-destination motion hints; repeated-piece ambiguity is rejected. Kotlin retains a compatibility fallback, and motion hints remain advisory rather than overriding visual evidence or legal game-state reconciliation.
+- **Automatic native Full recovery:** After a Full process failure, the app temporarily uses Lite and schedules a retry of the same latest trusted FEN after the bounded cooldown. Newer positions cancel stale retries, and cached Lite analysis cannot bypass a pending Full retry.
+- **Stronger UCI process supervision:** Critical native UCI writes are checked, unexpected process-stream termination is reported, and watchdog cleanup is tied to the exact process instance so an old timeout cannot destroy a replacement process.
+- **Live latency diagnostics:** After a confirmed position commit, the floating HUD can show capture-frame age, bitmap-copy duration, recognition duration, and the number of intermediate frame sequences skipped before recognition. The values are measurements, not guaranteed display frame rates.
+- **Capture-session diagnostics:** Android ending the MediaProjection session is now reported as a screen-capture-session stop, distinct from Stockfish engine failure; restarting monitoring may require granting screen-capture permission again.
+- **Regression coverage added:** Added Kotlin tests for capture-plane layout validation, skipped-frame accounting and native retry timing, plus Rust tests for unique motion matches, repeated-piece ambiguity, board orientation and persistent baseline reset behavior.
 
 ## New in v2.19
 
