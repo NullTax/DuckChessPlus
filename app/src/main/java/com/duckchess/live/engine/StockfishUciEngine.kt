@@ -30,6 +30,19 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 
+internal object NativeEngineRecoveryPolicy {
+    fun retryDelayMs(failureCount: Int): Long {
+        val exponent = (failureCount.coerceAtLeast(1) - 1).coerceAtMost(5)
+        return (1_000L shl exponent).coerceAtMost(30_000L)
+    }
+
+    fun shouldRetry(nowElapsedMs: Long, retryAtElapsedMs: Long): Boolean =
+        nowElapsedMs >= retryAtElapsedMs
+
+    fun remainingDelayMs(nowElapsedMs: Long, retryAtElapsedMs: Long): Long =
+        (retryAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
+}
+
 /**
  * Stockfish native ARM64 Universal UCI executable launched from app-private storage or nativeLibraryDir.
  * If native execution is unavailable or fails, analysis falls back to the Stockfish.js WebView engine
@@ -322,7 +335,7 @@ class StockfishUciEngine(private val context: Context) {
 
         // A native crash is recoverable: retry after a bounded cooldown instead of
         // permanently pinning this engine selection to Lite until the user changes settings.
-        if (selectedMode == "full" && nativeFailed && SystemClock.elapsedRealtime() >= nextNativeRetryAtMs) {
+        if (selectedMode == "full" && nativeFailed && NativeEngineRecoveryPolicy.shouldRetry(SystemClock.elapsedRealtime(), nextNativeRetryAtMs)) {
             nativeFailed = false
         }
         if (selectedMode == "full" && !nativeFailed &&
@@ -370,7 +383,7 @@ class StockfishUciEngine(private val context: Context) {
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         val recoverySuffix = if (selectedMode == "full" && nativeFailed) {
-            val remainingMs = (nextNativeRetryAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            val remainingMs = NativeEngineRecoveryPolicy.remainingDelayMs(SystemClock.elapsedRealtime(), nextNativeRetryAtMs)
             " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
         } else ""
         val levelLabel = when (thinkingLevel) {
@@ -447,7 +460,7 @@ class StockfishUciEngine(private val context: Context) {
     private fun recordNativeFailure(reason: String, error: Throwable?) {
         val streak = (nativeFailureStreak + 1).coerceAtMost(6)
         nativeFailureStreak = streak
-        val delayMs = (1_000L shl (streak - 1)).coerceAtMost(30_000L)
+        val delayMs = NativeEngineRecoveryPolicy.retryDelayMs(streak)
         nextNativeRetryAtMs = SystemClock.elapsedRealtime() + delayMs
         nativeFailed = true
         if (error == null) {
