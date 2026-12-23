@@ -1695,7 +1695,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             observedWhiteMask = rec.whiteBitboard,
             observedBlackMask = rec.blackBitboard,
             maxSquareMismatches = 1,
-            maxPlies = 4,
+            maxPlies = 2,
             allowFuzzyOrMultiPlyCommit = secondConfirmReady
         )
 
@@ -1764,7 +1764,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 blackMask = rec.blackBitboard,
                 highlightedSquares = rec.highlightedPair,
                 singleHighlightSquare = rec.singleHighlightSquare,
-                maxPlies = 4,
+                maxPlies = 2,
                 maxMismatches = 1,
                 allowFuzzyOrMultiPlyCommit = secondConfirmReady
             )
