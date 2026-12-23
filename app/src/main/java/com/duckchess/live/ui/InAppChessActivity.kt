@@ -3,6 +3,7 @@ package com.duckchess.live.ui
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -49,6 +50,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -444,14 +446,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             setPadding(dp(8), dp(5), dp(8), dp(5))
         }
 
-        val backBtn = TextView(this).apply {
-            text = "←"
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#E8EBE2"))
-            gravity = Gravity.CENTER
+        val backBtn = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_arrow_back)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#E8EBE2"))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "Back"
             background = pillBg(active = false)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             setOnClickListener { finish() }
         }
         topBar.addView(backBtn, LinearLayout.LayoutParams(
@@ -481,8 +482,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             approvedCustomHost = null
             loadChessUrl(URL_LICHESS, isExplicitUserInput = false)
         }
-        customUrlPill = makeSitePill("🔗 URL") {
+        customUrlPill = makeSitePill("URL") {
             openCustomUrlDialog()
+        }.apply {
+            val linkIcon = getDrawable(R.drawable.ic_link)?.mutate()
+            linkIcon?.setTint(Color.parseColor("#E8EBE2"))
+            setCompoundDrawablesWithIntrinsicBounds(linkIcon, null, null, null)
+            compoundDrawablePadding = dp(3)
         }
 
         topBar.addView(chessComPill, LinearLayout.LayoutParams(
@@ -560,6 +566,10 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
         errorLabel = TextView(this).apply {
             text = "Không tải được trang cờ — kiểm tra kết nối mạng"
+            val warningIcon = getDrawable(R.drawable.ic_warning)?.mutate()
+            warningIcon?.setTint(Color.parseColor("#FFD2CE"))
+            setCompoundDrawablesWithIntrinsicBounds(warningIcon, null, null, null)
+            compoundDrawablePadding = dp(5)
             setTextColor(Color.parseColor("#FFD2CE"))
             textSize = 11.5f
         }
@@ -962,7 +972,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 // Never bypass invalid/MITM TLS certificates when users log into accounts
                 handler?.cancel()
                 mainFrameLoadFailed = true
-                errorLabel.text = "⚠ Chứng chỉ HTTPS không hợp lệ — đã chặn kết nối để bảo vệ tài khoản"
+                errorLabel.text = "Chứng chỉ HTTPS không hợp lệ — đã chặn kết nối để bảo vệ tài khoản"
                 errorBanner.visibility = View.VISIBLE
             }
 
@@ -1150,7 +1160,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             addView(input)
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("🌐 Nhập địa chỉ trang cờ")
+            .setTitle("Nhập địa chỉ trang cờ")
             .setView(wrap)
             .setPositiveButton("Mở") { _, _ ->
                 loadChessUrl(input.text?.toString().orEmpty(), isExplicitUserInput = true)
@@ -1315,7 +1325,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 it.copy(
                     inAppModeActive = true,
                     analysis = null,
-                    statusMessage = "🔒 Đang đăng nhập — tạm dừng quét bảo mật"
+                    statusMessage = "Đang đăng nhập — tạm dừng quét bảo mật"
                 )
             }
             if (this::floatingHudView.isInitialized) {
@@ -2421,9 +2431,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         customUrlPill.background = pillBg(isCustom)
         customUrlPill.setTextColor(Color.parseColor(if (isCustom) "#D9FF61" else "#E8EBE2"))
         customUrlPill.text = if (kind is UrlSecurityValidator.SiteOriginKind.Custom) {
-            "🔗 " + UrlSecurityValidator.formatVisibleDomainLabel(kind.host, maxLen = 22)
+            UrlSecurityValidator.formatVisibleDomainLabel(kind.host, maxLen = 22)
         } else {
-            "🔗 URL"
+            "URL"
         }
     }
 

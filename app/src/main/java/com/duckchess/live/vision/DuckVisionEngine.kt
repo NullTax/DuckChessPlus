@@ -1928,6 +1928,9 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         val bufB = FloatArray(320)
         val bufG = FloatArray(320)
         val bufR = FloatArray(320)
+        // The normal path uses Rust's full signature extractor. Keep the compatibility
+        // fallback batched too: convert the canonical frame to luma in one JNI call.
+        val lumaPixels = CieLabConverter.rgbPixelsToLuma(canonical)
 
         return Array(64) { idx ->
             val r = idx / 8
@@ -1953,7 +1956,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 for (dx in 0 until sqSide) {
                     val gx = x0 + margin + dx
                     val masked = arrowMask != null && arrowMask[gy * BOARD_SIZE + gx]
-                    grayTile[dy * sqSide + dx] = if (masked) bgLuma else CieLabConverter.rgbToLuma(canonical[gy * BOARD_SIZE + gx])
+                    grayTile[dy * sqSide + dx] = if (masked) bgLuma else lumaPixels[gy * BOARD_SIZE + gx]
                 }
             }
             computeSquareSignature(grayTile, sqSide, null, bgLuma)

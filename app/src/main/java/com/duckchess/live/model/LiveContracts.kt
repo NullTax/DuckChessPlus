@@ -19,7 +19,8 @@ enum class EvalType {
  */
 data class EvalScore(
     val type: EvalType,
-    val value: Int
+    val value: Int,
+    val whiteExpectedScore: Float? = null
 ) {
     fun formatText(): String {
         return if (type == EvalType.MATE) {
@@ -34,6 +35,9 @@ data class EvalScore(
     fun whiteFraction(): Float {
         if (type == EvalType.MATE) {
             return if (value >= 0) 0.98f else 0.02f
+        }
+        whiteExpectedScore?.takeIf { it.isFinite() }?.let {
+            return it.coerceIn(0.02f, 0.98f)
         }
         val clamped = value.coerceIn(-1000, 1000).toDouble()
         return (1.0 / (1.0 + kotlin.math.exp(-clamped / 250.0))).toFloat().coerceIn(0.02f, 0.98f)
@@ -116,6 +120,7 @@ data class LiveSettings(
     val showOverlayEvalBar: Boolean = true,
     val inAppChessUrl: String = "https://www.chess.com/play/online",
     val engineMode: String = "lite",
+    val nativeEngineVersion: String = "stable",
     // auto follows detected board orientation; white/black lets the player override it.
     val playerSide: String = "auto"
 ) {
@@ -128,6 +133,7 @@ data class LiveSettings(
             whiteOpeningKey != previous.whiteOpeningKey ||
             blackOpeningKey != previous.blackOpeningKey ||
             engineMode != previous.engineMode ||
+            nativeEngineVersion != previous.nativeEngineVersion ||
             playerSide != previous.playerSide
     }
 }
@@ -145,7 +151,7 @@ data class LiveStatusSnapshot(
     val fullmoveNumber: Int = 1,
     val lastMoveUci: String? = null,
     val checkSquare: String? = null,
-    val statusMessage: String = "Open a chess website in the app or enable the floating overlay for live analysis",
+    val statusMessage: String = "Ready",
     val engineStatus: String = "Engine idle",
     val analysis: AnalysisSnapshot? = null,
     val learnedThemeCount: Int = 0,
