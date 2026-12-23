@@ -1569,7 +1569,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 singleHighlightSquare = rec.singleHighlightSquare,
                 observedWhiteMask = rec.whiteBitboard,
                 observedBlackMask = rec.blackBitboard,
-                maxSquareMismatches = 1,
+                maxSquareMismatches = if (isManualUserSync) 0 else 1,
                 maxPlies = 4,
                 allowFuzzyOrMultiPlyCommit = true
             )
