@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.10-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.11-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,27 @@
 The universal release package is approximately **100 MB** when it includes the pinned Stockfish development Android ARM64 Universal native executable (the upstream archive is approximately 99.5 MB). This is not the size of the app's Kotlin/Rust code alone. The earlier **~1.9 MB** figure was incorrectly mixed into the APK-size note; it is not the universal APK size. Actual package size varies by build and packaging.
 
 ---
+
+## New in v2.11
+
+- **Rust live-observation gate:** Board changes now require agreement across multiple distinct captured frames. The Rust gate uses a strictly increasing frame sequence and Android image timestamp, so replaying a cached bitmap cannot count as another confirmation.
+- **Confidence-adaptive confirmation:** Clearer recognition results require two agreeing frames; lower-confidence results require three before the candidate reaches game-state reconciliation.
+- **Per-square confidence:** Rust/Kotlin recognition returns a confidence value for each of the 64 squares. The minimum confidence among changed squares determines whether two or three independent frames are required; structurally repaired squares are treated as uncertain.
+- **Single accepted-position pipeline:** The Rust temporal gate filters stale observations before the existing legal-move tracker processes them. Engine output continues to be guarded against superseded request generations and position FENs.
+
+## Changes in v2.11
+
+- **Fresh-frame-only clean sync:** A clean sync now waits for a frame acquired after the overlays were hidden. It no longer accepts the previous cached screenshot after an arbitrary timeout.
+- **Monotonic capture metadata:** Each successfully decoded ImageReader image receives a strictly increasing sequence number and its capture timestamp. Reprocessing the same bitmap is not treated as a new observation.
+- **Live diagnostics:** Internal logs record pending and confirmed board observations, frame sequence, and recognition confidence without adding verification-status sections to the app UI.
+
+## Fixes in v2.11
+
+- Prevents duplicate or out-of-order observations from confirming a changed board.
+- Reduces transient piece-animation and single-frame misclassification commits by requiring independent frame agreement.
+- Prevents a clean sync from silently restoring an outdated board from a cached image.
+- Temporarily suppresses previous-position arrows while a changed board is being confirmed.
+- Retains legal move reconciliation for ordinary moves, captures, castling, en passant, promotions, and missed intermediate frames; Kotlin continues to own Android capture, lifecycle, and UI integration while Rust owns the temporal observation gate.
 
 ## New in v2.10
 - **New native analysis engine:** ARM64 Maximum and Ultra use the official Stockfish development build `stockfish-dev-20261221-358d1948`, pinned to the official release archive SHA-256 `52e7c12247248d16dabeca42c41a7f91b7d6278d774b45632c8a87bc4aebc8cc`. This is an upstream prerelease, not a stable Stockfish release; it may contain bugs. The non-ARM64 Full WASM fallback remains Stockfish 19.

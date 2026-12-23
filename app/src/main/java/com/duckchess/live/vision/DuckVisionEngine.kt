@@ -49,7 +49,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         val blackBitboard: Long,
         val occupiedBitboard: Long,
         val highlightedPair: Pair<Int, Int>?,
-        val singleHighlightSquare: Int? = null
+        val singleHighlightSquare: Int? = null,
+        val squareConfidences: FloatArray = FloatArray(64) { confidence }
     )
 
     private data class ThemeProfile(
@@ -704,6 +705,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
 
         val recognizedLabels = CharArray(64) { '.' }
         val squareClassDistances = Array(64) { HashMap<Char, Float>(8) }
+        val squareConfidences = FloatArray(64)
         var totalConfidence = 0f
 
         val modelForMatching = protos ?: universalPriors
@@ -741,6 +743,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             totalConfidence = nativeRecognition[0]
             for (visIdx in 0 until 64) {
                 recognizedLabels[visIdx] = nativeRecognition[1 + visIdx].toInt().toChar()
+                squareConfidences[visIdx] = nativeRecognition[1 + 64 + visIdx]
+                    .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                 val sq = ChessPosition.visualIndexToSquare(visIdx, orientation)
                 for (classIndex in 0 until MAX_PROTO_CLASSES) {
                     val ch = packedClasses[classIndex]
@@ -770,7 +774,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 if (occBb != 0L && maskFrac < 0.88f) {
                     if ((occBb and bit) == 0L) {
                         recognizedLabels[visIdx] = '.'
-                        totalConfidence += 0.94f
+                        squareConfidences[visIdx] = 0.94f
+                        totalConfidence += squareConfidences[visIdx]
                         continue
                     }
                     val isW = (whiteBb and bit) != 0L
@@ -800,7 +805,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                             ((secondDist - bestDist) / secondDist).coerceAtLeast(0f)
                         } else 1f
                         val absConf = 1f / (1f + bestDist * 12f)
-                        totalConfidence += (0.7f * margin + 0.3f * absConf).coerceIn(0f, 1f)
+                        squareConfidences[visIdx] = (0.7f * margin + 0.3f * absConf).coerceIn(0f, 1f)
+                        totalConfidence += squareConfidences[visIdx]
                         continue
                     }
                 }
@@ -827,7 +833,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 recognizedLabels[visIdx] = bestChar
                 val margin = if (secondDist > 1e-6f) ((secondDist - bestDist) / secondDist).coerceAtLeast(0f) else 1f
                 val absConf = 1f / (1f + bestDist * 12f)
-                totalConfidence += (0.7f * margin + 0.3f * absConf).coerceIn(0f, 1f)
+                squareConfidences[visIdx] = (0.7f * margin + 0.3f * absConf).coerceIn(0f, 1f)
+                totalConfidence += squareConfidences[visIdx]
             }
         } else {
             // Uncalibrated mid-game fallback using UniversalPiecePriors + CIE LAB army colors
@@ -836,7 +843,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 val bit = 1L shl sq
                 if ((occBb and bit) == 0L) {
                     recognizedLabels[visIdx] = '.'
-                    totalConfidence += 0.8f
+                    squareConfidences[visIdx] = 0.8f
+                    totalConfidence += squareConfidences[visIdx]
                     continue
                 }
                 val isW = (whiteBb and bit) != 0L
@@ -857,7 +865,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                     }
                 }
                 recognizedLabels[visIdx] = bestChar
-                totalConfidence += (1f / (1f + bestDist * 10f)).coerceIn(0f, 1f)
+                squareConfidences[visIdx] = (1f / (1f + bestDist * 10f)).coerceIn(0f, 1f)
+                totalConfidence += squareConfidences[visIdx]
             }
         }
 
@@ -874,6 +883,18 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             whiteBb = whiteBb,
             blackBb = blackBb
         )
+
+        // If structural repair changed a recognized square, treat that square as uncertain
+        // so the service asks for an extra independent frame before committing the move.
+        val repairedPosition = ChessPosition.fromFen("$repairedFen w - - 0 1")
+        if (repairedPosition != null) {
+            for (visIdx in 0 until 64) {
+                val square = ChessPosition.visualIndexToSquare(visIdx, orientation)
+                if (repairedPosition.pieceAt(square) != recognizedLabels[visIdx]) {
+                    squareConfidences[visIdx] = 0f
+                }
+            }
+        }
 
         val (hlVisPair, hlVisSingle) = inferHighlightedVisualSquares(canonicalPixels, arrowMask)
         val hlSquares = if (hlVisPair != null) {
@@ -892,7 +913,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             blackBitboard = finalBlackBb,
             occupiedBitboard = finalWhiteBb or finalBlackBb,
             highlightedPair = hlSquares,
-            singleHighlightSquare = singleHlSquare
+            singleHighlightSquare = singleHlSquare,
+            squareConfidences = squareConfidences
         )
     }
 

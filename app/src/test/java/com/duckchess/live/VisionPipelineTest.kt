@@ -165,6 +165,9 @@ class VisionPipelineTest {
         )
         val can2 = vision.cropAndCanonicalize(frame2, 540, 1200, region.left, region.top, region.size)
         val rec2 = vision.recognize(can2, mask)
+        assertEquals(64, rec2.squareConfidences.size)
+        assertTrue(rec2.squareConfidences.all { it.isFinite() && it in 0f..1f })
+
 
         // Highlighted pair must ignore coral-red premove a7/a6 and pick g1/f3!
         assertEquals(setOf(g1, f3), rec2.highlightedPair?.let { setOf(it.first, it.second) })

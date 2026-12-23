@@ -129,7 +129,13 @@ class FloatingHudView(
 
         val syncBtn = makeActionBtn("↻", "#D9FF61") { callbacks.onSyncClicked() }
         val gearBtn = makeActionBtn("⚙", "#E8EBE2") {
-            toggleQuickPanel()
+            isQuickOpen = !isQuickOpen
+            if (!isQuickOpen) {
+                activeOpeningPickerSide = null
+                openingDropdownScroll.visibility = View.GONE
+            }
+            quickPanel.visibility = if (isQuickOpen) View.VISIBLE else View.GONE
+            refreshLayoutSafe()
         }
         val minBtn = makeActionBtn("−", "#E8EBE2") { setCollapsed(true) }
         val closeBtn = makeActionBtn("✕", "#FF7A70") { callbacks.onStopClicked() }
@@ -329,16 +335,6 @@ class FloatingHudView(
         }
         bubbleRoot.addView(bubbleLogo, LayoutParams(dp(48), dp(48)))
         addView(bubbleRoot)
-    }
-
-    private fun toggleQuickPanel() {
-        isQuickOpen = !isQuickOpen
-        if (!isQuickOpen) {
-            activeOpeningPickerSide = null
-            openingDropdownScroll.visibility = View.GONE
-        }
-        quickPanel.visibility = if (isQuickOpen) View.VISIBLE else View.GONE
-        refreshLayoutSafe()
     }
 
     fun render(snapshot: LiveStatusSnapshot) {

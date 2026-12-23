@@ -29,6 +29,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Display
@@ -40,6 +41,7 @@ import androidx.core.content.IntentCompat
 import com.duckchess.live.R
 import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.chess.GameStateTracker
+import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.chess.OpeningBook
 import com.duckchess.live.config.SettingsListener
 import com.duckchess.live.config.SettingsStore
@@ -150,6 +152,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private var latestFrameBitmap: Bitmap? = null
     private var latestFrameTimestampMs = 0L
+    // ImageReader frame identity is independent of the wall-clock time used by UI status.
+    @Volatile
+    private var latestFrameSequence = 0L
+    @Volatile
+    private var latestFrameTimestampNs = 0L
+    private var captureFrameSequence = 0L
+    @Volatile
+    private var syncRequestedFrameSequence = 0L
+    @Volatile
+    private var syncRequestedTimestampNs = 0L
     private var syncRequestedAtMs = 0L
     private var prevFrameThumb: IntArray? = null
     private var lastEvaluatedThumb: IntArray? = null
@@ -692,6 +704,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private fun scrubCaptureMemory(releaseArrays: Boolean = false) {
         releaseLatestFrameBitmap()
         latestFrameTimestampMs = 0L
+        latestFrameSequence = 0L
+        latestFrameTimestampNs = 0L
+        RustChessCore.resetLiveObservationGate()
         val buf = framePixelsBuffer
         if (buf.isNotEmpty()) {
             buf.fill(0)
@@ -742,6 +757,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             floatingHudView?.invalidate()
             val t = System.currentTimeMillis()
             syncRequestedAtMs = t
+            syncRequestedFrameSequence = latestFrameSequence
+            syncRequestedTimestampNs = latestFrameTimestampNs
             hideOverlaysUntilMs = t + max(140L, delayMs)
             if (manualUserRequest) {
                 pendingManualSync = true
@@ -808,13 +825,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
             img = reader.acquireLatestImage()
             var gotFreshImage = false
             if (img != null) {
+                val captureTimestampNs = img.timestamp.takeIf { it > 0L } ?: System.nanoTime()
                 val decoded = imageToBitmap(img)
                 img.close()
                 img = null
                 if (decoded != null) {
                     val oldBmp = latestFrameBitmap
                     latestFrameBitmap = decoded
-                    latestFrameTimestampMs = now
+                    latestFrameTimestampMs = System.currentTimeMillis()
+                    latestFrameSequence = ++captureFrameSequence
+                    latestFrameTimestampNs = captureTimestampNs
                     if (oldBmp != null && oldBmp !== decoded && !oldBmp.isRecycled) {
                         try {
                             oldBmp.eraseColor(0)
@@ -843,7 +863,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
             if (pendingSync) {
                 // Ensure we have a post-hide frame if overlays were just hidden; nudge once if needed
-                if (!gotFreshImage && latestFrameTimestampMs < syncRequestedAtMs && (now - syncRequestedAtMs) < 280L) {
+                // A clean sync must use a frame captured after the overlays were hidden.
+                // Never fall back to the cached bitmap after a timeout: that can silently restore
+                // the previous position even though the external board has already moved.
+                if (!gotFreshImage || latestFrameSequence <= syncRequestedFrameSequence ||
+                    latestFrameTimestampNs <= syncRequestedTimestampNs ||
+                    latestFrameTimestampMs < syncRequestedAtMs
+                ) {
                     requestCompositorNudge()
                     nextDelay = 45L
                     return
@@ -970,7 +996,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         staticSinceMs = now
                         if (now - lastMotionRecognitionMs >= 120L) {
                             lastMotionRecognitionMs = now
-                            handleLiveFrame(bmp, curThumb, now)
+                            handleLiveFrame(bmp, curThumb, now, latestFrameSequence, latestFrameTimestampNs)
                         }
                         nextDelay = 45L
                     } else {
@@ -984,7 +1010,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             if (deltaFromEvaluated > 4.0f && !arrowsTemporarilySuppressed) {
                                 arrowSuppressedOnceForCurrentMove = false
                             }
-                            handleLiveFrame(bmp, curThumb, now)
+                            handleLiveFrame(bmp, curThumb, now, latestFrameSequence, latestFrameTimestampNs)
                             nextDelay = when {
                                 modalOccludedActive -> 750L
                                 needsFollowUpCheck -> 35L
@@ -1076,6 +1102,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         consecutiveRejectedLiveFrames = 0
         overlayBaselineRefreshAtMs = 0L
         pendingConfirmFen = null
+        RustChessCore.resetLiveObservationGate()
         mainHandler.post {
             mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
             boardOverlayView?.setArrowsSuppressed(false)
@@ -1488,7 +1515,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
     }
 
-    private fun handleLiveFrame(bmp: Bitmap, curThumb: IntArray, nowMs: Long) {
+    private fun handleLiveFrame(
+        bmp: Bitmap,
+        curThumb: IntArray,
+        nowMs: Long,
+        frameSequence: Long,
+        frameTimestampNs: Long
+    ) {
         lastHeartbeatMs = nowMs
         val norm = detectedNormRect ?: return
         val region = currentRegionForFrame(bmp.width, bmp.height) ?: return
@@ -1536,6 +1569,63 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             requestCompositorNudge()
             return
+        }
+
+        // Require stronger independent confirmation for uncertain changed squares.
+        // A board-level average must not hide one low-confidence piece classification.
+        val stableObservedPosition = observedPosition ?: return
+        val trackedPosition = gameTracker.position
+        var changedSquareCount = 0
+        var minChangedSquareConfidence = 1f
+        for (visualIndex in 0 until 64) {
+            val square = ChessPosition.visualIndexToSquare(visualIndex, vision.orientation)
+            if (stableObservedPosition.pieceAt(square) != trackedPosition.pieceAt(square)) {
+                changedSquareCount++
+                val confidence = rec.squareConfidences.getOrNull(visualIndex)
+                val safeConfidence = confidence?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+                minChangedSquareConfidence = min(minChangedSquareConfidence, safeConfidence)
+            }
+        }
+        if (changedSquareCount == 0) {
+            minChangedSquareConfidence = rec.confidence.coerceIn(0f, 1f)
+        }
+        val requiredConfirmations = if (rec.confidence >= 0.72f && minChangedSquareConfidence >= 0.70f) 2 else 3
+        val observationDecision = RustChessCore.confirmLiveObservation(
+            frameSequence = frameSequence,
+            captureTimestampNs = frameTimestampNs,
+            currentBoardFen = trackedPosition.boardFen(),
+            observedBoardFen = rec.boardFen,
+            requiredFrames = requiredConfirmations
+        )
+
+        when (observationDecision) {
+            RustChessCore.OBSERVATION_PENDING -> {
+                needsFollowUpCheck = true
+                if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+                    suppressOverlayArrowsForCleanRead()
+                }
+                Log.d(
+                    "DuckChessLive",
+                    "Board observation pending: frame=$frameSequence confidence=${rec.confidence} changedMin=$minChangedSquareConfidence changedSquares=$changedSquareCount required=$requiredConfirmations"
+                )
+                return
+            }
+            RustChessCore.OBSERVATION_STALE -> {
+                // Same cached frame or an out-of-order timestamp: it cannot add confirmation weight.
+                return
+            }
+            RustChessCore.OBSERVATION_CONFIRMED -> {
+                Log.i(
+                    "DuckChessLive",
+                    "Stable board observation confirmed: frame=$frameSequence confidence=${rec.confidence} changedMin=$minChangedSquareConfidence changedSquares=$changedSquareCount"
+                )
+            }
+            RustChessCore.OBSERVATION_UNCHANGED -> Unit
+            else -> {
+                needsFollowUpCheck = true
+                Log.w("DuckChessLive", "Invalid live observation metadata: frame=$frameSequence")
+                return
+            }
         }
 
         // Instant detection of New Game / Board Reset (32 pieces restored after captures)

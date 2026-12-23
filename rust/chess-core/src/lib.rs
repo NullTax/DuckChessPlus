@@ -1,7 +1,111 @@
 use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+
+
+#[derive(Default)]
+struct LiveBoardObservationGate {
+    last_sequence: i64,
+    last_timestamp_ns: i64,
+    candidate_fen: String,
+    candidate_count: u32,
+    candidate_timestamp_ns: i64,
+}
+
+impl LiveBoardObservationGate {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    // 0 = wait for another independent frame, 1 = stable candidate,
+    // 2 = observation matches the trusted position, -1 = stale/duplicate,
+    // -2 = invalid input.
+    fn observe(
+        &mut self,
+        sequence: i64,
+        timestamp_ns: i64,
+        current_fen: &str,
+        observed_fen: &str,
+        required_frames: u32,
+    ) -> i32 {
+        if sequence <= 0 || timestamp_ns <= 0 || observed_fen.is_empty()
+            || !(2..=4).contains(&required_frames) {
+            return -2;
+        }
+        if sequence <= self.last_sequence || timestamp_ns <= self.last_timestamp_ns {
+            return -1;
+        }
+
+        self.last_sequence = sequence;
+        self.last_timestamp_ns = timestamp_ns;
+
+        if observed_fen == current_fen {
+            self.candidate_fen.clear();
+            self.candidate_count = 0;
+            self.candidate_timestamp_ns = 0;
+            return 2;
+        }
+
+        const MAX_CONFIRMATION_GAP_NS: i64 = 750_000_000;
+        let same_recent_candidate = self.candidate_fen == observed_fen
+            && self.candidate_timestamp_ns > 0
+            && timestamp_ns - self.candidate_timestamp_ns <= MAX_CONFIRMATION_GAP_NS;
+
+        if same_recent_candidate {
+            self.candidate_count = self.candidate_count.saturating_add(1);
+        } else {
+            self.candidate_fen.clear();
+            self.candidate_fen.push_str(observed_fen);
+            self.candidate_count = 1;
+        }
+        self.candidate_timestamp_ns = timestamp_ns;
+
+        if self.candidate_count >= required_frames { 1 } else { 0 }
+    }
+}
+
+fn live_observation_gate() -> &'static Mutex<LiveBoardObservationGate> {
+    static GATE: OnceLock<Mutex<LiveBoardObservationGate>> = OnceLock::new();
+    GATE.get_or_init(|| Mutex::new(LiveBoardObservationGate::default()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeConfirmLiveObservation(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    frame_sequence: jlong,
+    capture_timestamp_ns: jlong,
+    current_board_fen: JString,
+    observed_board_fen: JString,
+    required_frames: jint,
+) -> jint {
+    let current: String = match env.get_string(&current_board_fen) {
+        Ok(value) => value.into(),
+        Err(_) => return -2,
+    };
+    let observed: String = match env.get_string(&observed_board_fen) {
+        Ok(value) => value.into(),
+        Err(_) => return -2,
+    };
+    let mut gate = live_observation_gate().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    gate.observe(
+        frame_sequence,
+        capture_timestamp_ns,
+        &current,
+        &observed,
+        required_frames as u32,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetLiveObservationGate(
+    _env: JNIEnv<'_>,
+    _class: JClass,
+) {
+    let mut gate = live_observation_gate().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    gate.reset();
+}
 
 fn clear_ray(board: &[u8], from: usize, to: usize) -> bool {
     let sf = (from % 8) as i32;
@@ -1867,6 +1971,33 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_observation_requires_distinct_monotonic_frames() {
+        let mut gate = LiveBoardObservationGate::default();
+        assert_eq!(gate.observe(10, 1_000, "old", "new", 2), 0);
+        assert_eq!(gate.observe(10, 1_000, "old", "new", 2), -1);
+        assert_eq!(gate.observe(9, 1_100, "old", "new", 2), -1);
+        assert_eq!(gate.observe(11, 2_000, "old", "new", 2), 1);
+    }
+
+    #[test]
+    fn live_observation_resets_for_current_or_changed_candidate() {
+        let mut gate = LiveBoardObservationGate::default();
+        assert_eq!(gate.observe(1, 100, "old", "candidate-a", 2), 0);
+        assert_eq!(gate.observe(2, 200, "old", "old", 2), 2);
+        assert_eq!(gate.observe(3, 300, "old", "candidate-a", 2), 0);
+        assert_eq!(gate.observe(4, 400, "old", "candidate-b", 2), 0);
+        assert_eq!(gate.observe(5, 500, "old", "candidate-b", 2), 1);
+    }
+
+    #[test]
+    fn live_observation_requires_a_fresh_confirmation_window() {
+        let mut gate = LiveBoardObservationGate::default();
+        assert_eq!(gate.observe(1, 100, "old", "new", 2), 0);
+        assert_eq!(gate.observe(2, 1_000_000_101, "old", "new", 2), 0);
+        assert_eq!(gate.observe(3, 1_000_000_201, "old", "new", 2), 1);
+    }
+
     #[test]
     fn knight_is_l_shape_only() {
         let mut board = [b'.'; 64];

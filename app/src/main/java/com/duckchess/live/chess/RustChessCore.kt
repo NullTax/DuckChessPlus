@@ -11,6 +11,12 @@ internal data class RustPositionAnalysis(
 )
 
 internal object RustChessCore {
+    const val OBSERVATION_PENDING = 0
+    const val OBSERVATION_CONFIRMED = 1
+    const val OBSERVATION_UNCHANGED = 2
+    const val OBSERVATION_STALE = -1
+    const val OBSERVATION_INVALID = -2
+    private const val MAX_CONFIRMATION_GAP_NS = 750_000_000L
     private val available: Boolean = try {
         System.loadLibrary("duckchess_core")
         true
@@ -19,6 +25,74 @@ internal object RustChessCore {
     } catch (_: SecurityException) {
         false
     }
+
+    private var fallbackLastSequence = 0L
+    private var fallbackLastTimestampNs = 0L
+    private var fallbackCandidateFen = ""
+    private var fallbackCandidateCount = 0
+    private var fallbackCandidateTimestampNs = 0L
+
+    @Synchronized
+    fun confirmLiveObservation(
+        frameSequence: Long,
+        captureTimestampNs: Long,
+        currentBoardFen: String,
+        observedBoardFen: String,
+        requiredFrames: Int = 2
+    ): Int {
+        if (frameSequence <= 0L || captureTimestampNs <= 0L || observedBoardFen.isEmpty() ||
+            requiredFrames !in 2..4) return OBSERVATION_INVALID
+        if (available) {
+            try {
+                return nativeConfirmLiveObservation(
+                    frameSequence, captureTimestampNs, currentBoardFen, observedBoardFen, requiredFrames
+                )
+            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: SecurityException) {
+            }
+        }
+        if (frameSequence <= fallbackLastSequence || captureTimestampNs <= fallbackLastTimestampNs) {
+            return OBSERVATION_STALE
+        }
+        fallbackLastSequence = frameSequence
+        fallbackLastTimestampNs = captureTimestampNs
+        if (observedBoardFen == currentBoardFen) {
+            clearFallbackCandidate()
+            return OBSERVATION_UNCHANGED
+        }
+        val recentSameCandidate = fallbackCandidateFen == observedBoardFen &&
+            fallbackCandidateTimestampNs > 0L &&
+            captureTimestampNs - fallbackCandidateTimestampNs <= MAX_CONFIRMATION_GAP_NS
+        if (recentSameCandidate) {
+            fallbackCandidateCount++
+        } else {
+            fallbackCandidateFen = observedBoardFen
+            fallbackCandidateCount = 1
+        }
+        fallbackCandidateTimestampNs = captureTimestampNs
+        return if (fallbackCandidateCount >= requiredFrames) OBSERVATION_CONFIRMED else OBSERVATION_PENDING
+    }
+
+    @Synchronized
+    fun resetLiveObservationGate() {
+        fallbackLastSequence = 0L
+        fallbackLastTimestampNs = 0L
+        clearFallbackCandidate()
+        if (available) {
+            try {
+                nativeResetLiveObservationGate()
+            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: SecurityException) {
+            }
+        }
+    }
+
+    private fun clearFallbackCandidate() {
+        fallbackCandidateFen = ""
+        fallbackCandidateCount = 0
+        fallbackCandidateTimestampNs = 0L
+    }
+
 
     fun locateBoard(argb: IntArray, width: Int, height: Int): IntArray? {
         if (!available || width < 160 || height < 160 || argb.size < width * height) return null
@@ -297,6 +371,19 @@ internal object RustChessCore {
             null
         }
     }
+
+
+    @JvmStatic
+    private external fun nativeConfirmLiveObservation(
+        frameSequence: Long,
+        captureTimestampNs: Long,
+        currentBoardFen: String,
+        observedBoardFen: String,
+        requiredFrames: Int
+    ): Int
+
+    @JvmStatic
+    private external fun nativeResetLiveObservationGate()
 
     @JvmStatic
     private external fun nativeClassifyPieceSignatures(
