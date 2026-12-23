@@ -144,6 +144,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile
     private var pendingManualSync = false
 
+    // A manual Sync is a force-reconciliation request: require three consecutive,
+    // independently captured and identical board readings before changing game state.
+    private var forceSyncCandidateFen: String? = null
+    private var forceSyncCandidateOrientation: String? = null
+    private var forceSyncCandidateCount = 0
+    private var forceSyncLastSampleSequence = 0L
+    private var forceSyncStartedAtMs = 0L
+
     @Volatile
     private var hasValidBoardSync = false
 
@@ -778,7 +786,21 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val now = System.currentTimeMillis()
         syncRequestedAtMs = now
         if (manualUserRequest) {
+            forceSyncCandidateFen = null
+            forceSyncCandidateOrientation = null
+            forceSyncCandidateCount = 0
+            forceSyncLastSampleSequence = 0L
+            forceSyncStartedAtMs = now
             pendingManualSync = true
+            // Stop stale-position analysis immediately; it will restart only after the
+            // force-sync has produced and committed a stable, reconciled position.
+            engineReqGen.incrementAndGet()
+            stockfish.stopCurrentSearch()
+            currentSuggestions = emptyList()
+            currentArrowMask = null
+            LiveStateRepository.update {
+                it.copy(analysis = null, statusMessage = "Force sync: scanning the full chessboard…")
+            }
         }
         hideOverlaysUntilMs = now + max(150L, delayMs)
         mainHandler.post {
@@ -909,6 +931,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     return
                 }
                 val isManual = pendingManualSync
+                if (isManual && !collectForceSyncSample(bmp, latestFrameSequence)) {
+                    // Re-arm against the frame just consumed. The next iteration must receive
+                    // a newer ImageReader frame; cached pixels can never count as a sample.
+                    pendingSync = true
+                    pendingManualSync = true
+                    syncRequestedFrameSequence = latestFrameSequence
+                    syncRequestedTimestampNs = latestFrameTimestampNs
+                    syncRequestedAtMs = latestFrameTimestampMs
+                    nextDelay = 14L
+                    return
+                }
                 pendingSync = false
                 pendingManualSync = false
                 handleSyncFrame(bmp, isManualUserSync = isManual)
@@ -1332,6 +1365,71 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 }
             }
         }
+    }
+
+    /**
+     * Collect three independent, consecutive visual readings before a user-requested
+     * force sync is allowed to reconcile or replace the tracked game position.
+     * The same board placement and orientation must be seen on all three fresh frames.
+     */
+    private fun collectForceSyncSample(bmp: Bitmap, frameSequence: Long): Boolean {
+        if (frameSequence <= 0L || frameSequence == forceSyncLastSampleSequence) return false
+        forceSyncLastSampleSequence = frameSequence
+
+        val now = System.currentTimeMillis()
+        if (forceSyncStartedAtMs <= 0L || now - forceSyncStartedAtMs > 5_000L) {
+            forceSyncStartedAtMs = now
+            forceSyncCandidateFen = null
+            forceSyncCandidateOrientation = null
+            forceSyncCandidateCount = 0
+        }
+
+        if (isFrameBlackedOut(bmp)) {
+            forceSyncCandidateFen = null
+            forceSyncCandidateOrientation = null
+            forceSyncCandidateCount = 0
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: screen capture is blocked") }
+            return false
+        }
+
+        val pixels = getFramePixels(bmp)
+        val region = BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
+        if (region == null || region.size < 80) {
+            forceSyncCandidateFen = null
+            forceSyncCandidateOrientation = null
+            forceSyncCandidateCount = 0
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: finding the complete chessboard…") }
+            return false
+        }
+
+        val canonical = vision.cropAndCanonicalize(
+            pixels, bmp.width, bmp.height, region.left, region.top, region.size
+        )
+        val reading = vision.recognizeBestOrientation(canonical, arrowMask = null, preferredOrientation = null)
+        val parsed = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")
+        if (parsed == null || !parsed.isPlausiblePieceCounts()) {
+            forceSyncCandidateFen = null
+            forceSyncCandidateOrientation = null
+            forceSyncCandidateCount = 0
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: checking piece recognition…") }
+            return false
+        }
+
+        val sameCandidate = forceSyncCandidateFen == reading.boardFen &&
+            forceSyncCandidateOrientation == vision.orientation
+        if (sameCandidate) {
+            forceSyncCandidateCount++
+        } else {
+            forceSyncCandidateFen = reading.boardFen
+            forceSyncCandidateOrientation = vision.orientation
+            forceSyncCandidateCount = 1
+        }
+
+        val count = forceSyncCandidateCount
+        LiveStateRepository.update {
+            it.copy(statusMessage = "Force sync: validating board and pieces ($count/3)…")
+        }
+        return count >= 3
     }
 
     private fun handleSyncFrame(bmp: Bitmap, isManualUserSync: Boolean = false) {
