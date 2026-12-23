@@ -1408,6 +1408,30 @@ class LiveAnalyzerService : Service(), SettingsListener {
         return ready
     }
 
+    private fun retainTrustedPositionAfterForceSyncFailure(
+        wasSynced: Boolean,
+        status: String,
+        norm: NormalizedRect? = detectedNormRect
+    ) {
+        if (!wasSynced) return
+        hasValidBoardSync = true
+        mainHandler.post {
+            restoreOverlaysAfterSync()
+            if (norm != null) boardOverlayView?.setBoardNormRect(norm)
+            LiveStateRepository.update {
+                it.copy(
+                    boardNormRect = norm ?: it.boardNormRect,
+                    isModalOccluded = false,
+                    statusMessage = status
+                )
+            }
+            floatingHudView?.render(LiveStateRepository.current)
+        }
+        // The old search was cancelled at force-sync start. Recalculate the last trusted
+        // position rather than leaving the user with a blank engine panel after a failed scan.
+        runEngineForCurrentPosition()
+    }
+
     private fun handleSyncFrame(bmp: Bitmap, isManualUserSync: Boolean = false) {
         try {
             val prevBoardFen = gameTracker.position.boardFen()
@@ -1421,6 +1445,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val pixels = if (frameBlack) null else getFramePixels(bmp)
             val detected = if (pixels != null) BoardDetector.locateBoard(pixels, bmp.width, bmp.height) else null
             if (detected == null || detected.size < 80 || pixels == null) {
+                if (isManualUserSync && wasSynced) {
+                    retainTrustedPositionAfterForceSyncFailure(
+                        true,
+                        if (frameBlack) "Force sync blocked — keeping the last trusted position"
+                        else "Force sync couldn't locate the board — keeping the last trusted position"
+                    )
+                    return
+                }
                 if (framePixelsBuffer.isNotEmpty()) {
                     framePixelsBuffer.fill(0)
                 }
@@ -1515,7 +1547,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
             // reconciliation (especially important after captures, promotions and sparse endgames).
             val recognizedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
             if (recognizedPosition == null || !recognizedPosition.isPlausiblePieceCounts()) {
-                if (isManualUserSync) {
+                if (isManualUserSync && wasSynced) {
+                    retainTrustedPositionAfterForceSyncFailure(
+                        true,
+                        "Force sync recognition uncertain — keeping the last trusted position",
+                        norm
+                    )
+                } else if (isManualUserSync) {
                     mainHandler.post {
                         LiveStateRepository.update {
                             it.copy(statusMessage = "Recognition uncertain — hold board steady and sync again")
@@ -1592,6 +1630,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 }
 
                 if (!synced) {
+                    if (isManualUserSync && wasSynced) {
+                        retainTrustedPositionAfterForceSyncFailure(
+                            true,
+                            "Force sync couldn't reconcile this position — keeping the last trusted position",
+                            norm
+                        )
+                        return
+                    }
                     hasValidBoardSync = false
                     engineReqGen.incrementAndGet()
                     stockfish.stopCurrentSearch()
