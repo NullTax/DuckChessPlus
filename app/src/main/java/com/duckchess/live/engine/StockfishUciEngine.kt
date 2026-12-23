@@ -338,7 +338,10 @@ class StockfishUciEngine(private val context: Context) {
             nativeFailed = false
         }
         // Never let a cached Lite result short-circuit a scheduled native Full recovery.
-        if (!continuous && !(selectedMode == "full" && nativeFailed)) {
+        if (!continuous && !(selectedMode == "full" &&
+                (nativeFailed || nativeFailureStreak > 0)
+            )
+        ) {
             getCachedAnalysis(cacheKey)?.let { return it }
         }
         if (selectedMode == "full" && !nativeFailed &&
