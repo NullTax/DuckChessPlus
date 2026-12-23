@@ -435,7 +435,7 @@ class StockfishUciEngine(private val context: Context) {
             selectedMode == "full" ->
                 "Stockfish Full is missing from this APK · tactical fallback active"
             else -> "Fallback tactical analyzer · Stockfish unavailable"
-        }
+        } + recoverySuffix
         return fallback.analyze(pos, clampedCacheMovetime, requestedPv)
     }
 
