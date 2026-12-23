@@ -2622,6 +2622,28 @@ mod tests {
     }
 
     #[test]
+    fn persistent_motion_state_isolated_between_vision_sessions() {
+        let stride = VISION_SIG_STRIDE;
+        let mut sessions: HashMap<i64, PieceMotionTrackingState> = HashMap::new();
+        let mut first_frame = vec![0.0f32; 64 * stride];
+        first_frame[48 * stride..49 * stride].fill(0.25);
+        assert!(sessions.entry(101).or_default()
+            .update(first_frame, 1u64 << 8, false).is_empty());
+
+        let mut second_frame = vec![0.0f32; 64 * stride];
+        second_frame[40 * stride..41 * stride].fill(0.25);
+        // A different session sees this as its first frame, not as a move from session 101.
+        assert!(sessions.entry(202).or_default()
+            .update(second_frame.clone(), 1u64 << 16, false).is_empty());
+
+        let tracks = sessions.entry(101).or_default()
+            .update(second_frame, 1u64 << 16, false);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].from_visual, 48);
+        assert_eq!(tracks[0].to_visual, 40);
+    }
+
+    #[test]
     fn rust_motion_tracker_finds_a_unique_vacated_to_filled_signature_match() {
         let stride = VISION_SIG_STRIDE;
         let mut previous = vec![0.0f32; 64 * stride];
