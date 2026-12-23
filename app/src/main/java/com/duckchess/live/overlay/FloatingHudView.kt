@@ -52,7 +52,7 @@ class FloatingHudView(
     private val pillRoot: LinearLayout
     private val blackScreenBanner: TextView
     private val bubbleRoot: LinearLayout
-    private lateinit var quickPanel: LinearLayout
+    private val quickPanel: LinearLayout
     private val summaryText: TextView
     private val statusText: TextView
     private val eloLabel: TextView
@@ -61,10 +61,10 @@ class FloatingHudView(
     private val evalBarCb: CheckBox
     private val whiteOpeningBtn: TextView
     private val blackOpeningBtn: TextView
-    private lateinit var sideAutoBtn: TextView
-    private lateinit var sideWhiteBtn: TextView
-    private lateinit var sideBlackBtn: TextView
-    private lateinit var openingDropdownScroll: ScrollView
+    private val sideAutoBtn: TextView
+    private val sideWhiteBtn: TextView
+    private val sideBlackBtn: TextView
+    private val openingDropdownScroll: ScrollView
     private val openingDropdownList: LinearLayout
 
     private var isCollapsed = false
@@ -444,7 +444,6 @@ class FloatingHudView(
     }
 
     private fun refreshPlayerSideSelector() {
-        if (!::sideAutoBtn.isInitialized) return
         val selected = settingsStore.settings.playerSide
         val choices = listOf(
             sideAutoBtn to "auto",

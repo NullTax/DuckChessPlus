@@ -2,7 +2,6 @@ package com.duckchess.live.ui
 
 import android.Manifest
 import android.app.AlertDialog
-import android.app.ProgressDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,6 +24,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
@@ -621,24 +621,53 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                         .setMessage("This device does not support the native ARM64 Universal engine. Download the optional Stockfish.js Full fallback (about 99 MB)? Lite remains available.")
                         .setNegativeButton("Use Lite") { _, _ -> saveOtherSettings("lite") }
                         .setPositiveButton("Download") { _, _ ->
-                            val progress = ProgressDialog(this@LiveMainActivity).apply {
-                                setTitle("Stockfish 19 Full fallback")
-                                setMessage("Downloading engine files…")
-                                setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
-                                max = 100
-                                setCancelable(false)
-                                show()
+                            val progressLabel = TextView(this@LiveMainActivity).apply {
+                                text = "Downloading engine files… 0%"
+                                setTextColor(Color.parseColor("#E8EBE2"))
+                                textSize = 14f
                             }
+                            val progressBar = ProgressBar(
+                                this@LiveMainActivity,
+                                null,
+                                android.R.attr.progressBarStyleHorizontal
+                            ).apply {
+                                isIndeterminate = false
+                                max = 100
+                                progress = 0
+                            }
+                            val progressContent = LinearLayout(this@LiveMainActivity).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setPadding(dp(20), dp(12), dp(20), dp(8))
+                                addView(progressLabel)
+                                addView(progressBar, LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    dp(24)
+                                ).apply { topMargin = dp(12) })
+                            }
+                            val progressDialog = AlertDialog.Builder(this@LiveMainActivity)
+                                .setTitle("Stockfish 19 Full fallback")
+                                .setView(progressContent)
+                                .setCancelable(false)
+                                .create()
+                            progressDialog.show()
                             StockfishEngineAssets.downloadFull(
                                 this@LiveMainActivity,
-                                { received, total -> progress.progress = ((received * 100L) / total.coerceAtLeast(1L)).toInt() },
+                                { received, total ->
+                                    val percent = ((received * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                                    runOnUiThread {
+                                        progressBar.progress = percent
+                                        progressLabel.text = "Downloading engine files… $percent%"
+                                    }
+                                },
                                 { success ->
-                                    progress.dismiss()
-                                    if (success) {
-                                        saveOtherSettings("full")
-                                        Toast.makeText(this@LiveMainActivity, "Stockfish 19 Full fallback installed and selected", Toast.LENGTH_LONG).show()
-                                    } else {
-                                        Toast.makeText(this@LiveMainActivity, "Full fallback download failed. Lite remains selected.", Toast.LENGTH_LONG).show()
+                                    runOnUiThread {
+                                        progressDialog.dismiss()
+                                        if (success) {
+                                            saveOtherSettings("full")
+                                            Toast.makeText(this@LiveMainActivity, "Stockfish 19 Full fallback installed and selected", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            Toast.makeText(this@LiveMainActivity, "Full fallback download failed. Lite remains selected.", Toast.LENGTH_LONG).show()
+                                        }
                                     }
                                 }
                             )

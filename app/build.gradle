@@ -33,6 +33,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // These executables are intentionally packaged unchanged; AGP cannot strip them.
+            keepDebugSymbols += ["**/libduckchess_core.so", "**/libstockfish.so"]
         }
     }
 

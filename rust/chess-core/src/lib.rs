@@ -420,7 +420,7 @@ fn argb_to_lab(argb: i32) -> [f32; 3] {
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRgbToLabBatch(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     pixels: JIntArray,
 ) -> jfloatArray {
@@ -757,7 +757,7 @@ fn locate_board_rust(pixels:&[i32],orig_w:usize,orig_h:usize)->Option<(usize,usi
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateBoard(
-    mut env: JNIEnv<'_>, _class: JClass, pixels: JIntArray, width: jint, height: jint,
+    env: JNIEnv<'_>, _class: JClass, pixels: JIntArray, width: jint, height: jint,
 ) -> jni::sys::jintArray {
     if width < 160 || height < 160 {return std::ptr::null_mut();}
     let (w,h)=(width as usize,height as usize);
@@ -892,13 +892,13 @@ fn verify_cached_region_rust(pixels:&[i32],w:usize,h:usize,left:usize,top:usize,
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeVerifyCachedRegion(
-    mut env:JNIEnv<'_>,_class:JClass,pixels:JIntArray,width:jint,height:jint,left:jint,top:jint,size:jint
+    env:JNIEnv<'_>,_class:JClass,pixels:JIntArray,width:jint,height:jint,left:jint,top:jint,size:jint
 )->jboolean {
     if width<160 || height<160 || left<0 || top<0 || size<120{return JNI_FALSE;}
     let(w,h)=(width as usize,height as usize);
     let count=match w.checked_mul(h){Some(n) if n<=32_000_000=>n,_=>return JNI_FALSE};
     if (env.get_array_length(&pixels).unwrap_or(-1) as usize)<count{return JNI_FALSE;}
-    let(mut x,mut y,mut s)=(left as usize,top as usize,size as usize);
+    let(x,y,s)=(left as usize,top as usize,size as usize);
     if x.checked_add(s).map_or(true,|v|v>w) || y.checked_add(s).map_or(true,|v|v>h){return JNI_FALSE;}
     let mut raw=vec![0i32;count];
     if env.get_int_array_region(&pixels,0,&mut raw).is_err(){return JNI_FALSE;}
@@ -1108,7 +1108,7 @@ fn center_modal_occluded_rust(pixels:&[i32],w:usize,h:usize,left:usize,top:usize
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsCenterModalOccluded(
-    mut env:JNIEnv<'_>,_class:JClass,pixels:JIntArray,width:jint,height:jint,left:jint,top:jint,size:jint
+    env:JNIEnv<'_>,_class:JClass,pixels:JIntArray,width:jint,height:jint,left:jint,top:jint,size:jint
 )->jboolean {
     if width<160||height<160||left<0||top<0||size<120{return JNI_FALSE;}
     let(w,h)=(width as usize,height as usize);
@@ -1516,18 +1516,19 @@ fn classify_two_army_colors(
     let mut output=[0.0f32;128];
     if fill_labs.len()!=192||occupied.len()<2||occupied.iter().any(|i|*i<0||*i>=64){return output;}
     let sparse=occupied.len()<6&&cal_white.is_finite()&&cal_black.is_finite()&&(cal_white-cal_black)>=24.0;
-    let(mut dark,mut light)=([0.0f32;3],[0.0f32;3]);
-    if sparse {
-        dark=[cal_black,128.0,128.0];light=[cal_white,128.0,128.0];
+    let (mut dark,mut light)=if sparse {
+        ([cal_black,128.0,128.0],[cal_white,128.0,128.0])
     } else {
         let mut dark_i=occupied[0] as usize;let mut light_i=dark_i;
         for vi in occupied.iter().map(|i|*i as usize) {
             if fill_labs[vi*3]<fill_labs[dark_i*3]{dark_i=vi;}
             if fill_labs[vi*3]>fill_labs[light_i*3]{light_i=vi;}
         }
-        dark=[fill_labs[dark_i*3],fill_labs[dark_i*3+1],fill_labs[dark_i*3+2]];
-        light=[fill_labs[light_i*3],fill_labs[light_i*3+1],fill_labs[light_i*3+2]];
-    }
+        (
+            [fill_labs[dark_i*3],fill_labs[dark_i*3+1],fill_labs[dark_i*3+2]],
+            [fill_labs[light_i*3],fill_labs[light_i*3+1],fill_labs[light_i*3+2]]
+        )
+    };
     let prior=if sparse{1.5f32}else{0.0};
     for _ in 0..8 {
         let(mut sum_d,mut sum_l)=([0.0f32;3],[0.0f32;3]);
@@ -1571,7 +1572,7 @@ fn classify_two_army_colors(
 }
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyTwoArmyColors(
-    mut env:JNIEnv<'_>,_class:JClass,fill_labs:JFloatArray,occupied:JIntArray,cal_white:jfloat,cal_black:jfloat
+    env:JNIEnv<'_>,_class:JClass,fill_labs:JFloatArray,occupied:JIntArray,cal_white:jfloat,cal_black:jfloat
 )->jfloatArray {
     if (env.get_array_length(&fill_labs).unwrap_or(-1) as usize)!=192{return std::ptr::null_mut();}
     let n=env.get_array_length(&occupied).unwrap_or(-1);
@@ -1654,7 +1655,7 @@ fn extract_all_signatures_rust(canonical:&[i32],mask:&[u8])->Option<Vec<f32>> {
 }
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeExtractAllSignatures(
-    mut env:JNIEnv<'_>,_class:JClass,canonical:JIntArray,arrow_mask:JBooleanArray
+    env:JNIEnv<'_>,_class:JClass,canonical:JIntArray,arrow_mask:JBooleanArray
 )->jfloatArray {
     if (env.get_array_length(&canonical).unwrap_or(-1) as usize)!=384*384{return std::ptr::null_mut();}
     let mut pixels=vec![0i32;384*384];
@@ -1838,7 +1839,7 @@ fn classify_piece_signatures_rust(
 }
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyPieceSignatures(
-    mut env:JNIEnv<'_>,_class:JClass,signatures:JFloatArray,class_codes:JIntArray,counts:JIntArray,
+    env:JNIEnv<'_>,_class:JClass,signatures:JFloatArray,class_codes:JIntArray,counts:JIntArray,
     prototypes:JFloatArray,arrow_mask:JBooleanArray,white_bb:jlong,black_bb:jlong,occ_bb:jlong,black_orientation:jboolean,mask_allowed:jboolean
 )->jfloatArray {
     let expected_sig=64*2592;let expected_proto=13*8*2592;
@@ -2138,9 +2139,9 @@ mod tests {
 
     #[test]
     fn rust_uncalibrated_classifier_keeps_empty_square_confidence() {
-        let mut sig=vec![0.0f32;64*2592];
+        let sig=vec![0.0f32;64*2592];
         let mut codes=vec![0i32;13];let mut counts=vec![0i32;13];
-        let mut protos=vec![0.0f32;13*8*2592];
+        let protos=vec![0.0f32;13*8*2592];
         codes[1]=b'P' as i32;codes[7]=b'p' as i32;
         counts[1]=1;counts[7]=1;
         let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false,false).unwrap();

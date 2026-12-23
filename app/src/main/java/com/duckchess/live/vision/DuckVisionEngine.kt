@@ -702,9 +702,9 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         // Auto-resolve built-in theme prototypes when uncalibrated so mid-game sync works out-of-the-box
         val protos: Map<Char, List<FloatArray>>? = resolvePrototypesForSigs(sigs)
 
-        val labels = CharArray(64) { '.' }
-        val sqClassDists = Array(64) { HashMap<Char, Float>(8) }
-        var confSum = 0f
+        val recognizedLabels = CharArray(64) { '.' }
+        val squareClassDistances = Array(64) { HashMap<Char, Float>(8) }
+        var totalConfidence = 0f
 
         val modelForMatching = protos ?: universalPriors
         val packedClasses = IntArray(MAX_PROTO_CLASSES)
@@ -738,15 +738,15 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             maskAllowed = protos != null
         )
         if (nativeRecognition != null && nativeRecognition.size == 1 + 64 + 64 + 64 * MAX_PROTO_CLASSES) {
-            confSum = nativeRecognition[0]
+            totalConfidence = nativeRecognition[0]
             for (visIdx in 0 until 64) {
-                labels[visIdx] = nativeRecognition[1 + visIdx].toInt().toChar()
+                recognizedLabels[visIdx] = nativeRecognition[1 + visIdx].toInt().toChar()
                 val sq = ChessPosition.visualIndexToSquare(visIdx, orientation)
                 for (classIndex in 0 until MAX_PROTO_CLASSES) {
                     val ch = packedClasses[classIndex]
                     if (ch == 0 || ch == '.'.code || packedCounts[classIndex] == 0) continue
                     val d = nativeRecognition[1 + 64 + 64 + visIdx * MAX_PROTO_CLASSES + classIndex]
-                    if (d.isFinite() && d < Float.MAX_VALUE) sqClassDists[sq][ch.toChar()] = d
+                    if (d.isFinite() && d < Float.MAX_VALUE) squareClassDistances[sq][ch.toChar()] = d
                 }
             }
         } else {
@@ -769,8 +769,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 // gate empty vs white-piece vs black-piece strictly by CIE LAB!
                 if (occBb != 0L && maskFrac < 0.88f) {
                     if ((occBb and bit) == 0L) {
-                        labels[visIdx] = '.'
-                        confSum += 0.94f
+                        recognizedLabels[visIdx] = '.'
+                        totalConfidence += 0.94f
                         continue
                     }
                     val isW = (whiteBb and bit) != 0L
@@ -786,7 +786,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                                 val d = if (sqMask36 != null) maskedShiftSearchMse(sqSig, p, sqMask36) else shiftSearchMse(sqSig, p)
                                 if (d < classMin) classMin = d
                             }
-                            sqClassDists[sq][c] = classMin
+                            squareClassDistances[sq][c] = classMin
                             if (classMin < bestDist) {
                                 secondDist = bestDist
                                 bestDist = classMin
@@ -795,12 +795,12 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                                 secondDist = classMin
                             }
                         }
-                        labels[visIdx] = bestChar
+                        recognizedLabels[visIdx] = bestChar
                         val margin = if (secondDist > 1e-6f && secondDist < Float.MAX_VALUE) {
                             ((secondDist - bestDist) / secondDist).coerceAtLeast(0f)
                         } else 1f
                         val absConf = 1f / (1f + bestDist * 12f)
-                        confSum += (0.7f * margin + 0.3f * absConf).coerceIn(0f, 1f)
+                        totalConfidence += (0.7f * margin + 0.3f * absConf).coerceIn(0f, 1f)
                         continue
                     }
                 }
@@ -815,7 +815,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                         val d = shiftSearchMse(sqSig, p)
                         if (d < classMin) classMin = d
                     }
-                    if (c != '.') sqClassDists[sq][c] = classMin
+                    if (c != '.') squareClassDistances[sq][c] = classMin
                     if (classMin < bestDist) {
                         secondDist = bestDist
                         bestDist = classMin
@@ -824,10 +824,10 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                         secondDist = classMin
                     }
                 }
-                labels[visIdx] = bestChar
+                recognizedLabels[visIdx] = bestChar
                 val margin = if (secondDist > 1e-6f) ((secondDist - bestDist) / secondDist).coerceAtLeast(0f) else 1f
                 val absConf = 1f / (1f + bestDist * 12f)
-                confSum += (0.7f * margin + 0.3f * absConf).coerceIn(0f, 1f)
+                totalConfidence += (0.7f * margin + 0.3f * absConf).coerceIn(0f, 1f)
             }
         } else {
             // Uncalibrated mid-game fallback using UniversalPiecePriors + CIE LAB army colors
@@ -835,8 +835,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 val sq = ChessPosition.visualIndexToSquare(visIdx, orientation)
                 val bit = 1L shl sq
                 if ((occBb and bit) == 0L) {
-                    labels[visIdx] = '.'
-                    confSum += 0.8f
+                    recognizedLabels[visIdx] = '.'
+                    totalConfidence += 0.8f
                     continue
                 }
                 val isW = (whiteBb and bit) != 0L
@@ -850,14 +850,14 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                         val d = shiftSearchMse(sqSig, p)
                         if (d < classMin) classMin = d
                     }
-                    sqClassDists[sq][c] = classMin
+                    squareClassDistances[sq][c] = classMin
                     if (classMin < bestDist) {
                         bestDist = classMin
                         bestChar = c
                     }
                 }
-                labels[visIdx] = bestChar
-                confSum += (1f / (1f + bestDist * 10f)).coerceIn(0f, 1f)
+                recognizedLabels[visIdx] = bestChar
+                totalConfidence += (1f / (1f + bestDist * 10f)).coerceIn(0f, 1f)
             }
         }
 
@@ -867,9 +867,9 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         val (repairedFen, finalWhiteBb, finalBlackBb) = repairToLegalChessBoard(
             sigs = sigs,
             protos = activeModel,
-            sqClassDists = sqClassDists,
+            squareClassDistances = squareClassDistances,
             fillLabs = features.fillLabs,
-            boardFen = labelsToBoardFen(labels),
+            boardFen = labelsToBoardFen(recognizedLabels),
             occBb = occBb,
             whiteBb = whiteBb,
             blackBb = blackBb
@@ -886,8 +886,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
 
         return RecognitionOutput(
             boardFen = repairedFen,
-            labels = labels,
-            confidence = confSum / 64f,
+            recognizedLabels = recognizedLabels,
+            confidence = totalConfidence / 64f,
             whiteBitboard = finalWhiteBb,
             blackBitboard = finalBlackBb,
             occupiedBitboard = finalWhiteBb or finalBlackBb,
