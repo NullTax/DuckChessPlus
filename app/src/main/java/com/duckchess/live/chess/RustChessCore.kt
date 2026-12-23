@@ -367,20 +367,15 @@ internal object RustChessCore {
         }
     }
 
-    fun estimatePieceMotionTracks(
-        previousSignatures: Array<FloatArray>,
+    @Synchronized
+    fun updatePieceMotionTracks(
         currentSignatures: Array<FloatArray>,
-        previousOccupancy: Long,
         currentOccupancy: Long,
         blackOrientation: Boolean
     ): List<RustMotionTrack>? {
-        if (!available || previousSignatures.size != 64 || currentSignatures.size != 64 ||
-            previousSignatures.any { it.size != 2592 } || currentSignatures.any { it.size != 2592 }
-        ) return null
+        if (!available || currentSignatures.size != 64 || currentSignatures.any { it.size != 2592 }) return null
         return try {
-            val result = nativeEstimatePieceMotionTracks(
-                previousSignatures, currentSignatures, previousOccupancy, currentOccupancy, blackOrientation
-            )
+            val result = nativeUpdatePieceMotionTracks(currentSignatures, currentOccupancy, blackOrientation)
             if (result.size != 13 || result[0] !in 0..4) return null
             val tracks = ArrayList<RustMotionTrack>(result[0])
             for (index in 0 until result[0]) {
@@ -398,6 +393,17 @@ internal object RustChessCore {
             null
         } catch (_: SecurityException) {
             null
+        }
+    }
+
+    @Synchronized
+    fun resetPieceMotionTracker() {
+        if (available) {
+            try {
+                nativeResetPieceMotionTracker()
+            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: SecurityException) {
+            }
         }
     }
 
@@ -518,13 +524,14 @@ internal object RustChessCore {
 
 
     @JvmStatic
-    private external fun nativeEstimatePieceMotionTracks(
-        previousSignatures: Array<FloatArray>,
+    private external fun nativeUpdatePieceMotionTracks(
         currentSignatures: Array<FloatArray>,
-        previousOccupancy: Long,
         currentOccupancy: Long,
         blackOrientation: Boolean
     ): IntArray
+
+    @JvmStatic
+    private external fun nativeResetPieceMotionTracker()
 
     @JvmStatic
     private external fun nativeSelectLegalVisualPosition(
