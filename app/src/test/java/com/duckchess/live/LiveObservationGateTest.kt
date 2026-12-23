@@ -1,61 +1,89 @@
 package com.duckchess.live
 
 import com.duckchess.live.chess.RustChessCore
+import com.duckchess.live.chess.RustLiveObservationDecision
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
 class LiveObservationGateTest {
-    @Before
-    fun resetBeforeTest() {
-        RustChessCore.resetLiveObservationGate()
-    }
+    @Before fun resetBeforeTest() = RustChessCore.resetLiveObservationGate()
+    @After fun resetAfterTest() = RustChessCore.resetLiveObservationGate()
 
-    @After
-    fun resetAfterTest() {
-        RustChessCore.resetLiveObservationGate()
-    }
+    private fun emptyBoard() = CharArray(64) { '.' }
 
-    @Test
-    fun cachedFrameCannotConfirmBoardChange() {
-        assertEquals(
-            RustChessCore.OBSERVATION_PENDING,
-            RustChessCore.confirmLiveObservation(1, 1_000, "old", "new", 2)
-        )
-        assertEquals(
-            RustChessCore.OBSERVATION_STALE,
-            RustChessCore.confirmLiveObservation(1, 1_000, "old", "new", 2)
-        )
-        assertEquals(
-            RustChessCore.OBSERVATION_CONFIRMED,
-            RustChessCore.confirmLiveObservation(2, 2_000, "old", "new", 2)
+    private fun observe(
+        sequence: Long, timestamp: Long, current: CharArray, observed: CharArray,
+        confidence: Float = 0.90f, changedSquareConfidence: Float = 0.90f,
+        blackOrientation: Boolean = false
+    ): RustLiveObservationDecision {
+        val perSquare = FloatArray(64) { confidence }
+        perSquare[0] = changedSquareConfidence
+        return RustChessCore.evaluateLiveObservation(
+            sequence, timestamp, current, observed, perSquare, confidence, blackOrientation
         )
     }
 
-    @Test
-    fun lowerConfidenceCandidateNeedsThreeIndependentFrames() {
-        assertEquals(0, RustChessCore.confirmLiveObservation(1, 1_000, "old", "new", 3))
-        assertEquals(0, RustChessCore.confirmLiveObservation(2, 2_000, "old", "new", 3))
-        assertEquals(1, RustChessCore.confirmLiveObservation(3, 3_000, "old", "new", 3))
+    @Test fun cachedFrameCannotConfirmBoardChange() {
+        val current = emptyBoard()
+        val observed = current.copyOf().apply { this[56] = 'P' }
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(1, 1_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_STALE, observe(1, 1_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(2, 2_000, current, observed).status)
     }
 
-    @Test
-    fun candidateChangeAndReturnToCurrentPositionResetConfirmation() {
-        assertEquals(0, RustChessCore.confirmLiveObservation(1, 1_000, "old", "candidate-a", 2))
-        assertEquals(0, RustChessCore.confirmLiveObservation(2, 2_000, "old", "candidate-b", 2))
-        assertEquals(2, RustChessCore.confirmLiveObservation(3, 3_000, "old", "old", 2))
-        assertEquals(0, RustChessCore.confirmLiveObservation(4, 4_000, "old", "candidate-b", 2))
-        assertEquals(1, RustChessCore.confirmLiveObservation(5, 5_000, "old", "candidate-b", 2))
+    @Test fun lowerConfidenceCandidateNeedsThreeIndependentFrames() {
+        val current = emptyBoard()
+        val observed = current.copyOf().apply { this[56] = 'P' }
+        assertEquals(3, observe(1, 1_000, current, observed, changedSquareConfidence = 0.68f).requiredFrames)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(1, 1_000, current, observed, changedSquareConfidence = 0.68f).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(2, 2_000, current, observed, changedSquareConfidence = 0.68f).status)
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(3, 3_000, current, observed, changedSquareConfidence = 0.68f).status)
     }
 
-    @Test
-    fun outOfOrderTimestampCannotConfirmBoardChange() {
-        assertEquals(0, RustChessCore.confirmLiveObservation(1, 2_000, "old", "new", 2))
-        assertEquals(
-            RustChessCore.OBSERVATION_STALE,
-            RustChessCore.confirmLiveObservation(2, 1_500, "old", "new", 2)
+    @Test fun candidateChangeAndReturnToCurrentPositionResetConfirmation() {
+        val current = emptyBoard()
+        val candidateA = current.copyOf().apply { this[56] = 'P' }
+        val candidateB = current.copyOf().apply { this[57] = 'N' }
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(1, 1_000, current, candidateA).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(2, 2_000, current, candidateB).status)
+        assertEquals(RustChessCore.OBSERVATION_UNCHANGED, observe(3, 3_000, current, current).status)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(4, 4_000, current, candidateB).status)
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(5, 5_000, current, candidateB).status)
+    }
+
+    @Test fun outOfOrderTimestampCannotConfirmBoardChange() {
+        val current = emptyBoard()
+        val observed = current.copyOf().apply { this[56] = 'P' }
+        assertEquals(RustChessCore.OBSERVATION_PENDING, observe(1, 2_000, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_STALE, observe(2, 1_500, current, observed).status)
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(3, 3_000, current, observed).status)
+    }
+
+    @Test fun changedSquareConfidenceUsesTheSelectedBoardOrientation() {
+        val current = emptyBoard()
+        val observed = current.copyOf().apply { this[7] = 'p' }
+        val black = observe(1, 1_000, current, observed, changedSquareConfidence = 0.60f, blackOrientation = true)
+        val white = RustChessCore.evaluateLiveObservation(
+            2, 2_000, current, observed, FloatArray(64) { 0.90f }.apply { this[0] = 0.60f },
+            0.90f, false
         )
-        assertEquals(1, RustChessCore.confirmLiveObservation(3, 3_000, "old", "new", 2))
+        assertEquals(1, black.changedSquares)
+        assertEquals(3, black.requiredFrames)
+        assertEquals(1, white.changedSquares)
+        assertEquals(2, white.requiredFrames)
+    }
+
+    @Test fun unchangedBoardUsesOverallConfidenceForConfirmationRequirement() {
+        val board = emptyBoard()
+        val result = RustChessCore.evaluateLiveObservation(
+            1, 1_000, board, board, FloatArray(64) { 0.10f }, 0.80f, false
+        )
+        assertEquals(0, result.changedSquares)
+        assertEquals(2, result.requiredFrames)
+        assertTrue(kotlin.math.abs(result.minimumChangedSquareConfidence - 0.80f) < 1e-6f)
+        assertEquals(RustChessCore.OBSERVATION_UNCHANGED, result.status)
     }
 }
