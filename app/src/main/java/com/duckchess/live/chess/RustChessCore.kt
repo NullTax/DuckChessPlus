@@ -193,7 +193,7 @@ internal object RustChessCore {
             for (i in 0 until 64) signatures[i].copyInto(flat, i * 2592)
             nativeClassifyPieceSignatures(flat, prototypeClasses, prototypeCounts, prototypeData,
                 arrowMask ?: BooleanArray(0), whiteBitboard, blackBitboard, occupiedBitboard, blackOrientation, maskAllowed)
-                .takeIf { it.size == 1 + 64 + 64 + 64 * 13 }
+                .takeIf { it.size >= 1 + 64 + 64 + 64 * 13 }
         } catch (_: NullPointerException) {
             null
         } catch (_: UnsatisfiedLinkError) {

@@ -2719,7 +2719,7 @@ mod tests {
         }
         let result=classify_piece_signatures_rust(&sig,&codes,&counts,&protos,&[],0,0,0,false,true).unwrap();
         assert_eq!(result[1],b'P' as u8 as f32);
-        assert_eq!(result.len(),1+64+64+64*13);
+        assert_eq!(result.len(),1+64+64+64*13+1);
     }
 
 
