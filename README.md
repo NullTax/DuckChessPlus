@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.18-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.19-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,14 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v2.19
+
+- **Recoverable native Full crashes:** A failed Stockfish Full process no longer remains disabled until the user changes engine settings. The engine records failures, destroys the stale process, and retries after a bounded exponential cooldown (1, 2, 4, 8, 16, then 30 seconds) when a later fresh analysis request arrives.
+- **No blocking retry sleeps:** Removed repeated five-second startup sleeps from the single engine worker. Each analysis request performs one bounded native launch check, allowing newer board positions to reach the worker without waiting through a ten-second retry sequence.
+- **Stable-engine recovery:** A failed Full PR search still gets one immediate attempt to recover through the stable native Full executable. Subsequent failures enter the same cooldown/retry policy and retain the explicit Lite fallback.
+- **Capture-loop diagnostics:** Frame-processing exceptions are no longer silently swallowed. They are logged with a three-second throttle while the capture loop continues scheduling frames and retains the last trusted position.
+- **Android/Rust boundary:** Android MediaProjection, ImageReader, process creation and process lifecycle remain in Kotlin because they are Android framework responsibilities. Rust remains responsible for chess-state validation and native vision/tracking operations; this release focuses on making the Kotlin-to-native engine boundary recoverable rather than moving Android APIs into Rust.
 
 ## New in v2.18
 
