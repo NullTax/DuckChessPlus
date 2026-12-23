@@ -3,20 +3,29 @@ package com.duckchess.live.engine
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.ZipFile
 
 /**
- * Downloads the official Stockfish.js 19.0.2 single-threaded Full engine.
- * Files are stored privately and are only exposed to the isolated local WebView worker.
+ * Manages Stockfish 19 Full WASM downloads and the stable native ARM64 executable
+ * packaged in the APK. Package inspection diagnoses a missing extraction; ProcessBuilder
+ * only receives the Android-managed nativeLibraryDir executable.
  */
 object StockfishEngineAssets {
     private const val RELEASE = "https://github.com/nmrugg/stockfish.js/releases/download/v19.0.2"
     private const val FULL_JS = "stockfish-19-single.js"
     private const val FULL_WASM = "stockfish-19-single.wasm"
     private const val FULL_WASM_BYTES = 99_169_054L
+    private const val NATIVE_FILE = "libstockfish.so"
+    private const val NATIVE_APK_ENTRY = "lib/arm64-v8a/libstockfish.so"
+    private const val MIN_NATIVE_BYTES = 10_000_000L
+    private const val MAX_NATIVE_BYTES = 256L * 1024L * 1024L
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun engineDirectory(context: Context): File =
@@ -26,6 +35,95 @@ object StockfishEngineAssets {
         val dir = engineDirectory(context)
         return File(dir, FULL_JS).length() > 20_000L &&
             File(dir, FULL_WASM).length() == FULL_WASM_BYTES
+    }
+
+    /**
+     * Checks the real packaged ARM64 executable, not just the device ABI.
+     * This keeps the Engine panel from claiming Full is built in when the APK
+     * was produced without the native Stockfish packaging task.
+     */
+    fun isNativeFullPackaged(context: Context): Boolean {
+        if (!supportsNativeArm64()) return false
+        if (isNativeFullRunnable(context)) return true
+        return packagedApks(context).any { apk ->
+            try {
+                ZipFile(apk).use { zip ->
+                    val entry = zip.getEntry(NATIVE_APK_ENTRY) ?: return@use false
+                    if (entry.isDirectory || entry.size !in MIN_NATIVE_BYTES..MAX_NATIVE_BYTES) {
+                        return@use false
+                    }
+                    zip.getInputStream(entry).use { isArm64Elf(it) }
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    /**
+     * ProcessBuilder must launch from Android's extracted native-library directory.
+     * Android 10+ blocks executing app-written binaries from writable app-private storage,
+     * so we never copy this executable into filesDir or codeCacheDir.
+     */
+    fun isNativeFullRunnable(context: Context): Boolean {
+        if (!supportsNativeArm64()) return false
+        val nativeDir = context.applicationInfo?.nativeLibraryDir ?: return false
+        val binary = File(nativeDir, NATIVE_FILE)
+        return isValidNativeBinary(binary) && binary.canExecute()
+    }
+
+    fun resolveNativeFullBinary(context: Context): File? {
+        if (!supportsNativeArm64()) return null
+        val nativeDir = context.applicationInfo?.nativeLibraryDir ?: return null
+        val binary = File(nativeDir, NATIVE_FILE)
+        return binary.takeIf { isValidNativeBinary(it) && it.canExecute() }
+    }
+
+    private fun supportsNativeArm64(): Boolean =
+        Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
+
+    private fun packagedApks(context: Context): List<File> {
+        val info = context.applicationInfo ?: return emptyList()
+        val result = ArrayList<File>(1 + (info.splitSourceDirs?.size ?: 0))
+        if (!info.sourceDir.isNullOrBlank()) result.add(File(info.sourceDir))
+        info.splitSourceDirs?.forEach { path ->
+            if (!path.isNullOrBlank()) result.add(File(path))
+        }
+        return result.filter { it.isFile }
+    }
+
+    private fun isValidNativeBinary(file: File): Boolean {
+        if (!file.isFile || file.length() !in MIN_NATIVE_BYTES..MAX_NATIVE_BYTES) return false
+        return try {
+            FileInputStream(file).use { isArm64Elf(it) }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isArm64Elf(input: InputStream): Boolean {
+        val header = ByteArray(20)
+        var offset = 0
+        while (offset < header.size) {
+            val count = input.read(header, offset, header.size - offset)
+            if (count < 0) return false
+            offset += count
+        }
+        return isArm64ElfHeader(header)
+    }
+
+    internal fun isArm64ElfHeader(header: ByteArray): Boolean {
+        if (header.size < 20) return false
+        val isElf64LittleEndian =
+            header[0] == 0x7f.toByte() &&
+            header[1] == 'E'.code.toByte() &&
+            header[2] == 'L'.code.toByte() &&
+            header[3] == 'F'.code.toByte() &&
+            header[4] == 2.toByte() &&
+            header[5] == 1.toByte()
+        val machine = (header[18].toInt() and 0xff) or
+            ((header[19].toInt() and 0xff) shl 8)
+        return isElf64LittleEndian && machine == 183
     }
 
     fun downloadFull(

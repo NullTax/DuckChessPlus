@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.model.AnalysisSnapshot
@@ -313,6 +314,10 @@ class StockfishUciEngine(private val context: Context) {
             nativeFailed = true
         }
 
+        val nativeFullPackagedAvailable = selectedMode == "full" &&
+            StockfishEngineAssets.isNativeFullPackaged(context)
+        val nativeFullRunnableAvailable = selectedMode == "full" &&
+            StockfishEngineAssets.isNativeFullRunnable(context)
         val fullWasmAvailable = selectedMode == "full" &&
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
@@ -331,7 +336,12 @@ class StockfishUciEngine(private val context: Context) {
             }
             activeBackendStatus = when {
                 fullWasmAvailable -> "$levelLabel · Stockfish 19 Full · WASM · 1T/${wasmHashMb}MB"
-                selectedMode == "full" -> "$levelLabel · Stockfish 19 Lite · WASM fallback · Full unavailable · 1T/${wasmHashMb}MB"
+                selectedMode == "full" && nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · Full is in APK but not extracted · reinstall v2.14 · 1T/${wasmHashMb}MB"
+                selectedMode == "full" && nativeFullRunnableAvailable ->
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · bundled Full native failed to launch · 1T/${wasmHashMb}MB"
+                selectedMode == "full" ->
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · Full binary not found in this APK · 1T/${wasmHashMb}MB"
                 else -> "$levelLabel · Stockfish 19 Lite · WASM · 1T/${wasmHashMb}MB"
             }
             try {
@@ -350,7 +360,17 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
         }
-        activeBackendStatus = "Fallback tactical analyzer · Stockfish unavailable"
+        activeBackendStatus = when {
+            selectedMode == "full" && nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
+                "Full is in the APK but Android did not extract it · reinstall v2.14"
+            selectedMode == "full" && nativeFullRunnableAvailable ->
+                "Bundled Stockfish Full failed to launch · WASM fallback unavailable"
+            selectedMode == "full" && fullWasmAvailable ->
+                "Stockfish Full WASM failed to start · tactical fallback active"
+            selectedMode == "full" ->
+                "Stockfish Full is missing from this APK · tactical fallback active"
+            else -> "Fallback tactical analyzer · Stockfish unavailable"
+        }
         return fallback.analyze(pos, clampedCacheMovetime, requestedPv)
     }
 
@@ -365,10 +385,18 @@ class StockfishUciEngine(private val context: Context) {
             }
             destroyProcess()
         }
-        val libDir = context.applicationInfo?.nativeLibraryDir ?: return false
-        val stableBinary = File(libDir, "libstockfish.so")
-        val requestedBinary = if (nativeEngineVersion == "pr") StockfishPrEngineAssets.nativeBinary(context) else null
-        val bin = requestedBinary ?: stableBinary
+        val requestedBinary = if (
+            nativeEngineVersion == "pr" && StockfishPrEngineAssets.isInstalled(context)
+        ) {
+            StockfishPrEngineAssets.nativeBinary(context)
+        } else {
+            null
+        }
+        val stableBinary = StockfishEngineAssets.resolveNativeFullBinary(context)
+        val bin = requestedBinary ?: stableBinary ?: run {
+            Log.w("DuckChessEngine", "No executable Stockfish 19 Full ARM64 binary is available in Android nativeLibraryDir.")
+            return false
+        }
         if (!bin.exists()) {
             if (requestedBinary != null) return ensureStarted("stable")
             return false
@@ -406,6 +434,7 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
             if (!gotUciOk) {
+                Log.e("DuckChessEngine", "Native Stockfish did not complete its UCI handshake from ${bin.absolutePath}.")
                 destroyProcess()
                 return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
             }
@@ -420,6 +449,7 @@ class StockfishUciEngine(private val context: Context) {
             sendCommand("setoption name UCI_ShowWDL value true")
             sendCommand("setoption name Ponder value false")
             if (!awaitNativeReady(proc, r, 2500L)) {
+                Log.e("DuckChessEngine", "Native Stockfish failed its initial isready handshake from ${bin.absolutePath}.")
                 destroyProcess()
                 return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
             }
@@ -427,7 +457,8 @@ class StockfishUciEngine(private val context: Context) {
             configuredNativeHashMb = profile.second
             configuredElo = Int.MIN_VALUE
             true
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.e("DuckChessEngine", "Could not launch native Stockfish from ${bin.absolutePath}; using the fallback engine.", error)
             destroyProcess()
             if (requestedBinary != null && requestedBinary != stableBinary) {
                 return ensureStarted("stable")
@@ -1021,7 +1052,7 @@ class StockfishUciEngine(private val context: Context) {
 
     companion object {
         private const val CONTINUOUS_IDLE_TIMEOUT_MS = 45_000L
-        private const val LIVE_UPDATE_INTERVAL_MS = 120L
+        private const val LIVE_UPDATE_INTERVAL_MS = 60L
         private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 256
         private const val MAX_UCI_LINE_LEN = 4096
