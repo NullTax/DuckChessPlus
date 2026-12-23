@@ -2593,7 +2593,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val height = image.height
         val layout = CapturePlaneLayoutResolver.resolve(width, height, pixelStride, rowStride) ?: return null
         val paddedWidth = layout.paddedWidth
-        if (buffer.remaining() < layout.requiredBytes) return null
+        if (buffer.limit() < layout.requiredBytes) return null
 
         var scratch = captureScratchBitmap
         var target = captureTargetBitmap
