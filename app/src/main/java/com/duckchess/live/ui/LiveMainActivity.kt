@@ -525,7 +525,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     }
 
     private fun openEngineManagerDialog() {
-        val prInstalled = StockfishPrEngineAssets.isInstalled(this)
+        val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
+        val prInstalled = hasNativeArm64 && StockfishPrEngineAssets.isInstalled(this)
+        val fullWasmInstalled = StockfishEngineAssets.isFullInstalled(this)
         val current = settingsStore.settings
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -533,7 +535,12 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         var dialog: AlertDialog? = null
 
-        fun addEngineRow(label: String, selected: Boolean, downloadable: Boolean, onChoose: () -> Unit) {
+        fun addEngineRow(
+            label: String,
+            selected: Boolean,
+            downloadAction: (() -> Unit)?,
+            onChoose: () -> Unit
+        ) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -550,17 +557,15 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                 isSingleLine = true
             }
             row.addView(title, LinearLayout.LayoutParams(0, dp(46), 1f))
-            if (downloadable) {
+            if (downloadAction != null) {
                 val downloadButton = ImageButton(this).apply {
                     setImageResource(R.drawable.ic_download)
                     imageTintList = ColorStateList.valueOf(Color.parseColor("#D9FF61"))
                     background = null
-                    contentDescription = "Download Full PR"
-                    isEnabled = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
-                    alpha = if (isEnabled) 1f else 0.35f
+                    contentDescription = "Download $label"
                     setOnClickListener {
                         dialog?.dismiss()
-                        downloadFullPrEngine()
+                        downloadAction()
                     }
                 }
                 row.addView(downloadButton, LinearLayout.LayoutParams(dp(44), dp(44)))
@@ -570,23 +575,37 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             ).apply { bottomMargin = dp(7) })
         }
 
-        addEngineRow("Lite - Built in", current.engineMode == "lite", false) {
+        addEngineRow("Lite - Built in", current.engineMode == "lite", null) {
             settingsStore.update { it.copy(engineMode = "lite", nativeEngineVersion = "stable") }
             dialog?.dismiss()
         }
-        addEngineRow("Full - Built in", current.engineMode == "full" && current.nativeEngineVersion == "stable", false) {
-            settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
-            dialog?.dismiss()
-        }
-        if (prInstalled) {
-            addEngineRow("Full PR - Downloaded", current.engineMode == "full" && current.nativeEngineVersion == "pr", false) {
-                settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "pr") }
+        if (hasNativeArm64) {
+            addEngineRow("Full - Built in", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
+                settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
+                dialog?.dismiss()
+            }
+        } else if (fullWasmInstalled) {
+            addEngineRow("Full - Downloaded", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
+                settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
                 dialog?.dismiss()
             }
         } else {
-            addEngineRow("Full PR", false, true) {
+            addEngineRow("Full", false, { downloadFullWasmEngine() }) {
                 dialog?.dismiss()
-                downloadFullPrEngine()
+                downloadFullWasmEngine()
+            }
+        }
+        if (hasNativeArm64) {
+            if (prInstalled) {
+                addEngineRow("Full PR - Downloaded", current.engineMode == "full" && current.nativeEngineVersion == "pr", null) {
+                    settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "pr") }
+                    dialog?.dismiss()
+                }
+            } else {
+                addEngineRow("Full PR", false, { downloadFullPrEngine() }) {
+                    dialog?.dismiss()
+                    downloadFullPrEngine()
+                }
             }
         }
 
@@ -597,6 +616,59 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             .create()
         dialog?.show()
         applyWindowOverlayProtection(dialog?.window)
+    }
+
+    private fun downloadFullWasmEngine() {
+        if (StockfishEngineAssets.isFullInstalled(this)) {
+            settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
+            return
+        }
+        val progressLabel = TextView(this).apply {
+            text = "Downloading engine… 0%"
+            setTextColor(Color.parseColor("#E8EBE2"))
+            textSize = 14f
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = false
+            max = 100
+            progress = 0
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+            addView(progressLabel)
+            addView(progressBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(24)
+            ).apply { topMargin = dp(12) })
+        }
+        val progressDialog = AlertDialog.Builder(this)
+            .setTitle("Full")
+            .setView(content)
+            .setCancelable(false)
+            .create()
+        progressDialog.show()
+        applyWindowOverlayProtection(progressDialog.window)
+        StockfishEngineAssets.downloadFull(
+            this,
+            { received, total ->
+                val percent = ((received * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                runOnUiThread {
+                    progressBar.progress = percent
+                    progressLabel.text = "Downloading engine… $percent%"
+                }
+            },
+            { success ->
+                runOnUiThread {
+                    progressDialog.dismiss()
+                    if (success) {
+                        settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
+                        Toast.makeText(this, "Full downloaded and selected.", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, "Full download failed. Current engine selection was kept.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
     }
 
     private fun downloadFullPrEngine() {
@@ -689,13 +761,19 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         box.addView(makeInfoLabel(
             "ENGINE",
-            "Lite uses the compact built-in Stockfish 19 engine. Full uses stable Stockfish 19 native ARM64, with the existing WASM fallback on unsupported devices. Maximum and Ultra always request Full-strength search. Full PR is an optional, separately downloaded development build."
+            "Lite uses the compact built-in Stockfish 19 engine. Full uses stable Stockfish 19 native ARM64, with the WASM Full download on unsupported devices. Maximum and Ultra always request Full-strength search. Full PR is an optional ARM64 development build."
         ))
+        val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
+        val fullWasmInstalled = StockfishEngineAssets.isFullInstalled(this)
         val engineOptions = mutableListOf(
-            "Lite - Built in" to ("lite" to "stable"),
-            "Full - Built in" to ("full" to "stable")
+            "Lite - Built in" to ("lite" to "stable")
         )
-        if (StockfishPrEngineAssets.isInstalled(this)) {
+        if (hasNativeArm64) {
+            engineOptions.add("Full - Built in" to ("full" to "stable"))
+        } else if (fullWasmInstalled) {
+            engineOptions.add("Full - Downloaded" to ("full" to "stable"))
+        }
+        if (hasNativeArm64 && StockfishPrEngineAssets.isInstalled(this)) {
             engineOptions.add("Full PR - Downloaded" to ("full" to "pr"))
         }
         val engineSpinner = Spinner(this).apply {
@@ -707,8 +785,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             val selected = engineOptions.indexOfFirst {
                 it.second.first == cfg.engineMode && it.second.second == cfg.nativeEngineVersion
             }
-            val stableFull = engineOptions.indexOfFirst { it.second == ("full" to "stable") }
-            setSelection(if (selected >= 0) selected else if (cfg.engineMode == "full") stableFull else 0)
+            setSelection(if (selected >= 0) selected else 0)
         }
         box.addView(engineSpinner)
 
@@ -848,11 +925,10 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                         )
                     }
                 }
-                val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
                 if (selectedNativeVersion == "pr" && !hasNativeArm64) {
                     Toast.makeText(this@LiveMainActivity, "Full PR requires an ARM64 device.", Toast.LENGTH_LONG).show()
                     saveOtherSettings("full", "stable")
-                } else if (selectedMode == "lite" || hasNativeArm64 || StockfishEngineAssets.isFullInstalled(this@LiveMainActivity)) {
+                } else if (selectedMode == "lite" || hasNativeArm64 || fullWasmInstalled) {
                     saveOtherSettings(selectedMode, selectedNativeVersion)
                     if (selectedMode == "full" && !hasNativeArm64) {
                         Toast.makeText(this@LiveMainActivity, "Using the installed Stockfish.js Full fallback on this device.", Toast.LENGTH_LONG).show()
