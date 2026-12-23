@@ -357,6 +357,19 @@ internal object RustChessCore {
         }
     }
 
+    fun rgbToLumaBatch(argb: IntArray): FloatArray? {
+        if (!available || argb.isEmpty() || argb.size > 4_000_000) return null
+        return try {
+            nativeRgbToLumaBatch(argb).takeIf { it.size == argb.size }
+        } catch (_: NullPointerException) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun repairMaterialOverflow(board: CharArray, costs: FloatArray): CharArray? {
         if (!available || board.size != 64 || costs.size != 64 * 13) return null
         return try {
@@ -431,6 +444,9 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeRgbToLabBatch(argb: IntArray): FloatArray
+
+    @JvmStatic
+    private external fun nativeRgbToLumaBatch(argb: IntArray): FloatArray
 
     @JvmStatic
     private external fun nativeAnalyzePosition(board: String): LongArray

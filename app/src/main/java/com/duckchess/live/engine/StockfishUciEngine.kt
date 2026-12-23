@@ -29,9 +29,9 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Official pinned Stockfish development Android ARM64 Universal UCI executable launched from nativeLibraryDir.
- * If ARM64 execution is unavailable or fails (for example on x86_64 emulators), automatically
- * falls back to the Stockfish.js WebView engine and then FallbackTacticalEngine.
+ * Stockfish native ARM64 Universal UCI executable launched from app-private storage or nativeLibraryDir.
+ * If native execution is unavailable or fails, analysis falls back to the Stockfish.js WebView engine
+ * and then FallbackTacticalEngine.
  */
 class StockfishUciEngine(private val context: Context) {
     private data class AnalysisCacheKey(
@@ -267,17 +267,17 @@ class StockfishUciEngine(private val context: Context) {
     ): AnalysisSnapshot {
         val currentSettings = SettingsStore.get(context).settings
         val thinkingLevel = currentSettings.thinkingLevel
-        // Maximum and Ultra are explicitly full-strength modes: prefer the official native
-        // Pinned Stockfish development executable even when the saved lightweight mode is Lite. Unsupported
-        // ABIs still fall back through the existing WASM engine path.
+        // Maximum and Ultra are full-strength modes. They use the selected native Full build
+        // on ARM64 even when the saved lightweight preference is Lite.
         val selectedMode = if (thinkingLevel == "maximum" || thinkingLevel == "ultra") {
             "full"
         } else {
             currentSettings.engineMode
         }
+        val selectedEngineKey = selectedMode + ":" + currentSettings.nativeEngineVersion
         wasmEngine.setPreferFullEngine(selectedMode == "full")
-        if (selectedMode != activeEngineMode) {
-            activeEngineMode = selectedMode
+        if (selectedEngineKey != activeEngineMode) {
+            activeEngineMode = selectedEngineKey
             nativeFailed = false
             destroyProcess()
             wasmEngine.destroy()
@@ -288,14 +288,24 @@ class StockfishUciEngine(private val context: Context) {
         val cacheKey = AnalysisCacheKey(pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel)
         if (!continuous) getCachedAnalysis(cacheKey)?.let { return it }
 
-        if (selectedMode == "full" && !nativeFailed && ensureStarted()) {
+        if (selectedMode == "full" && !nativeFailed && ensureStarted(currentSettings.nativeEngineVersion)) {
             val profile = resourceProfile()
             activeBackendStatus = nativeBackendLabel(profile)
             try {
                 return runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
             } catch (_: Exception) {
-                activeBackendStatus = "Native Full failed · switching to WebAssembly"
+                activeBackendStatus = "Native Full failed · attempting stable native engine"
                 destroyProcess()
+                val stableFallbackReady = currentSettings.nativeEngineVersion == "pr" &&
+                    ensureStarted("stable")
+                if (stableFallbackReady) {
+                    activeBackendStatus = nativeBackendLabel(resourceProfile())
+                    try {
+                        return runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
+                    } catch (_: Exception) {
+                        destroyProcess()
+                    }
+                }
                 nativeFailed = true
             }
         } else if (selectedMode == "full") {
@@ -343,7 +353,7 @@ class StockfishUciEngine(private val context: Context) {
         return fallback.analyze(pos, clampedCacheMovetime, requestedPv)
     }
 
-    private fun ensureStarted(): Boolean {
+    private fun ensureStarted(nativeEngineVersion: String): Boolean {
         val existing = synchronized(processLock) { process }
         if (existing != null) {
             val ready = synchronized(processLock) {
@@ -355,8 +365,13 @@ class StockfishUciEngine(private val context: Context) {
             destroyProcess()
         }
         val libDir = context.applicationInfo?.nativeLibraryDir ?: return false
-        val bin = File(libDir, "libstockfish.so")
-        if (!bin.exists()) return false
+        val stableBinary = File(libDir, "libstockfish.so")
+        val requestedBinary = if (nativeEngineVersion == "pr") StockfishPrEngineAssets.nativeBinary(context) else null
+        val bin = requestedBinary ?: stableBinary
+        if (!bin.exists()) {
+            if (requestedBinary != null) return ensureStarted("stable")
+            return false
+        }
         if (!bin.canExecute()) {
             bin.setExecutable(true)
         }
@@ -391,7 +406,7 @@ class StockfishUciEngine(private val context: Context) {
             }
             if (!gotUciOk) {
                 destroyProcess()
-                return false
+                return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
             }
             activeNativeEngineName = detectedEngineName?.takeIf { it.isNotBlank() }
                 ?: "Unidentified Stockfish native"
@@ -401,10 +416,11 @@ class StockfishUciEngine(private val context: Context) {
             sendCommand("setoption name Skill Level value 20")
             sendCommand("setoption name UCI_LimitStrength value false")
             sendCommand("setoption name MultiPV value 1")
+            sendCommand("setoption name UCI_ShowWDL value true")
             sendCommand("setoption name Ponder value false")
             if (!awaitNativeReady(proc, r, 2500L)) {
                 destroyProcess()
-                return false
+                return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
             }
             configuredNativeThreads = profile.first
             configuredNativeHashMb = profile.second
@@ -412,6 +428,9 @@ class StockfishUciEngine(private val context: Context) {
             true
         } catch (_: Exception) {
             destroyProcess()
+            if (requestedBinary != null && requestedBinary != stableBinary) {
+                return ensureStarted("stable")
+            }
             false
         }
     }
@@ -597,7 +616,7 @@ class StockfishUciEngine(private val context: Context) {
                         if (parsed != null) {
                             pvMap[parsed.rank] = parsed
                             val now = System.currentTimeMillis()
-                            if (onUpdate != null && now - lastUpdateAt >= 250L && reqGen == generation.get()) {
+                            if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
                                 lastUpdateAt = now
                                 onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
                             }
@@ -731,6 +750,7 @@ class StockfishUciEngine(private val context: Context) {
             configuredWasmSkill = targetSkill
         }
 
+        wasmEngine.sendCommand("setoption name UCI_ShowWDL value true")
         val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         if (wasmHashMb != configuredWasmHashMb) {
@@ -782,7 +802,7 @@ class StockfishUciEngine(private val context: Context) {
                             if (parsed != null) {
                                 pvMap[parsed.rank] = parsed
                                 val now = System.currentTimeMillis()
-                                if (onUpdate != null && now - lastUpdateAt >= 250L && reqGen == generation.get()) {
+                                if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
                                     lastUpdateAt = now
                                     onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
                                 }
@@ -845,6 +865,7 @@ class StockfishUciEngine(private val context: Context) {
         var depth = 0
         var multipv = 1
         var eval: EvalScore? = null
+        var whiteExpectedScore: Float? = null
         var pvStart = -1
         var i = 1
         while (i < tokens.size) {
@@ -869,6 +890,22 @@ class StockfishUciEngine(private val context: Context) {
                     }
                     i += 2
                 }
+                "wdl" -> if (i + 3 < tokens.size) {
+                    val wins = tokens[i + 1].toIntOrNull()
+                    val draws = tokens[i + 2].toIntOrNull()
+                    val losses = tokens[i + 3].toIntOrNull()
+                    if (wins != null && draws != null && losses != null &&
+                        wins >= 0 && draws >= 0 && losses >= 0
+                    ) {
+                        val total = wins.toLong() + draws.toLong() + losses.toLong()
+                        if (total > 0L) {
+                            val sideExpected = (wins.toDouble() + draws.toDouble() * 0.5) / total.toDouble()
+                            whiteExpectedScore = (if (turnSign >= 0) sideExpected else 1.0 - sideExpected).toFloat()
+                                .coerceIn(0f, 1f)
+                        }
+                    }
+                    i += 3
+                }
                 "pv" -> {
                     pvStart = i + 1
                     break
@@ -892,7 +929,7 @@ class StockfishUciEngine(private val context: Context) {
             rank = multipv,
             move = moveObj.uci(),
             san = pos.toSan(moveObj),
-            evaluation = eval,
+            evaluation = eval?.copy(whiteExpectedScore = whiteExpectedScore),
             depth = depth,
             pv = pvMoves
         )
@@ -983,6 +1020,7 @@ class StockfishUciEngine(private val context: Context) {
 
     companion object {
         private const val CONTINUOUS_IDLE_TIMEOUT_MS = 45_000L
+        private const val LIVE_UPDATE_INTERVAL_MS = 120L
         private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 256
         private const val MAX_UCI_LINE_LEN = 4096

@@ -1,6 +1,7 @@
 package com.duckchess.live.overlay
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -14,6 +15,7 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.CheckBox
 import android.widget.ImageView
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -22,6 +24,7 @@ import com.duckchess.live.R
 import com.duckchess.live.chess.OpeningBook
 import com.duckchess.live.chess.OpeningEntry
 import com.duckchess.live.config.SettingsStore
+import androidx.core.content.ContextCompat
 import com.duckchess.live.model.LiveStatusSnapshot
 import com.duckchess.live.model.NormalizedRect
 import kotlin.math.hypot
@@ -31,7 +34,7 @@ import kotlin.math.min
 /**
  * Minimalist, 100% auto-detecting draggable floating HUD (supports BOTH system WindowManager overlay
  * over external apps AND in-process FrameLayout container inside InAppChessActivity):
- * - Expanded Pill: 🦆 + Eval & Best Move | ↻ Sync | ⚙ Quick Settings | − Bubble | ✕ Stop
+ * - Expanded Pill: DuckChess badge, evaluation, sync, quick settings, collapse and stop controls
  * - Optional FLAG_SECURE rescue banner when external chess app blocks MediaProjection
  * - Collapsed Bubble: 48dp DuckChess badge logo, tap to expand
  */
@@ -114,7 +117,7 @@ class FloatingHudView(
             paint.isFakeBoldText = true
         }
         statusText = TextView(context).apply {
-            text = "Tap ↻ to sync"
+            text = "Tap Sync to refresh"
             setTextColor(Color.parseColor("#9DA893"))
             textSize = 9.5f
             maxLines = 3
@@ -127,8 +130,8 @@ class FloatingHudView(
             marginEnd = dp(8)
         })
 
-        val syncBtn = makeActionBtn("↻", "#D9FF61") { callbacks.onSyncClicked() }
-        val gearBtn = makeActionBtn("⚙", "#E8EBE2") {
+        val syncBtn = makeActionBtn(R.drawable.ic_sync, "#D9FF61", "Sync") { callbacks.onSyncClicked() }
+        val gearBtn = makeActionBtn(R.drawable.ic_settings, "#E8EBE2", "Quick settings") {
             isQuickOpen = !isQuickOpen
             if (!isQuickOpen) {
                 activeOpeningPickerSide = null
@@ -137,8 +140,8 @@ class FloatingHudView(
             quickPanel.visibility = if (isQuickOpen) View.VISIBLE else View.GONE
             refreshLayoutSafe()
         }
-        val minBtn = makeActionBtn("−", "#E8EBE2") { setCollapsed(true) }
-        val closeBtn = makeActionBtn("✕", "#FF7A70") { callbacks.onStopClicked() }
+        val minBtn = makeActionBtn(R.drawable.ic_minimize, "#E8EBE2", "Collapse") { setCollapsed(true) }
+        val closeBtn = makeActionBtn(R.drawable.ic_close, "#FF7A70", "Stop") { callbacks.onStopClicked() }
 
         pillRoot.addView(syncBtn)
         pillRoot.addView(gearBtn)
@@ -148,12 +151,16 @@ class FloatingHudView(
 
         // 1b. Rescue banner when external chess app blocks screen capture via FLAG_SECURE
         blackScreenBanner = TextView(context).apply {
-            text = "⚠ Chess app blocks screen capture · Tap 🌐 Open Chess Website"
+            text = "Chess app blocks screen capture · Open chess website"
             setTextColor(Color.parseColor("#FFE082"))
             textSize = 10.5f
             paint.isFakeBoldText = true
             visibility = View.GONE
             setPadding(dp(8), dp(6), dp(8), dp(6))
+            setCompoundDrawablesWithIntrinsicBounds(ContextCompat.getDrawable(context, R.drawable.ic_warning)?.apply {
+                setTint(Color.parseColor("#FFE082"))
+            }, null, null, null)
+            compoundDrawablePadding = dp(6)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#2B1D12"))
                 cornerRadius = dp(8).toFloat()
@@ -269,10 +276,10 @@ class FloatingHudView(
         whiteOpeningBtn = makeOpeningSelectorButton()
         blackOpeningBtn = makeOpeningSelectorButton()
 
-        quickPanel.addView(makeOpeningRow("♔ White:", whiteOpeningBtn) {
+        quickPanel.addView(makeOpeningRow("White:", whiteOpeningBtn) {
             toggleOpeningDropdown("white")
         })
-        quickPanel.addView(makeOpeningRow("♚ Black:", blackOpeningBtn) {
+        quickPanel.addView(makeOpeningRow("Black:", blackOpeningBtn) {
             toggleOpeningDropdown("black")
         })
 
@@ -302,12 +309,16 @@ class FloatingHudView(
 
         if (windowManager != null) {
             val openInAppBtn = TextView(context).apply {
-                text = "🌐 Open Chess.com / Lichess in DuckChess+"
+                text = "Open Chess.com / Lichess in DuckChess+"
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#D9FF61"))
                 textSize = 10.8f
                 paint.isFakeBoldText = true
                 setPadding(dp(8), dp(6), dp(8), dp(6))
+                setCompoundDrawablesWithIntrinsicBounds(ContextCompat.getDrawable(context, R.drawable.ic_globe)?.apply {
+                    setTint(Color.parseColor("#D9FF61"))
+                }, null, null, null)
+                compoundDrawablePadding = dp(6)
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#1D2615"))
                     cornerRadius = dp(7).toFloat()
@@ -353,7 +364,7 @@ class FloatingHudView(
             rawBestTxt
         }
         summaryText.text = if (snapshot.isProtectedBlackFrame && windowManager != null) {
-            "⚠ Black screen"
+            "Black screen"
         } else {
             "$evalTxt · $bestTxt"
         }
@@ -685,12 +696,14 @@ class FloatingHudView(
         }
     }
 
-    private fun makeActionBtn(label: String, colorHex: String, onClick: () -> Unit): TextView {
-        return TextView(context).apply {
-            text = label
-            setTextColor(Color.parseColor(colorHex))
-            textSize = 15f
-            setPadding(dp(7), dp(3), dp(7), dp(3))
+    private fun makeActionBtn(iconRes: Int, colorHex: String, description: String, onClick: () -> Unit): ImageButton {
+        return ImageButton(context).apply {
+            setImageResource(iconRes)
+            imageTintList = ColorStateList.valueOf(Color.parseColor(colorHex))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = description
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            background = null
             setOnClickListener { onClick() }
         }
     }

@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.11-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.12-blue?style=flat-square)
 
 </div>
 
@@ -25,9 +25,35 @@
 
 ### APK size
 
-The universal release package is approximately **100 MB** when it includes the pinned Stockfish development Android ARM64 Universal native executable (the upstream archive is approximately 99.5 MB). This is not the size of the app's Kotlin/Rust code alone. The earlier **~1.9 MB** figure was incorrectly mixed into the APK-size note; it is not the universal APK size. Actual package size varies by build and packaging.
+The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v2.12
+
+- **Stable native engine baseline:** Replaced the bundled Stockfish development executable with the official stable Stockfish 19 Android ARM64 Universal release. The build downloads the official archive and verifies SHA-256 `ebb24051aa4a222b4daaf049b882ecf1163d370c128fe02316602643f4d5e426` before extracting the native executable.
+- **Optional Full PR engine:** The development build is no longer the default or bundled native engine. Users can explicitly download the optional Full PR engine from the compact Engine panel. Its archive is pinned to SHA-256 `52e7c12247248d16dabeca42c41a7f91b7d6278d774b45632c8a87bc4aebc8cc` and verified before the ARM64 ELF executable is extracted into app-private storage. The selected PR engine falls back to stable Full if it is missing or fails to start.
+- **Compact engine manager:** Added an Engine button beside Settings with concise Lite and Full entries. ARM64 devices show built-in Lite and stable Full; non-ARM64 devices show a right-aligned download icon for the Full WASM fallback until it is installed, then list `Full - Downloaded`. Full PR is ARM64-only and shows its own right-aligned download icon until verified and installed, then appears as `Full PR - Downloaded` in Settings.
+- **On-demand setting explanations:** Replaced permanent explanatory paragraphs with circled question-mark controls beside settings. Thinking Time, Thinking Level, Engine, Teaching Elo, player side, suggested moves, board display, arrow opacity and opening choices keep their descriptions available in small popups.
+- **Consistent vector icon system:** Replaced raw emoji symbols in the main screen, floating HUD, in-app browser, warnings, opening picker and live status messages with theme-tinted Android vector icons. Controls use consistent sizing, tinting, alignment and accessible descriptions.
+- **WDL-aware evaluation:** Requests Stockfish's UCI win/draw/loss output where supported and maps expected score back to White's perspective. The evaluation bar can therefore use the engine's WDL estimate instead of relying only on the centipawn logistic approximation.
+- **Quicker live analysis refresh:** Reduced streamed evaluation publication throttling from 250 ms to 120 ms. The existing request-generation and exact-position guards remain in place so updates from superseded positions are discarded.
+- **Opponent move prediction:** While it is the opponent's turn, the HUD status can show the engine's current best move as a prediction, separately from the independently calculated player premove. The prediction is informational and is not committed as a board move.
+- **Expanded Rust vision fallback:** Added a batched Rust RGB-to-luma JNI path and used it in the Kotlin signature-extraction fallback, reducing per-pixel Kotlin conversion work. The previous scalar conversion remains as a compatibility fallback.
+- **Recognition baseline preserved:** The v2.11 independent-fresh-frame confirmation and board-recognition thresholds remain the live-sync baseline; this update does not weaken the confirmation gate.
+
+## Changes in v2.12
+
+- Native engine selection is now persisted as a separate stable/PR choice, so switching builds invalidates cached analysis and restarts the active native process.
+- Optional Full PR downloads are restricted to ARM64 devices, capped in archive size, extracted from the expected tar member only, checked for ELF/AArch64 identity and marked non-writable after installation.
+- Stockfish WDL parsing validates all three non-negative outcome counts and normalizes the expected score to White's point of view.
+- The native and WASM UCI parsers accept the same WDL information format; engines that do not emit WDL retain the existing centipawn evaluation behavior.
+
+## Fixes in v2.12
+
+- Full PR startup failures during executable lookup, process launch or UCI readiness fall back to the packaged stable native Stockfish 19 engine.
+- Engine switching now resets the active backend and analysis cache when either Lite/Full mode or stable/PR native build selection changes.
+- Removed explanatory text that permanently occupied the settings screen while retaining the underlying help inside info popups.
 
 ## New in v2.11
 
@@ -58,7 +84,7 @@ The universal release package is approximately **100 MB** when it includes the p
 - Retains legal move reconciliation for ordinary moves, captures, castling, en passant, promotions, and missed intermediate frames; Kotlin continues to own Android capture, lifecycle, and UI integration while Rust owns the temporal observation gate.
 
 ## New in v2.10
-- **New native analysis engine:** ARM64 Maximum and Ultra use the official Stockfish development build `stockfish-dev-20261221-358d1948`, pinned to the official release archive SHA-256 `52e7c12247248d16dabeca42c41a7f91b7d6278d774b45632c8a87bc4aebc8cc`. This is an upstream prerelease, not a stable Stockfish release; it may contain bugs. The non-ARM64 Full WASM fallback remains Stockfish 19.
+- **Historical v2.10 native engine:** v2.10 used the official Stockfish development build `stockfish-dev-20261221-358d1948`, pinned to the official archive SHA-256 `52e7c12247248d16dabeca42c41a7f91b7d6278d774b45632c8a87bc4aebc8cc`. This was an upstream prerelease. v2.12 replaces the bundled native build with stable Stockfish 19 and keeps the development build only as the optional Full PR download. The non-ARM64 Full WASM fallback remains Stockfish 19.
 - **Runtime engine identity:** The overlay reads the native engine's `id name` from its UCI handshake instead of assuming the executable's version from its filename.
 - **Physical-memory-aware Ultra tuning:** Native hash sizing now uses Android's total and currently available physical RAM with explicit system/free-memory reserves, rather than using the app's Java heap memory class as a proxy for device RAM.
 

@@ -64,6 +64,11 @@ object CieLabConverter {
         return out
     }
 
+    fun rgbPixelsToLuma(argb: IntArray): FloatArray {
+        RustChessCore.rgbToLumaBatch(argb)?.let { return it }
+        return FloatArray(argb.size) { index -> rgbToLuma(argb[index]) }
+    }
+
     fun rgbToLuma(argb: Int): Float {
         val r = (argb shr 16) and 0xFF
         val g = (argb shr 8) and 0xFF

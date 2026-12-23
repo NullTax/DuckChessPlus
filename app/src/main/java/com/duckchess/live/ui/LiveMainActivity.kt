@@ -3,6 +3,7 @@ package com.duckchess.live.ui
 import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -23,6 +24,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.ImageView
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -38,6 +40,7 @@ import com.duckchess.live.chess.OpeningBook
 import com.duckchess.live.chess.OpeningEntry
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.engine.StockfishEngineAssets
+import com.duckchess.live.engine.StockfishPrEngineAssets
 import com.duckchess.live.model.LiveStateListener
 import com.duckchess.live.model.LiveStateRepository
 import com.duckchess.live.model.LiveStatusSnapshot
@@ -192,10 +195,22 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         })
         header.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val gearBtn = Button(this).apply {
-            text = "⚙"
-            textSize = 18f
+        val engineBtn = Button(this).apply {
+            text = "Engine"
+            textSize = 11.5f
+            isAllCaps = false
             setTextColor(Color.parseColor("#E8EBE2"))
+            background = cardBg("#1A2016", "#313C28", 10)
+            applyStartIcon(this, R.drawable.ic_engine, Color.parseColor("#D9FF61"))
+            setOnClickListener { openEngineManagerDialog() }
+        }
+        header.addView(engineBtn, LinearLayout.LayoutParams(dp(82), dp(42)).apply { marginEnd = dp(6) })
+
+        val gearBtn = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_settings)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#E8EBE2"))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "Settings"
             background = cardBg("#1A2016", "#313C28", 10)
             setOnClickListener { openSettingsDialog() }
         }
@@ -216,6 +231,10 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         updateBannerText = TextView(this).apply {
             text = ""
+            val bellIcon = ContextCompat.getDrawable(this@LiveMainActivity, R.drawable.ic_bell)?.mutate()
+            bellIcon?.setTint(Color.parseColor("#D9FF61"))
+            setCompoundDrawablesWithIntrinsicBounds(bellIcon, null, null, null)
+            compoundDrawablePadding = dp(6)
             setTextColor(Color.parseColor("#D9FF61"))
             textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
@@ -231,42 +250,50 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         val actionCard = makeCard()
 
         val inAppWebBtn = Button(this).apply {
-            text = "🌐 Play Now in App (Chess.com / Lichess)"
+            text = "Play Now in App"
             setTextColor(Color.parseColor("#0F120D"))
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
             background = solidBg("#D9FF61", 10)
+            applyStartIcon(this, R.drawable.ic_globe, Color.parseColor("#0F120D"))
+            isAllCaps = false
             filterTouchesWhenObscured = true
             setOnClickListener {
                 InAppChessActivity.launch(this@LiveMainActivity)
             }
         }
-        actionCard.addView(
-            inAppWebBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)).apply {
-                bottomMargin = dp(4)
-            }
-        )
-        actionCard.addView(TextView(this).apply {
-            text = "Recommended: No screen-capture permission needed · Avoids black-screen issues in Chess.com"
-            setTextColor(Color.parseColor("#9AB37E"))
-            textSize = 11f
-            setPadding(dp(2), 0, dp(2), dp(10))
+        val webActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        webActionRow.addView(inAppWebBtn, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            marginEnd = dp(6)
         })
+        webActionRow.addView(makeInfoButton(
+            "In-app chess",
+            "Open Chess.com or Lichess inside DuckChess+. The in-app browser lets DuckChess+ analyze the visible board without Android screen-capture permission."
+        ), LinearLayout.LayoutParams(dp(34), dp(34)))
+        actionCard.addView(webActionRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
+        ).apply { bottomMargin = dp(10) })
 
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         toggleBtn = Button(this).apply {
-            text = "▶ Enable Floating Overlay"
+            text = "Enable Floating Overlay"
             setTextColor(Color.parseColor("#E8EBE2"))
             setTypeface(null, Typeface.BOLD)
             background = cardBg("#222B1B", "#5E7429", 10)
+            applyStartIcon(this, R.drawable.ic_play, Color.parseColor("#E8EBE2"))
+            isAllCaps = false
             filterTouchesWhenObscured = true
             setOnClickListener { onPrimaryActionClicked() }
         }
         syncBtn = Button(this).apply {
-            text = "↻ Sync"
+            text = "Sync"
             setTextColor(Color.parseColor("#E8EBE2"))
             background = cardBg("#22291D", "#3A4630", 10)
+            applyStartIcon(this, R.drawable.ic_sync, Color.parseColor("#E8EBE2"))
+            isAllCaps = false
             setOnClickListener {
                 if (LiveAnalyzerService.isRunning()) {
                     startService(Intent(this@LiveMainActivity, LiveAnalyzerService::class.java).apply {
@@ -280,7 +307,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         actionCard.addView(btnRow)
 
         statusLabel = TextView(this).apply {
-            text = "Open a chess website in the app or enable the floating overlay for live analysis"
+            text = "Ready"
             setTextColor(Color.parseColor("#A5B09B"))
             textSize = 12f
             setPadding(0, dp(8), 0, 0)
@@ -307,13 +334,15 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         // Teaching Elo & Opening Card
         val teachCard = makeCard()
-        val eloHeader = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        eloHeader.addView(TextView(this).apply {
-            text = "TEACHING ELO"
-            setTextColor(Color.parseColor("#8FA17D"))
-            textSize = 11f
-            setTypeface(null, Typeface.BOLD)
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val eloHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        eloHeader.addView(makeLabel("TEACHING ELO"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        eloHeader.addView(makeInfoButton(
+            "Teaching Elo",
+            "Sets the approximate playing strength used for teaching-style analysis. Maximum uses full strength. Maximum and Ultra thinking levels ignore the Elo handicap."
+        ), LinearLayout.LayoutParams(dp(30), dp(30)))
         eloLabel = TextView(this).apply {
             setTextColor(Color.parseColor("#D9FF61"))
             textSize = 13f
@@ -351,20 +380,20 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             })
         }
         teachCard.addView(eloSeek)
-        teachCard.addView(TextView(this).apply {
-            text = "Approximate playing strength · Lite and Full support the same range"
-            setTextColor(Color.parseColor("#8FA17D"))
-            textSize = 10.5f
-            setPadding(dp(2), 0, dp(2), dp(8))
-        })
 
-        teachCard.addView(makeLabel("WHITE OPENING"))
+        teachCard.addView(makeInfoLabel(
+            "WHITE OPENING",
+            "Choose an opening setup for the White side when a new game begins."
+        ))
         whiteSpinner = createOpeningSpinner(OpeningBook.WHITE_OPENINGS, cur.whiteOpeningKey) { key ->
             settingsStore.update { it.copy(whiteOpeningKey = key) }
         }
         teachCard.addView(whiteSpinner)
 
-        teachCard.addView(makeLabel("BLACK OPENING"))
+        teachCard.addView(makeInfoLabel(
+            "BLACK OPENING",
+            "Choose an opening setup for the Black side when a new game begins."
+        ))
         blackSpinner = createOpeningSpinner(OpeningBook.BLACK_OPENINGS, cur.blackOpeningKey) { key ->
             settingsStore.update { it.copy(blackOpeningKey = key) }
         }
@@ -385,6 +414,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                 val item = entries[position]
                 tv.text = item.label
                 val warn = item.key in OpeningBook.WARNING_OPENING_KEYS
+                val warningIcon = if (warn) ContextCompat.getDrawable(this@LiveMainActivity, R.drawable.ic_warning)?.mutate()?.apply { setTint(Color.parseColor("#FF6B6B")) } else null
+                tv.setCompoundDrawablesWithIntrinsicBounds(warningIcon, null, null, null)
+                tv.compoundDrawablePadding = dp(5)
                 tv.setTextColor(Color.parseColor(if (warn) "#FF6B6B" else "#E8EBE2"))
                 tv.setTypeface(null, if (warn) Typeface.BOLD else Typeface.NORMAL)
                 tv.textSize = 13f
@@ -397,6 +429,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                 tv.text = item.label
                 tv.setBackgroundColor(Color.parseColor("#171B14"))
                 val warn = item.key in OpeningBook.WARNING_OPENING_KEYS
+                val warningIcon = if (warn) ContextCompat.getDrawable(this@LiveMainActivity, R.drawable.ic_warning)?.mutate()?.apply { setTint(Color.parseColor("#FF6B6B")) } else null
+                tv.setCompoundDrawablesWithIntrinsicBounds(warningIcon, null, null, null)
+                tv.compoundDrawablePadding = dp(5)
                 tv.setTextColor(Color.parseColor(if (warn) "#FF6B6B" else "#E8EBE2"))
                 tv.setTypeface(null, if (warn) Typeface.BOLD else Typeface.NORMAL)
                 tv.setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -453,6 +488,242 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
     }
 
+    private fun applyStartIcon(button: TextView, iconRes: Int, tint: Int) {
+        val icon = ContextCompat.getDrawable(this, iconRes)?.mutate() ?: return
+        icon.setTint(tint)
+        button.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null)
+        button.compoundDrawablePadding = dp(7)
+    }
+
+    private fun makeInfoButton(title: String, explanation: String): ImageButton {
+        return ImageButton(this).apply {
+            setImageResource(R.drawable.ic_help_circle)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#9AB37E"))
+            background = null
+            contentDescription = "$title information"
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setOnClickListener {
+                val infoDialog = AlertDialog.Builder(this@LiveMainActivity)
+                    .setTitle(title)
+                    .setMessage(explanation)
+                    .setPositiveButton("Close", null)
+                    .create()
+                infoDialog.show()
+                applyWindowOverlayProtection(infoDialog.window)
+            }
+        }
+    }
+
+    private fun makeInfoLabel(title: String, explanation: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(makeLabel(title), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(makeInfoButton(title, explanation), LinearLayout.LayoutParams(dp(30), dp(30)))
+        }
+    }
+
+    private fun openEngineManagerDialog() {
+        val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
+        val prInstalled = hasNativeArm64 && StockfishPrEngineAssets.isInstalled(this)
+        val fullWasmInstalled = StockfishEngineAssets.isFullInstalled(this)
+        val current = settingsStore.settings
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+        }
+        var dialog: AlertDialog? = null
+
+        fun addEngineRow(
+            label: String,
+            selected: Boolean,
+            downloadAction: (() -> Unit)?,
+            onChoose: () -> Unit
+        ) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = if (selected) cardBg("#26321B", "#91AD3C", 9) else cardBg("#1A2016", "#313C28", 9)
+                setPadding(dp(12), dp(4), dp(6), dp(4))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onChoose() }
+            }
+            val title = TextView(this).apply {
+                text = label
+                setTextColor(Color.parseColor("#E8EBE2"))
+                textSize = 14f
+                isSingleLine = true
+            }
+            row.addView(title, LinearLayout.LayoutParams(0, dp(46), 1f))
+            if (downloadAction != null) {
+                val downloadButton = ImageButton(this).apply {
+                    setImageResource(R.drawable.ic_download)
+                    imageTintList = ColorStateList.valueOf(Color.parseColor("#D9FF61"))
+                    background = null
+                    contentDescription = "Download $label"
+                    setOnClickListener {
+                        dialog?.dismiss()
+                        downloadAction()
+                    }
+                }
+                row.addView(downloadButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+            }
+            box.addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+            ).apply { bottomMargin = dp(7) })
+        }
+
+        addEngineRow("Lite - Built in", current.engineMode == "lite", null) {
+            settingsStore.update { it.copy(engineMode = "lite", nativeEngineVersion = "stable") }
+            dialog?.dismiss()
+        }
+        if (hasNativeArm64) {
+            addEngineRow("Full - Built in", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
+                settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
+                dialog?.dismiss()
+            }
+        } else if (fullWasmInstalled) {
+            addEngineRow("Full - Downloaded", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
+                settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
+                dialog?.dismiss()
+            }
+        } else {
+            addEngineRow("Full", false, { downloadFullWasmEngine() }) {
+                dialog?.dismiss()
+                downloadFullWasmEngine()
+            }
+        }
+        if (hasNativeArm64) {
+            if (prInstalled) {
+                addEngineRow("Full PR - Downloaded", current.engineMode == "full" && current.nativeEngineVersion == "pr", null) {
+                    settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "pr") }
+                    dialog?.dismiss()
+                }
+            } else {
+                addEngineRow("Full PR", false, { downloadFullPrEngine() }) {
+                    dialog?.dismiss()
+                    downloadFullPrEngine()
+                }
+            }
+        }
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Engines")
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .create()
+        dialog?.show()
+        applyWindowOverlayProtection(dialog?.window)
+    }
+
+    private fun downloadFullWasmEngine() {
+        if (StockfishEngineAssets.isFullInstalled(this)) {
+            settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
+            return
+        }
+        val progressLabel = TextView(this).apply {
+            text = "Downloading engine… 0%"
+            setTextColor(Color.parseColor("#E8EBE2"))
+            textSize = 14f
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = false
+            max = 100
+            progress = 0
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+            addView(progressLabel)
+            addView(progressBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(24)
+            ).apply { topMargin = dp(12) })
+        }
+        val progressDialog = AlertDialog.Builder(this)
+            .setTitle("Full")
+            .setView(content)
+            .setCancelable(false)
+            .create()
+        progressDialog.show()
+        applyWindowOverlayProtection(progressDialog.window)
+        StockfishEngineAssets.downloadFull(
+            this,
+            { received, total ->
+                val percent = ((received * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                runOnUiThread {
+                    progressBar.progress = percent
+                    progressLabel.text = "Downloading engine… $percent%"
+                }
+            },
+            { success ->
+                runOnUiThread {
+                    progressDialog.dismiss()
+                    if (success) {
+                        settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
+                        Toast.makeText(this, "Full downloaded and selected.", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, "Full download failed. Current engine selection was kept.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
+    private fun downloadFullPrEngine() {
+        if (!Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }) {
+            Toast.makeText(this, "Full PR requires an ARM64 device.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val progressLabel = TextView(this).apply {
+            text = "Downloading engine… 0%"
+            setTextColor(Color.parseColor("#E8EBE2"))
+            textSize = 14f
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = false
+            max = 100
+            progress = 0
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+            addView(progressLabel)
+            addView(progressBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(24)
+            ).apply { topMargin = dp(12) })
+        }
+        val progressDialog = AlertDialog.Builder(this)
+            .setTitle("Full PR")
+            .setView(content)
+            .setCancelable(false)
+            .create()
+        progressDialog.show()
+        applyWindowOverlayProtection(progressDialog.window)
+        StockfishPrEngineAssets.download(
+            this,
+            { received, total ->
+                val percent = ((received * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                runOnUiThread {
+                    progressBar.progress = percent
+                    progressLabel.text = "Downloading engine… $percent%"
+                }
+            },
+            { success ->
+                runOnUiThread {
+                    progressDialog.dismiss()
+                    if (success) {
+                        settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "pr") }
+                        Toast.makeText(this, "Full PR downloaded and selected.", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, "Full PR download failed. Current engine selection was kept.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
     private fun openSettingsDialog() {
         val cfg = settingsStore.settings
         val box = LinearLayout(this).apply {
@@ -461,42 +732,68 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             setBackgroundColor(Color.parseColor("#171B14"))
         }
 
-        val timeOptions = listOf("0.2 seconds (Very fast)" to 200, "0.4 seconds (Default)" to 400, "1 second (Balanced)" to 1000, "2.5 seconds (Deep)" to 2500)
-        box.addView(makeLabel("STOCKFISH THINKING TIME"))
+        val timeOptions = listOf("0.2 s" to 200, "0.4 s" to 400, "1 s" to 1000, "2.5 s" to 2500)
+        box.addView(makeInfoLabel(
+            "THINKING TIME",
+            "Sets the requested search time for timed analysis. Maximum and Ultra use continuous, position-driven live search instead of stopping at this timer."
+        ))
         val timeSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, timeOptions.map { it.first })
             setSelection(timeOptions.indexOfFirst { it.second == cfg.movetimeMs }.coerceAtLeast(1))
         }
         box.addView(timeSpinner)
 
-        box.addView(makeLabel("THINKING LEVEL"))
+        box.addView(makeInfoLabel(
+            "THINKING LEVEL",
+            "Fast and Balanced use the configured time and Elo setting. Maximum and Ultra use full-strength search and ignore the Elo handicap. Ultra requests a larger adaptive CPU and memory profile; Android thermal, battery, and available-memory limits still apply. Both continue analyzing the current position until it changes or analysis stops."
+        ))
         val thinkingOptions = listOf(
-            "Fast · Quick analysis, lighter CPU" to "fast",
-            "Balanced · Uses configured time and lines" to "balanced",
-            "Maximum · Stockfish Full, high-performance live search" to "maximum",
-            "Ultra · Latest Stockfish dev, all cores, maximum adaptive hash" to "ultra"
+            "Fast" to "fast",
+            "Balanced" to "balanced",
+            "Maximum" to "maximum",
+            "Ultra" to "ultra"
         )
         val thinkingSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, thinkingOptions.map { it.first })
             setSelection(thinkingOptions.indexOfFirst { it.second == cfg.thinkingLevel }.coerceAtLeast(1))
         }
         box.addView(thinkingSpinner)
-        box.addView(TextView(this).apply {
-            text = "Maximum and Ultra ignore the Elo handicap and use full-strength search. On ARM64, both run the pinned official Stockfish development build; Ultra uses all reported cores (up to 16) and a larger adaptive native hash budget. Hash sizing uses physical RAM headroom, while low-memory, battery-saver and thermal conditions automatically reduce resource use. Both keep live analysis running for either side until the board changes or you stop the overlay. Non-ARM64 devices use the single-threaded Stockfish 19 Full WASM fallback. The ARM64 development engine is a prerelease and may contain bugs; sustained deep search can drain battery and heat the device."
-            setTextColor(Color.parseColor("#9AB37E"))
-            textSize = 10.5f
-            setPadding(dp(2), dp(2), dp(2), dp(8))
-        })
 
-        box.addView(makeLabel("STOCKFISH 19 ENGINE"))
-        val engineOptions = listOf("Lite · Included · WASM (Fast / Balanced)", "Full · Native ARM64 Universal · ~100 MB")
+        box.addView(makeInfoLabel(
+            "ENGINE",
+            "Lite uses the compact built-in Stockfish 19 engine. Full uses stable Stockfish 19 native ARM64, with the WASM Full download on unsupported devices. Maximum and Ultra always request Full-strength search. Full PR is an optional ARM64 development build."
+        ))
+        val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
+        val fullWasmInstalled = StockfishEngineAssets.isFullInstalled(this)
+        val engineOptions = mutableListOf(
+            "Lite - Built in" to ("lite" to "stable")
+        )
+        if (hasNativeArm64) {
+            engineOptions.add("Full - Built in" to ("full" to "stable"))
+        } else {
+            val fullLabel = if (fullWasmInstalled) "Full - Downloaded" else "Full"
+            engineOptions.add(fullLabel to ("full" to "stable"))
+        }
+        if (hasNativeArm64 && StockfishPrEngineAssets.isInstalled(this)) {
+            engineOptions.add("Full PR - Downloaded" to ("full" to "pr"))
+        }
         val engineSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, engineOptions)
-            setSelection(if (cfg.engineMode == "full") 1 else 0)
+            adapter = ArrayAdapter(
+                this@LiveMainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                engineOptions.map { it.first }
+            )
+            val selected = engineOptions.indexOfFirst {
+                it.second.first == cfg.engineMode && it.second.second == cfg.nativeEngineVersion
+            }
+            setSelection(if (selected >= 0) selected else 0)
         }
         box.addView(engineSpinner)
 
-        box.addView(makeLabel("YOUR PLAYING SIDE"))
+        box.addView(makeInfoLabel(
+            "YOUR PLAYING SIDE",
+            "Auto follows the detected board orientation. Choose White or Black to override which side DuckChess+ treats as yours."
+        ))
         val playerSideOptions = listOf("Auto-detect from board" to "auto", "I'm White" to "white", "I'm Black" to "black")
         val playerSideSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, playerSideOptions.map { it.first })
@@ -504,7 +801,10 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         box.addView(playerSideSpinner)
 
-        box.addView(makeLabel("NUMBER OF SUGGESTED MOVES"))
+        box.addView(makeInfoLabel(
+            "SUGGESTED MOVES",
+            "Controls how many candidate moves are shown. More variations require additional engine work."
+        ))
         val countOptions = listOf("1 move" to 1, "2 moves" to 2, "3 moves" to 3, "4 moves" to 4, "5 moves" to 5, "6 moves" to 6)
         val countSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, countOptions.map { it.first })
@@ -513,20 +813,33 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         box.addView(countSpinner)
 
         val arrowsCb = CheckBox(this).apply {
-            text = "Show arrows directly on the live chessboard"
+            text = "Show arrows"
             isChecked = cfg.showOverlayArrows
             setTextColor(Color.parseColor("#E8EBE2"))
         }
         val evalCb = CheckBox(this).apply {
-            text = "Show evaluation bar"
+            text = "Evaluation bar"
             isChecked = cfg.showOverlayEvalBar
             setTextColor(Color.parseColor("#E8EBE2"))
         }
+        box.addView(makeInfoLabel(
+            "BOARD DISPLAY",
+            "Choose whether suggested-move arrows and the evaluation bar appear on the live chessboard."
+        ))
         box.addView(arrowsCb)
         box.addView(evalCb)
 
+        val opacityHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val opacityLabel = makeLabel("ARROW OPACITY (${cfg.arrowOpacityPercent}%)")
-        box.addView(opacityLabel)
+        opacityHeader.addView(opacityLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        opacityHeader.addView(makeInfoButton(
+            "Arrow opacity",
+            "Controls the transparency of suggested-move arrows drawn over the live chessboard."
+        ), LinearLayout.LayoutParams(dp(30), dp(30)))
+        box.addView(opacityHeader)
         val alphaSeek = SeekBar(this).apply {
             max = 80
             progress = (cfg.arrowOpacityPercent - 20).coerceIn(0, 80)
@@ -557,9 +870,10 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         ).apply { topMargin = dp(10) })
 
         val clearWebSessionBtn = Button(this).apply {
-            text = "🔒 Clear chess website session"
+            text = "Clear chess website session"
             setTextColor(Color.parseColor("#FFD29D"))
             background = cardBg("#231E16", "#5A4628", 8)
+            applyStartIcon(this, R.drawable.ic_lock, Color.parseColor("#FFD29D"))
             isAllCaps = false
             filterTouchesWhenObscured = true
             setOnClickListener {
@@ -591,11 +905,13 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("⚙ Analysis & display settings")
+            .setTitle("Analysis & display settings")
             .setView(dialogScroll)
             .setPositiveButton("Save") { _, _ ->
-                val selectedMode = if (engineSpinner.selectedItemPosition == 1) "full" else "lite"
-                val saveOtherSettings: (String) -> Unit = { mode ->
+                val selectedEngine = engineOptions[engineSpinner.selectedItemPosition.coerceIn(0, engineOptions.lastIndex)].second
+                val selectedMode = selectedEngine.first
+                val selectedNativeVersion = selectedEngine.second
+                val saveOtherSettings: (String, String) -> Unit = { mode, nativeVersion ->
                     settingsStore.update {
                         it.copy(
                             movetimeMs = timeOptions[timeSpinner.selectedItemPosition].second,
@@ -605,21 +921,24 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                             showOverlayEvalBar = evalCb.isChecked,
                             arrowOpacityPercent = 20 + alphaSeek.progress,
                             engineMode = mode,
+                            nativeEngineVersion = nativeVersion,
                             playerSide = playerSideOptions[playerSideSpinner.selectedItemPosition].second
                         )
                     }
                 }
-                val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
-                if (selectedMode == "lite" || hasNativeArm64 || StockfishEngineAssets.isFullInstalled(this@LiveMainActivity)) {
-                    saveOtherSettings(selectedMode)
+                if (selectedNativeVersion == "pr" && !hasNativeArm64) {
+                    Toast.makeText(this@LiveMainActivity, "Full PR requires an ARM64 device.", Toast.LENGTH_LONG).show()
+                    saveOtherSettings("full", "stable")
+                } else if (selectedMode == "lite" || hasNativeArm64 || fullWasmInstalled) {
+                    saveOtherSettings(selectedMode, selectedNativeVersion)
                     if (selectedMode == "full" && !hasNativeArm64) {
                         Toast.makeText(this@LiveMainActivity, "Using the installed Stockfish.js Full fallback on this device.", Toast.LENGTH_LONG).show()
                     }
                 } else {
                     AlertDialog.Builder(this@LiveMainActivity)
                         .setTitle("Download Stockfish 19 Full fallback?")
-                        .setMessage("This device does not support the native ARM64 Universal engine. Download the optional Stockfish.js Full fallback (about 99 MB)? Lite remains available.")
-                        .setNegativeButton("Use Lite") { _, _ -> saveOtherSettings("lite") }
+                        .setMessage("This device does not support the native ARM64 engine. Download the optional Stockfish.js Full fallback? Lite remains available.")
+                        .setNegativeButton("Use Lite") { _, _ -> saveOtherSettings("lite", "stable") }
                         .setPositiveButton("Download") { _, _ ->
                             val progressLabel = TextView(this@LiveMainActivity).apply {
                                 text = "Downloading engine files… 0%"
@@ -663,7 +982,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                                     runOnUiThread {
                                         progressDialog.dismiss()
                                         if (success) {
-                                            saveOtherSettings("full")
+                                            saveOtherSettings("full", "stable")
                                             Toast.makeText(this@LiveMainActivity, "Stockfish 19 Full fallback installed and selected", Toast.LENGTH_LONG).show()
                                         } else {
                                             Toast.makeText(this@LiveMainActivity, "Full fallback download failed. Lite remains selected.", Toast.LENGTH_LONG).show()
@@ -685,17 +1004,20 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         runOnUiThread {
             val hasOverlay = Settings.canDrawOverlays(this)
             if (!hasOverlay) {
-                toggleBtn.text = "🔓 Grant overlay permission"
+                toggleBtn.text = "Grant overlay permission"
+                applyStartIcon(toggleBtn, R.drawable.ic_unlock, Color.parseColor("#0F120D"))
                 toggleBtn.setTextColor(Color.parseColor("#0F120D"))
                 toggleBtn.background = solidBg("#FFB74D", 10)
                 syncBtn.isEnabled = false
             } else if (snapshot.serviceRunning) {
-                toggleBtn.text = "⏹ Stop Floating Overlay"
+                toggleBtn.text = "Stop Floating Overlay"
+                applyStartIcon(toggleBtn, R.drawable.ic_stop, Color.parseColor("#0F120D"))
                 toggleBtn.setTextColor(Color.parseColor("#0F120D"))
                 toggleBtn.background = solidBg("#FF6B6B", 10)
                 syncBtn.isEnabled = true
             } else {
-                toggleBtn.text = "▶ Enable Floating Overlay"
+                toggleBtn.text = "Enable Floating Overlay"
+                applyStartIcon(toggleBtn, R.drawable.ic_play, Color.parseColor("#E8EBE2"))
                 toggleBtn.setTextColor(Color.parseColor("#E8EBE2"))
                 toggleBtn.background = cardBg("#222B1B", "#5E7429", 10)
                 syncBtn.isEnabled = false
@@ -771,11 +1093,11 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
     private fun bindUpdateBanner(info: ReleaseUpdateInfo) {
         if (!this::updateBanner.isInitialized) return
-        updateBannerText.text = "🔔 New version v${info.cleanVersion} · Tap to download update"
+        updateBannerText.text = "New version v${info.cleanVersion} · Tap to download update"
         updateBanner.setOnClickListener {
             if (hasUserInstalledCaCertificates()) {
                 val warnDialog = AlertDialog.Builder(this)
-                    .setTitle("⚠ Proxy / User CA certificate warning")
+                    .setTitle("Proxy / User CA certificate warning")
                     .setMessage(
                         "A custom CA certificate (HTTPS-decrypting Proxy / VPN) is installed on this device. " +
                             "An external browser may have downloaded files modified.\n\n" +

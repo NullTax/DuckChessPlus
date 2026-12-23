@@ -31,9 +31,9 @@ object OpeningBook {
         OpeningEntry("King's Indian Attack (1.Nf3 ... 2.g3 3.Bg2)", "kia"),
         OpeningEntry("Nimzo-Larsen Attack (1.b3)", "nimzo_larsen"),
         OpeningEntry("Colle System (1.d4 d5 2.Nf3 Nf6 3.e3)", "colle_system"),
-        OpeningEntry("⚠ Alien Gambit — Forced Knight Sacrifice (Ng5 → Nxf7!!)", "alien_gambit"),
-        OpeningEntry("⚠ Bongcloud — Troll (1.e4 ... 2.Ke2)", "bongcloud"),
-        OpeningEntry("⚠ Dog Gambit — Troll (1.c3 ... 2.Na3 3.Nc2)", "dog_gambit")
+        OpeningEntry("Alien Gambit — Forced Knight Sacrifice (Ng5 → Nxf7!!)", "alien_gambit"),
+        OpeningEntry("Bongcloud — Troll (1.e4 ... 2.Ke2)", "bongcloud"),
+        OpeningEntry("Dog Gambit — Troll (1.c3 ... 2.Na3 3.Nc2)", "dog_gambit")
     )
 
     val BLACK_OPENINGS: List<OpeningEntry> = listOf(

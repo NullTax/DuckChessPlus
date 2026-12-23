@@ -558,6 +558,39 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRgbToLa
 
 
 
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRgbToLumaBatch(
+    env: JNIEnv<'_>,
+    _class: JClass,
+    pixels: JIntArray,
+) -> jfloatArray {
+    let count = match env.get_array_length(&pixels) {
+        Ok(value) if value > 0 && value as usize <= 4_000_000 => value as usize,
+        _ => return std::ptr::null_mut(),
+    };
+    let mut raw = vec![0i32; count];
+    if env.get_int_array_region(&pixels, 0, &mut raw).is_err() {
+        return std::ptr::null_mut();
+    }
+
+    let mut luma = vec![0.0f32; count];
+    for (index, pixel) in raw.into_iter().enumerate() {
+        let red = ((pixel >> 16) & 0xff) as f32;
+        let green = ((pixel >> 8) & 0xff) as f32;
+        let blue = (pixel & 0xff) as f32;
+        luma[index] = (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0;
+    }
+
+    let output = match env.new_float_array(luma.len() as i32) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_float_array_region(&output, 0, &luma).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
 // --- Rust primary board locator -------------------------------------------------
 // Port of BoardDetector.locateBoard: multi-scale checkerboard separation,
 // four-edge parity, internal grid harmonics, fine median scoring and full-res snap.

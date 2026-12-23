@@ -1309,7 +1309,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     LiveStateRepository.update {
                         it.copy(
                             isProtectedBlackFrame = true,
-                            statusMessage = "Chess app blocks screen capture — tap 🌐 Open Chess Website"
+                            statusMessage = "Chess app blocks screen capture — open the chess website in DuckChess+"
                         )
                     }
                     floatingHudView?.render(LiveStateRepository.current)
@@ -1376,7 +1376,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             isProtectedBlackFrame = blocked,
                             analysis = null,
                             statusMessage = if (blocked) {
-                                "Chess app blocks screen capture — tap 🌐 Open Chess Website"
+                                "Chess app blocks screen capture — open the chess website in DuckChess+"
                             } else {
                                 "Automatically finding the chessboard — open a game…"
                             }
@@ -2106,6 +2106,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return
 
             if (!isPlayerTurn && !finalResult) {
+                val predictedOpponentMove = rawSnap.bestSan ?: rawSnap.bestMove
                 val premoveList = waitingPremove?.let {
                     listOf(MoveSuggestion(
                         move = it.uci,
@@ -2141,7 +2142,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         it.copy(
                             analysis = liveSnap,
                             engineStatus = stockfish.engineStatus,
-                            statusMessage = "Opponent's turn · Live search · Depth ${liveSnap.depth}"
+                            statusMessage = buildString {
+                                append("Opponent's turn · Live search · Depth ${liveSnap.depth}")
+                                if (!predictedOpponentMove.isNullOrBlank()) {
+                                    append(" · Prediction: ${predictedOpponentMove}")
+                                }
+                            }
                         )
                     }
                     floatingHudView?.render(LiveStateRepository.current)
@@ -2218,8 +2224,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
                                 else -> "Suggestion: $moveTxt"
                             }
                         } else if (continuousSearch) {
+                            val predicted = rawSnap.bestSan ?: rawSnap.bestMove
                             "Opponent's turn · Live search · Depth ${finalSnap.depth}" +
-                                if (finalSnap.isPremove) " · Premove ${finalSnap.bestSan}" else ""
+                                (if (!predicted.isNullOrBlank()) " · Prediction: ${predicted}" else "") +
+                                (if (finalSnap.isPremove) " · Premove ${finalSnap.bestSan}" else "")
                         } else if (finalSnap.isPremove) {
                             topReason.ifEmpty { "Premove ready" }
                         } else {

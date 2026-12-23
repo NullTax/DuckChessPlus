@@ -38,6 +38,7 @@ class SettingsStore private constructor(context: Context) {
             showOverlayEvalBar = prefs.getBoolean(KEY_SHOW_EVAL_BAR, true),
             inAppChessUrl = safeUrl,
             engineMode = prefs.getString(KEY_ENGINE_MODE, "lite")?.takeIf { it == "lite" || it == "full" } ?: "lite",
+            nativeEngineVersion = prefs.getString(KEY_NATIVE_ENGINE_VERSION, "stable")?.takeIf { it == "stable" || it == "pr" } ?: "stable",
             playerSide = prefs.getString(KEY_PLAYER_SIDE, "auto")?.takeIf { it == "auto" || it == "white" || it == "black" } ?: "auto"
         )
     }
@@ -60,6 +61,7 @@ class SettingsStore private constructor(context: Context) {
             .putBoolean(KEY_SHOW_EVAL_BAR, next.showOverlayEvalBar)
             .putString(KEY_IN_APP_URL, safePersistedUrl)
             .putString(KEY_ENGINE_MODE, next.engineMode)
+            .putString(KEY_NATIVE_ENGINE_VERSION, next.nativeEngineVersion)
             .putString(KEY_PLAYER_SIDE, next.playerSide)
             .apply()
         for (l in listeners) {
@@ -89,6 +91,7 @@ class SettingsStore private constructor(context: Context) {
         private const val KEY_SHOW_EVAL_BAR = "display_show_eval_bar"
         private const val KEY_IN_APP_URL = "in_app_chess_url"
         private const val KEY_ENGINE_MODE = "stockfish_engine_mode"
+        private const val KEY_NATIVE_ENGINE_VERSION = "stockfish_native_engine_version"
         private const val KEY_PLAYER_SIDE = "player_side"
         private const val DEFAULT_IN_APP_URL = "https://www.chess.com/play/online"
         const val THEME_BANK_FILENAME = "theme_bank_v1.json"
