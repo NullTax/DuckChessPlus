@@ -536,7 +536,7 @@ class StockfishUciEngine(private val context: Context) {
                 pendingNativeBestMoves = 0
             }
 
-            sendCommand("uci")
+            sendCommandChecked("uci")
             var gotUciOk = false
             var detectedEngineName: String? = null
             val uciDeadline = System.currentTimeMillis() + 1800L
@@ -560,13 +560,13 @@ class StockfishUciEngine(private val context: Context) {
             activeNativeEngineName = detectedEngineName?.takeIf { it.isNotBlank() }
                 ?: "Unidentified Stockfish native"
             val profile = resourceProfile()
-            sendCommand("setoption name Threads value ${profile.first}")
-            sendCommand("setoption name Hash value ${profile.second}")
-            sendCommand("setoption name Skill Level value 20")
-            sendCommand("setoption name UCI_LimitStrength value false")
-            sendCommand("setoption name MultiPV value 1")
-            sendCommand("setoption name UCI_ShowWDL value true")
-            sendCommand("setoption name Ponder value false")
+            sendCommandChecked("setoption name Threads value ${profile.first}")
+            sendCommandChecked("setoption name Hash value ${profile.second}")
+            sendCommandChecked("setoption name Skill Level value 20")
+            sendCommandChecked("setoption name UCI_LimitStrength value false")
+            sendCommandChecked("setoption name MultiPV value 1")
+            sendCommandChecked("setoption name UCI_ShowWDL value true")
+            sendCommandChecked("setoption name Ponder value false")
             if (!awaitNativeReady(proc, r, 2500L)) {
                 Log.e("DuckChessEngine", "Native Stockfish failed its initial isready handshake from ${bin.absolutePath}.")
                 destroyProcess()
@@ -601,7 +601,7 @@ class StockfishUciEngine(private val context: Context) {
             watchdog.schedule({
                 val cur = synchronized(processLock) { process }
                 if (cur === expectedProc) {
-                    destroyProcess()
+                    destroyProcess(expectedProc)
                 }
             }, delayMs, TimeUnit.MILLISECONDS)
         } catch (_: RejectedExecutionException) {
@@ -620,6 +620,11 @@ class StockfishUciEngine(private val context: Context) {
         while (true) {
             val ch = r.read()
             if (ch == -1) {
+                val active = synchronized(processLock) { process }
+                if (active != null && !active.isAlive) {
+                    val exitCode = try { active.exitValue() } catch (_: IllegalThreadStateException) { -1 }
+                    throw IOException("Native Stockfish process exited unexpectedly (code=$exitCode)")
+                }
                 if (!sawAnyChar) return null
                 return if (overflowed) "" else sb.toString()
             }
@@ -697,8 +702,8 @@ class StockfishUciEngine(private val context: Context) {
         // Reconfigure only when the profile actually changes. Re-sending Hash for every
         // recognized board can resize/clear the transposition table and discard useful work.
         if (profile.first != configuredNativeThreads || profile.second != configuredNativeHashMb) {
-            sendCommand("setoption name Threads value ${profile.first}")
-            sendCommand("setoption name Hash value ${profile.second}")
+            sendCommandChecked("setoption name Threads value ${profile.first}")
+            sendCommandChecked("setoption name Hash value ${profile.second}")
             if (!awaitNativeReady(proc, r, 3500L)) {
                 throw IOException("Native Stockfish resource reconfiguration failed")
             }
@@ -709,12 +714,12 @@ class StockfishUciEngine(private val context: Context) {
 
         if (elo != configuredElo) {
             if (elo == null) {
-                sendCommand("setoption name UCI_LimitStrength value false")
-                sendCommand("setoption name Skill Level value 20")
+                sendCommandChecked("setoption name UCI_LimitStrength value false")
+                sendCommandChecked("setoption name Skill Level value 20")
             } else {
                 val clamped = elo.coerceIn(1320, 3190)
-                sendCommand("setoption name UCI_LimitStrength value true")
-                sendCommand("setoption name UCI_Elo value $clamped")
+                sendCommandChecked("setoption name UCI_LimitStrength value true")
+                sendCommandChecked("setoption name UCI_Elo value $clamped")
             }
             configuredElo = elo
         }
@@ -722,14 +727,14 @@ class StockfishUciEngine(private val context: Context) {
         val fullStrengthLevel = SettingsStore.get(context).settings.thinkingLevel == "maximum" ||
             SettingsStore.get(context).settings.thinkingLevel == "ultra"
         val searchPv = if (fullStrengthLevel) 1 else multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
-        sendCommand("setoption name MultiPV value $searchPv")
-        sendCommand("position fen ${pos.toFen()}")
+        sendCommandChecked("setoption name MultiPV value $searchPv")
+        sendCommandChecked("position fen ${pos.toFen()}")
         val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
         nativeSearchActive = true
         var sentStop = false
         try {
             pendingNativeBestMoves++
-            sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
+            sendCommandChecked(if (continuous) "go infinite" else "go movetime $clampedMovetime")
             // Close the stop-before-go race: a replacement request can arrive after the caller's
             // stop command but before this worker has actually issued "go".
             if (reqGen != generation.get()) {
@@ -802,7 +807,7 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private fun awaitNativeReady(proc: Process, r: BufferedReader, timeoutMs: Long): Boolean {
-        sendCommand("isready")
+        sendCommandChecked("isready")
         val deadline = System.currentTimeMillis() + timeoutMs
         return withNativeWatchdog(proc, deadline) {
             var ok = false
@@ -821,7 +826,7 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private fun awaitWasmReady(timeoutMs: Long): Boolean {
-        wasmEngine.sendCommand("isready")
+        wasmEngine.sendCommandChecked("isready")
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             when (val ev = wasmEngine.pollEvent(100L)) {
@@ -901,21 +906,21 @@ class StockfishUciEngine(private val context: Context) {
             configuredWasmSkill = targetSkill
         }
 
-        wasmEngine.sendCommand("setoption name UCI_ShowWDL value true")
+        wasmEngine.sendCommandChecked("setoption name UCI_ShowWDL value true")
         val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         if (wasmHashMb != configuredWasmHashMb) {
             wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
             configuredWasmHashMb = wasmHashMb
         }
-        wasmEngine.sendCommand("setoption name MultiPV value $searchPv")
-        wasmEngine.sendCommand("position fen ${pos.toFen()}")
+        wasmEngine.sendCommandChecked("setoption name MultiPV value $searchPv")
+        wasmEngine.sendCommandChecked("position fen ${pos.toFen()}")
         val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
         wasmSearchActive = true
         var sentStop = false
         try {
             pendingWasmBestMoves++
-            wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
+            wasmEngine.sendCommandChecked(if (continuous) "go infinite" else "go movetime $clampedMovetime")
             // Mirror the native stop-before-go guard for the WASM engine path.
             if (reqGen != generation.get()) {
                 wasmEngine.sendCommand("stop")
@@ -1101,26 +1106,36 @@ class StockfishUciEngine(private val context: Context) {
         return true
     }
 
-    private fun sendCommand(cmd: String) {
+    private fun sendCommand(cmd: String): Boolean {
         if (cmd.isEmpty() || cmd.length > MAX_UCI_CMD_LEN || !cmd.all { it.code in 0x20..0x7E }) {
-            return
+            return false
         }
-        synchronized(writeLock) {
+        return synchronized(writeLock) {
+            val w = writer ?: return@synchronized false
             try {
-                val w = writer ?: return
                 w.write(cmd)
                 w.write('\n'.code)
                 w.flush()
-            } catch (_: Exception) {
+                true
+            } catch (error: Exception) {
+                Log.e("DuckChessEngine", "Failed to write UCI command ${cmd.substringBefore(' ')}", error)
+                false
             }
         }
     }
 
-    fun destroyProcess() {
+    private fun sendCommandChecked(cmd: String) {
+        if (!sendCommand(cmd)) {
+            throw IOException("Could not write UCI command ${cmd.substringBefore(' ')}")
+        }
+    }
+
+    fun destroyProcess(expectedProcess: Process? = null) {
         val proc: Process?
         val r: BufferedReader?
         val w: BufferedWriter?
         synchronized(processLock) {
+            if (expectedProcess != null && process !== expectedProcess) return
             proc = process
             r = reader
             w = writer
