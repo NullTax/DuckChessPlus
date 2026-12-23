@@ -1679,6 +1679,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             publishPositionUpdate(norm, syncLabel)
             runEngineForCurrentPosition()
         } finally {
+            forceSyncConsensus.reset()
             mainHandler.post { restoreOverlaysAfterSync() }
         }
     }
