@@ -132,9 +132,9 @@ class StockfishUciEngine(private val context: Context) {
         if (level == "fast") return 1 to 16
         if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
 
-        // Ultra uses all logical cores (up to 16) when the device is cool and has memory headroom.
-        // Maximum leaves some CPU capacity for screen capture, recognition and Android UI.
-        var threads = if (level == "ultra") availableCores else max(1, (availableCores * 3) / 4)
+        // Maximum and Ultra share one adaptive full-strength native profile.
+        // Existing safeguards preserve headroom when device conditions are constrained.
+        var threads = availableCores
         if (lowMemory || powerSave) threads = min(threads, max(1, availableCores / 2))
         if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {
             threads = min(threads, max(1, (availableCores * 3) / 4))
@@ -154,7 +154,8 @@ class StockfishUciEngine(private val context: Context) {
             availableRamMb - freeReserveMb
         ).coerceAtLeast(32).coerceAtMost(1024)
 
-        var ramFraction = if (level == "ultra") 0.42 else 0.20
+        // Maximum and Ultra use one shared adaptive hash target.
+        var ramFraction = 0.42
         if (lowMemory) ramFraction = min(ramFraction, 0.18)
         if (powerSave) ramFraction = min(ramFraction, 0.28)
         if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {

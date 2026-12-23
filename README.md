@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.12-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.13-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,13 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v2.13
+
+- **Unified Rust live-observation policy:** Changed-square comparison, orientation mapping, per-square confidence selection and the existing two-frame/three-frame confirmation decision now run together in the Rust live core. Fast, Balanced, Maximum and Ultra all use this same operation.
+- **Shared full-strength resource profile:** Maximum and Ultra now use the same adaptive native thread and hash targets. Low-memory, free-memory, battery-saver and thermal safeguards remain active.
+- **Universal recognition and live tracking:** All thinking levels share the same ImageReader-driven capture loop, Rust-backed vision extraction/classification, structural validation, fresh-frame checks, stale-observation rejection and legal-position reconciliation. Thinking levels continue to control search behavior rather than changing the board-recognition policy.
+- **Rust policy regression tests:** Added coverage for low-confidence changed squares, orientation mapping, unchanged boards, and independent-frame confirmation.
 
 ## New in v2.12
 

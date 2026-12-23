@@ -10,6 +10,13 @@ internal data class RustPositionAnalysis(
     val plausible: Boolean
 )
 
+internal data class RustLiveObservationDecision(
+    val status: Int,
+    val changedSquares: Int,
+    val minimumChangedSquareConfidence: Float,
+    val requiredFrames: Int
+)
+
 internal object RustChessCore {
     const val OBSERVATION_PENDING = 0
     const val OBSERVATION_CONFIRMED = 1
@@ -33,44 +40,74 @@ internal object RustChessCore {
     private var fallbackCandidateTimestampNs = 0L
 
     @Synchronized
-    fun confirmLiveObservation(
+    fun evaluateLiveObservation(
         frameSequence: Long,
         captureTimestampNs: Long,
-        currentBoardFen: String,
-        observedBoardFen: String,
-        requiredFrames: Int = 2
-    ): Int {
-        if (frameSequence <= 0L || captureTimestampNs <= 0L || observedBoardFen.isEmpty() ||
-            requiredFrames !in 2..4) return OBSERVATION_INVALID
+        currentBoard: CharArray,
+        observedBoard: CharArray,
+        squareConfidences: FloatArray,
+        overallConfidence: Float,
+        blackOrientation: Boolean
+    ): RustLiveObservationDecision {
+        if (frameSequence <= 0L || captureTimestampNs <= 0L ||
+            currentBoard.size != 64 || observedBoard.size != 64 || squareConfidences.size != 64
+        ) return RustLiveObservationDecision(OBSERVATION_INVALID, 0, 0f, 3)
+
+        val current = currentBoard.concatToString()
+        val observed = observedBoard.concatToString()
         if (available) {
             try {
-                return nativeConfirmLiveObservation(
-                    frameSequence, captureTimestampNs, currentBoardFen, observedBoardFen, requiredFrames
+                val native = nativeConfirmLiveObservation(
+                    frameSequence, captureTimestampNs, current, observed,
+                    squareConfidences, overallConfidence, blackOrientation
                 )
+                if (native.size == 4 && native[2] in 2..3) {
+                    return RustLiveObservationDecision(
+                        native[0], native[1], Float.fromBits(native[3]).coerceIn(0f, 1f), native[2]
+                    )
+                }
+            } catch (_: NullPointerException) {
             } catch (_: UnsatisfiedLinkError) {
             } catch (_: SecurityException) {
             }
         }
-        if (frameSequence <= fallbackLastSequence || captureTimestampNs <= fallbackLastTimestampNs) {
-            return OBSERVATION_STALE
+
+        var changedSquares = 0
+        var minChangedConfidence = 1f
+        for (visualIndex in 0 until 64) {
+            val row = visualIndex / 8
+            val col = visualIndex % 8
+            val square = if (blackOrientation) row * 8 + (7 - col) else (7 - row) * 8 + col
+            if (currentBoard[square] != observedBoard[square]) {
+                changedSquares++
+                val conf = squareConfidences[visualIndex]
+                minChangedConfidence = minOf(minChangedConfidence, conf.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f)
+            }
         }
-        fallbackLastSequence = frameSequence
-        fallbackLastTimestampNs = captureTimestampNs
-        if (observedBoardFen == currentBoardFen) {
-            clearFallbackCandidate()
-            return OBSERVATION_UNCHANGED
+        val overall = overallConfidence.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        if (changedSquares == 0) minChangedConfidence = overall
+        val required = if (overall >= 0.72f && minChangedConfidence >= 0.70f) 2 else 3
+        val status = when {
+            frameSequence <= fallbackLastSequence || captureTimestampNs <= fallbackLastTimestampNs -> OBSERVATION_STALE
+            else -> {
+                fallbackLastSequence = frameSequence
+                fallbackLastTimestampNs = captureTimestampNs
+                if (observed == current) {
+                    clearFallbackCandidate()
+                    OBSERVATION_UNCHANGED
+                } else {
+                    val recent = fallbackCandidateFen == observed && fallbackCandidateTimestampNs > 0L &&
+                        captureTimestampNs - fallbackCandidateTimestampNs <= MAX_CONFIRMATION_GAP_NS
+                    if (recent) fallbackCandidateCount++ else {
+                        fallbackCandidateFen = observed
+                        fallbackCandidateCount = 1
+                    }
+                    fallbackCandidateTimestampNs = captureTimestampNs
+                    if (fallbackCandidateCount >= required) OBSERVATION_CONFIRMED else OBSERVATION_PENDING
+                }
+            }
         }
-        val recentSameCandidate = fallbackCandidateFen == observedBoardFen &&
-            fallbackCandidateTimestampNs > 0L &&
-            captureTimestampNs - fallbackCandidateTimestampNs <= MAX_CONFIRMATION_GAP_NS
-        if (recentSameCandidate) {
-            fallbackCandidateCount++
-        } else {
-            fallbackCandidateFen = observedBoardFen
-            fallbackCandidateCount = 1
-        }
-        fallbackCandidateTimestampNs = captureTimestampNs
-        return if (fallbackCandidateCount >= requiredFrames) OBSERVATION_CONFIRMED else OBSERVATION_PENDING
+        return RustLiveObservationDecision(status, changedSquares, minChangedConfidence, required)
     }
 
     @Synchronized
@@ -390,10 +427,12 @@ internal object RustChessCore {
     private external fun nativeConfirmLiveObservation(
         frameSequence: Long,
         captureTimestampNs: Long,
-        currentBoardFen: String,
-        observedBoardFen: String,
-        requiredFrames: Int
-    ): Int
+        currentBoard: String,
+        observedBoard: String,
+        squareConfidences: FloatArray,
+        overallConfidence: Float,
+        blackOrientation: Boolean
+    ): IntArray
 
     @JvmStatic
     private external fun nativeResetLiveObservationGate()

@@ -1619,32 +1619,23 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
 
-        // Require stronger independent confirmation for uncertain changed squares.
-        // A board-level average must not hide one low-confidence piece classification.
+        // Shared Rust core applies changed-square confidence, orientation mapping
+        // and independent-frame confirmation identically for every thinking level.
         val stableObservedPosition = observedPosition ?: return
         val trackedPosition = gameTracker.position
-        var changedSquareCount = 0
-        var minChangedSquareConfidence = 1f
-        for (visualIndex in 0 until 64) {
-            val square = ChessPosition.visualIndexToSquare(visualIndex, vision.orientation)
-            if (stableObservedPosition.pieceAt(square) != trackedPosition.pieceAt(square)) {
-                changedSquareCount++
-                val confidence = rec.squareConfidences.getOrNull(visualIndex)
-                val safeConfidence = confidence?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
-                minChangedSquareConfidence = min(minChangedSquareConfidence, safeConfidence)
-            }
-        }
-        if (changedSquareCount == 0) {
-            minChangedSquareConfidence = rec.confidence.coerceIn(0f, 1f)
-        }
-        val requiredConfirmations = if (rec.confidence >= 0.72f && minChangedSquareConfidence >= 0.70f) 2 else 3
-        val observationDecision = RustChessCore.confirmLiveObservation(
+        val observation = RustChessCore.evaluateLiveObservation(
             frameSequence = frameSequence,
             captureTimestampNs = frameTimestampNs,
-            currentBoardFen = trackedPosition.boardFen(),
-            observedBoardFen = rec.boardFen,
-            requiredFrames = requiredConfirmations
+            currentBoard = trackedPosition.board,
+            observedBoard = stableObservedPosition.board,
+            squareConfidences = rec.squareConfidences,
+            overallConfidence = rec.confidence,
+            blackOrientation = vision.orientation == "black"
         )
+        val changedSquareCount = observation.changedSquares
+        val minChangedSquareConfidence = observation.minimumChangedSquareConfidence
+        val requiredConfirmations = observation.requiredFrames
+        val observationDecision = observation.status
 
         when (observationDecision) {
             RustChessCore.OBSERVATION_PENDING -> {
