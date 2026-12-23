@@ -1049,28 +1049,43 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                     if (!wasOccupied || difference >= 0.012f) filledOrChanged.add(visualIndex)
                 }
             }
-            val matches = ArrayList<Triple<Int, Int, Float>>()
+            data class TrackCandidate(val from: Int, val to: Int, val cost: Float, val confidence: Float)
+            val candidates = ArrayList<TrackCandidate>()
             for (fromVisual in emptied) {
                 for (toVisual in filledOrChanged) {
                     if (fromVisual == toVisual) continue
                     val cost = shiftSearchMse(prior[fromVisual], signatures[toVisual])
                     if (cost.isFinite() && cost <= 0.20f) {
                         val confidence = (1f / (1f + cost * 18f)).coerceIn(0f, 1f)
-                        if (confidence >= 0.30f) matches.add(Triple(fromVisual, toVisual, confidence))
+                        if (confidence >= 0.30f) candidates.add(TrackCandidate(fromVisual, toVisual, cost, confidence))
                     }
                 }
             }
+
+            // Treat motion as identity evidence only when the match is uniquely better from
+            // BOTH ends. Repeated pieces and animation/drag ambiguity otherwise produce no
+            // identity hint; legal position reconciliation remains authoritative.
+            fun isClearBest(pool: List<TrackCandidate>, candidate: TrackCandidate): Boolean {
+                val ordered = pool.sortedBy { it.cost }
+                if (ordered.firstOrNull() != candidate) return false
+                val runnerUp = ordered.getOrNull(1) ?: return true
+                val requiredMargin = maxOf(0.008f, candidate.cost * 0.12f)
+                return runnerUp.cost - candidate.cost >= requiredMargin
+            }
+
+            val clearCandidates = candidates.filter { candidate ->
+                isClearBest(candidates.filter { it.from == candidate.from }, candidate) &&
+                    isClearBest(candidates.filter { it.to == candidate.to }, candidate)
+            }.sortedByDescending { it.confidence }
             val usedFrom = HashSet<Int>()
             val usedTo = HashSet<Int>()
-            for ((fromVisual, toVisual, confidence) in matches.sortedByDescending { it.third }) {
-                if (usedFrom.contains(fromVisual) || usedTo.contains(toVisual)) continue
-                usedFrom.add(fromVisual)
-                usedTo.add(toVisual)
+            for (candidate in clearCandidates) {
+                if (!usedFrom.add(candidate.from) || !usedTo.add(candidate.to)) continue
                 tracks.add(
                     PieceMotionTrack(
-                        from = ChessPosition.visualIndexToSquare(fromVisual, orientation),
-                        to = ChessPosition.visualIndexToSquare(toVisual, orientation),
-                        confidence = confidence
+                        from = ChessPosition.visualIndexToSquare(candidate.from, orientation),
+                        to = ChessPosition.visualIndexToSquare(candidate.to, orientation),
+                        confidence = candidate.confidence
                     )
                 )
                 if (tracks.size == 4) break
