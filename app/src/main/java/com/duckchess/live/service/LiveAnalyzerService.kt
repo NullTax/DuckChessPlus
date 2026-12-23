@@ -1630,7 +1630,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             changed && candidates.size > 1 && candidates[1].relativeGap < 0.45f
         }
         if (rec.legalCorrectionApplied || rec.motionTracks.any { it.confidence >= 0.35f } ||
-            uncertainChangedSquares > 0 || rec.classifierCacheHits in 1..63
+            uncertainChangedSquares > 0
         ) {
             adaptiveRecognitionUntilMs = max(adaptiveRecognitionUntilMs, nowMs + 420L)
         }

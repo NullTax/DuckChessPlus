@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.16-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.17-blue?style=flat-square)
 
 </div>
 
@@ -29,7 +29,7 @@ The universal release package is approximately **100 MB** when it includes the p
 
 ---
 
-## New in v2.16
+${section}## New in v2.16
 
 - **Three spaced native Full checks:** Full and Full PR now retry native startup up to three times, with five seconds between checks, to tolerate transient startup or extraction timing.
 - **Reliable Lite fallback:** If native Full / Full PR still cannot start, the current analysis explicitly switches to Stockfish 19 Lite instead of attempting the optional Full WASM engine. The selected Full preference remains available for a later retry after the engine selection changes.
