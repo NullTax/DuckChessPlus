@@ -80,6 +80,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private lateinit var vision: DuckVisionEngine
     private val gameTracker = GameStateTracker()
     @Volatile private var lastCaptureErrorLogAtMs = 0L
+    @Volatile private var latestCaptureDiagnostics: String = ""
 
     private var windowManager: WindowManager? = null
     private var displayManager: DisplayManager? = null
@@ -2081,6 +2082,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val frameAgeMs = if (frameTimestampNs > 0L) {
                     ((System.nanoTime() - frameTimestampNs).coerceAtLeast(0L) / 1_000_000L)
                 } else -1L
+                latestCaptureDiagnostics =
+                    "Capture ${frameAgeMs}ms · Copy ${latestFrameCopyElapsedMs}ms · Vision ${recognitionElapsedMs}ms · Skipped $skippedFramesBeforeRecognition"
                 Log.i(
                     "DuckChessLive",
                     "Committed board update: frame=$frameSequence skipped=$skippedFramesBeforeRecognition frameAgeMs=$frameAgeMs copyMs=$latestFrameCopyElapsedMs recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
@@ -2225,6 +2228,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     lastMoveUci = gameTracker.lastMoveUci,
                     checkSquare = checkSq,
                     statusMessage = statusMsg,
+                    captureDiagnostics = latestCaptureDiagnostics,
                     learnedThemeCount = vision.learnedThemeCount,
                     boardNormRect = norm
                 )
