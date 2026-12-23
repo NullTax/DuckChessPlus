@@ -2521,6 +2521,8 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetPi
     *state = PieceMotionTrackingState::default();
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyPieceSignatures(
     env:JNIEnv<'_>,_class:JClass,signatures:JFloatArray,class_codes:JIntArray,counts:JIntArray,
     prototypes:JFloatArray,arrow_mask:JBooleanArray,white_bb:jlong,black_bb:jlong,occ_bb:jlong,black_orientation:jboolean,mask_allowed:jboolean
 )->jfloatArray {
