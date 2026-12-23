@@ -2617,8 +2617,8 @@ mod tests {
         for to in [40usize, 41usize] {
             current[to * stride..(to + 1) * stride].fill(0.25);
         }
-        let previous_occupancy = (1u64 << 56) | (1u64 << 57);
-        let current_occupancy = (1u64 << 48) | (1u64 << 49);
+        let previous_occupancy = (1u64 << 8) | (1u64 << 9);
+        let current_occupancy = (1u64 << 16) | (1u64 << 17);
 
         let tracks = estimate_piece_motion_tracks_rust(
             &previous, &current, previous_occupancy, current_occupancy, false
