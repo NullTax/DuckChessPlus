@@ -290,7 +290,8 @@ class StockfishUciEngine(private val context: Context) {
         val cacheKey = AnalysisCacheKey(pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel)
         if (!continuous) getCachedAnalysis(cacheKey)?.let { return it }
 
-        if (selectedMode == "full" && !nativeFailed && ensureStarted(currentSettings.nativeEngineVersion)) {
+        if (selectedMode == "full" && !nativeFailed &&
+            ensureNativeStartedWithRetries(currentSettings.nativeEngineVersion)) {
             val profile = resourceProfile()
             activeBackendStatus = nativeBackendLabel(profile)
             try {
@@ -299,7 +300,7 @@ class StockfishUciEngine(private val context: Context) {
                 activeBackendStatus = "Native Full failed · attempting stable native engine"
                 destroyProcess()
                 val stableFallbackReady = currentSettings.nativeEngineVersion == "pr" &&
-                    ensureStarted("stable")
+                    ensureNativeStartedWithRetries("stable")
                 if (stableFallbackReady) {
                     activeBackendStatus = nativeBackendLabel(resourceProfile())
                     try {
@@ -314,11 +315,17 @@ class StockfishUciEngine(private val context: Context) {
             nativeFailed = true
         }
 
+        // If native Full / Full PR fails its three spaced checks, explicitly select Stockfish Lite
+        // for this analysis instead of silently switching to the optional Full WASM build.
+        if (selectedMode == "full" && nativeFailed) {
+            wasmEngine.setPreferFullEngine(false)
+        }
+
         val nativeFullPackagedAvailable = selectedMode == "full" &&
             StockfishEngineAssets.isNativeFullPackaged(context)
         val nativeFullRunnableAvailable = selectedMode == "full" &&
             StockfishEngineAssets.isNativeFullRunnable(context)
-        val fullWasmAvailable = selectedMode == "full" &&
+        val fullWasmAvailable = selectedMode == "full" && !nativeFailed &&
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         val levelLabel = when (thinkingLevel) {
@@ -372,6 +379,26 @@ class StockfishUciEngine(private val context: Context) {
             else -> "Fallback tactical analyzer · Stockfish unavailable"
         }
         return fallback.analyze(pos, clampedCacheMovetime, requestedPv)
+    }
+
+    /**
+     * Re-check native Full three times, with a five-second interval between attempts.
+     * This tolerates transient package/extraction/process-start timing without leaving
+     * Full selected indefinitely when the executable is genuinely unavailable.
+     */
+    private fun ensureNativeStartedWithRetries(nativeEngineVersion: String): Boolean {
+        repeat(3) { attempt ->
+            if (ensureStarted(nativeEngineVersion)) return true
+            if (attempt < 2) {
+                try {
+                    Thread.sleep(5_000L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+        }
+        return false
     }
 
     private fun ensureStarted(nativeEngineVersion: String): Boolean {
