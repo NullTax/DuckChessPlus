@@ -770,8 +770,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         )
         if (hasNativeArm64) {
             engineOptions.add("Full - Built in" to ("full" to "stable"))
-        } else if (fullWasmInstalled) {
-            engineOptions.add("Full - Downloaded" to ("full" to "stable"))
+        } else {
+            val fullLabel = if (fullWasmInstalled) "Full - Downloaded" else "Full"
+            engineOptions.add(fullLabel to ("full" to "stable"))
         }
         if (hasNativeArm64 && StockfishPrEngineAssets.isInstalled(this)) {
             engineOptions.add("Full PR - Downloaded" to ("full" to "pr"))
