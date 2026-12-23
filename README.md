@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v2.14-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v2.15-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,12 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v2.15
+
+- **Final frame no longer dropped:** A frame arriving inside the recognition gap is now kept and recognized when the gap ends. Previously it could be skipped until the screen changed again.
+- **Stalled follow-up recovery:** While a confirmation check is pending on a static screen, a redraw is requested at most every 120 ms.
+- **Ambiguous uncalibrated pieces:** Near-tied piece matches now score low confidence, so a change needs three frames instead of two.
 
 ## New in v2.14
 
