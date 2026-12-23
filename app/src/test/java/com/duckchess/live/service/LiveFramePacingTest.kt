@@ -2,6 +2,8 @@ package com.duckchess.live.service
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -12,6 +14,36 @@ class LiveFramePacingTest {
         assertEquals(10L, LiveFramePacing.remainingGapMs(1010L, 1000L, false))
         assertEquals(0L, LiveFramePacing.remainingGapMs(1020L, 1000L, false))
         assertTrue(LiveFramePacing.hasUnprocessedFrame(8L, 7L))
+    }
+
+    @Test
+    fun skippedFrameCountReportsOnlyFramesBetweenObservedSequences() {
+        assertEquals(0L, LiveFramePacing.skippedFrames(10L, 9L))
+        assertEquals(3L, LiveFramePacing.skippedFrames(13L, 9L))
+        assertEquals(0L, LiveFramePacing.skippedFrames(8L, 9L))
+    }
+
+    @Test
+    fun capturePlaneLayoutAccountsForRowPaddingWithoutAllocatingPerFrame() {
+        val tight = CapturePlaneLayoutResolver.resolve(640, 480, 4, 640 * 4)
+        assertNotNull(tight)
+        assertEquals(640, tight?.paddedWidth)
+        assertEquals(640 * 480 * 4, tight?.requiredBytes)
+
+        val padded = CapturePlaneLayoutResolver.resolve(640, 480, 4, 644 * 4)
+        assertNotNull(padded)
+        assertEquals(644, padded?.paddedWidth)
+        assertEquals(644 * 480 * 4, padded?.requiredBytes)
+    }
+
+    @Test
+    fun invalidCapturePlaneLayoutsAreRejected() {
+        assertNull(CapturePlaneLayoutResolver.resolve(0, 480, 4, 2560))
+        assertNull(CapturePlaneLayoutResolver.resolve(640, -1, 4, 2560))
+        assertNull(CapturePlaneLayoutResolver.resolve(640, 480, 2, 1280))
+        assertNull(CapturePlaneLayoutResolver.resolve(640, 480, 4, 2559))
+        assertNull(CapturePlaneLayoutResolver.resolve(640, 480, 4, Int.MAX_VALUE))
+        assertNull(CapturePlaneLayoutResolver.resolve(1, 2, 4, Int.MAX_VALUE - 3))
     }
 
     @Test

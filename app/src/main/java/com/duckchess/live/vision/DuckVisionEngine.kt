@@ -84,6 +84,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     private val universalPriors: Map<Char, List<FloatArray>> by lazy { UniversalPiecePriors.buildBaselinePrototypes() }
 
     // Reused per-square temporal signatures avoid a full reallocation on every captured frame.
+    private val motionTrackingSessionId: Long = System.nanoTime()
     private var previousMotionSignatures: Array<FloatArray>? = null
     private var previousMotionOccupancy: Long = 0L
     private var previousMotionOrientation: String = "white"
@@ -104,6 +105,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         get() = themeBank.size
 
     init {
+        resetMotionTracking()
         loadThemeBank()
     }
 
@@ -1024,6 +1026,11 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         previousMotionSignatures = null
         previousMotionOccupancy = 0L
         previousMotionOrientation = orientation
+        RustChessCore.resetPieceMotionTracker(motionTrackingSessionId)
+    }
+
+    fun releaseMotionTracking() {
+        resetMotionTracking()
     }
 
     private fun estimateMotionTracks(
@@ -1034,72 +1041,106 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         if (previousMotionOrientation != orientation) resetMotionTracking()
         val prior = previousMotionSignatures
         val tracks = ArrayList<PieceMotionTrack>(4)
-        if (prior != null) {
-            val emptied = ArrayList<Int>(4)
-            val filledOrChanged = ArrayList<Int>(8)
-            for (visualIndex in 0 until 64) {
-                val square = ChessPosition.visualIndexToSquare(visualIndex, orientation)
-                val bit = 1L shl square
-                val wasOccupied = (previousMotionOccupancy and bit) != 0L
-                val isOccupied = (occupiedBoard and bit) != 0L
-                if (wasOccupied && !isOccupied) {
-                    emptied.add(visualIndex)
-                } else if (isOccupied) {
-                    val difference = shiftSearchMse(prior[visualIndex], signatures[visualIndex])
-                    if (!wasOccupied || difference >= 0.012f) filledOrChanged.add(visualIndex)
-                }
-            }
-            data class TrackCandidate(val from: Int, val to: Int, val cost: Float, val confidence: Float)
-            val candidates = ArrayList<TrackCandidate>()
-            for (fromVisual in emptied) {
-                for (toVisual in filledOrChanged) {
-                    if (fromVisual == toVisual) continue
-                    val cost = shiftSearchMse(prior[fromVisual], signatures[toVisual])
-                    if (cost.isFinite() && cost <= 0.20f) {
-                        val confidence = (1f / (1f + cost * 18f)).coerceIn(0f, 1f)
-                        if (confidence >= 0.30f) candidates.add(TrackCandidate(fromVisual, toVisual, cost, confidence))
-                    }
-                }
-            }
-
-            // Treat motion as identity evidence only when the match is uniquely better from
-            // BOTH ends. Repeated pieces and animation/drag ambiguity otherwise produce no
-            // identity hint; legal position reconciliation remains authoritative.
-            fun isClearBest(pool: List<TrackCandidate>, candidate: TrackCandidate): Boolean {
-                val ordered = pool.sortedBy { it.cost }
-                if (ordered.firstOrNull() != candidate) return false
-                val runnerUp = ordered.getOrNull(1) ?: return true
-                val requiredMargin = maxOf(0.008f, candidate.cost * 0.12f)
-                return runnerUp.cost - candidate.cost >= requiredMargin
-            }
-
-            val clearCandidates = candidates.filter { candidate ->
-                isClearBest(candidates.filter { it.from == candidate.from }, candidate) &&
-                    isClearBest(candidates.filter { it.to == candidate.to }, candidate)
-            }.sortedByDescending { it.confidence }
-            val usedFrom = HashSet<Int>()
-            val usedTo = HashSet<Int>()
-            for (candidate in clearCandidates) {
-                if (!usedFrom.add(candidate.from) || !usedTo.add(candidate.to)) continue
+        // Rust owns the temporal signature baseline and performs the bidirectional matching.
+        // Only this frame's signatures cross JNI; Kotlin keeps its own baseline solely for
+        // the compatibility fallback when the native library is unavailable.
+        val nativeTracks = RustChessCore.updatePieceMotionTracks(
+            sessionId = motionTrackingSessionId,
+            currentSignatures = signatures,
+            currentOccupancy = occupiedBoard,
+            blackOrientation = orientation == "black"
+        )
+        if (nativeTracks != null) {
+            for (track in nativeTracks) {
                 tracks.add(
                     PieceMotionTrack(
-                        from = ChessPosition.visualIndexToSquare(candidate.from, orientation),
-                        to = ChessPosition.visualIndexToSquare(candidate.to, orientation),
-                        confidence = candidate.confidence
+                        from = ChessPosition.visualIndexToSquare(track.fromVisual, orientation),
+                        to = ChessPosition.visualIndexToSquare(track.toVisual, orientation),
+                        confidence = track.confidence
                     )
                 )
-                if (tracks.size == 4) break
             }
-        }
-        var stored = previousMotionSignatures
-        if (stored == null || stored.size != 64) {
-            stored = Array(64) { signatures[it].copyOf() }
-            previousMotionSignatures = stored
+            // The Rust tracker owns its temporal baseline; avoid a second 64x-signature copy
+            // in Kotlin on every captured frame.
+            previousMotionSignatures = null
         } else {
-            for (i in 0 until 64) signatures[i].copyInto(stored[i])
+            // Do not let a transient JNI failure leave an older native baseline behind;
+            // the Kotlin compatibility tracker becomes the sole owner until Rust recovers.
+            RustChessCore.resetPieceMotionTracker()
+            if (prior != null) {
+                tracks.addAll(estimateMotionTracksKotlinFallback(prior, signatures, occupiedBoard))
+            }
+            var stored = previousMotionSignatures
+            if (stored == null || stored.size != 64) {
+                stored = Array(64) { signatures[it].copyOf() }
+                previousMotionSignatures = stored
+            } else {
+                for (i in 0 until 64) signatures[i].copyInto(stored[i])
+            }
         }
         previousMotionOccupancy = occupiedBoard
         previousMotionOrientation = orientation
+        return tracks
+    }
+
+    private fun estimateMotionTracksKotlinFallback(
+        prior: Array<FloatArray>,
+        signatures: Array<FloatArray>,
+        occupiedBoard: Long
+    ): List<PieceMotionTrack> {
+        val tracks = ArrayList<PieceMotionTrack>(4)
+        val emptied = ArrayList<Int>(4)
+        val filledOrChanged = ArrayList<Int>(8)
+        for (visualIndex in 0 until 64) {
+            val square = ChessPosition.visualIndexToSquare(visualIndex, orientation)
+            val bit = 1L shl square
+            val wasOccupied = (previousMotionOccupancy and bit) != 0L
+            val isOccupied = (occupiedBoard and bit) != 0L
+            if (wasOccupied && !isOccupied) {
+                emptied.add(visualIndex)
+            } else if (isOccupied) {
+                val difference = shiftSearchMse(prior[visualIndex], signatures[visualIndex])
+                if (!wasOccupied || difference >= 0.012f) filledOrChanged.add(visualIndex)
+            }
+        }
+        data class TrackCandidate(val from: Int, val to: Int, val cost: Float, val confidence: Float)
+        val candidates = ArrayList<TrackCandidate>()
+        for (fromVisual in emptied) {
+            for (toVisual in filledOrChanged) {
+                if (fromVisual == toVisual) continue
+                val cost = shiftSearchMse(prior[fromVisual], signatures[toVisual])
+                if (cost.isFinite() && cost <= 0.20f) {
+                    val confidence = (1f / (1f + cost * 18f)).coerceIn(0f, 1f)
+                    if (confidence >= 0.30f) candidates.add(TrackCandidate(fromVisual, toVisual, cost, confidence))
+                }
+            }
+        }
+
+        fun isClearBest(pool: List<TrackCandidate>, candidate: TrackCandidate): Boolean {
+            val ordered = pool.sortedBy { it.cost }
+            if (ordered.firstOrNull() != candidate) return false
+            val runnerUp = ordered.getOrNull(1) ?: return true
+            val requiredMargin = maxOf(0.008f, candidate.cost * 0.12f)
+            return runnerUp.cost - candidate.cost >= requiredMargin
+        }
+
+        val clearCandidates = candidates.filter { candidate ->
+            isClearBest(candidates.filter { it.from == candidate.from }, candidate) &&
+                isClearBest(candidates.filter { it.to == candidate.to }, candidate)
+        }.sortedByDescending { it.confidence }
+        val usedFrom = HashSet<Int>()
+        val usedTo = HashSet<Int>()
+        for (candidate in clearCandidates) {
+            if (!usedFrom.add(candidate.from) || !usedTo.add(candidate.to)) continue
+            tracks.add(
+                PieceMotionTrack(
+                    from = ChessPosition.visualIndexToSquare(candidate.from, orientation),
+                    to = ChessPosition.visualIndexToSquare(candidate.to, orientation),
+                    confidence = candidate.confidence
+                )
+            )
+            if (tracks.size == 4) break
+        }
         return tracks
     }
 

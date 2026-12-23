@@ -1,6 +1,7 @@
 use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 
@@ -11,6 +12,44 @@ struct LiveBoardObservationGate {
     candidate_fen: String,
     candidate_count: u32,
     candidate_timestamp_ns: i64,
+}
+
+#[derive(Default)]
+struct PieceMotionTrackingState {
+    previous_signatures: Vec<f32>,
+    previous_occupancy: u64,
+    black_orientation: bool,
+}
+
+fn piece_motion_tracking_states() -> &'static Mutex<HashMap<i64, PieceMotionTrackingState>> {
+    static STATES: OnceLock<Mutex<HashMap<i64, PieceMotionTrackingState>>> = OnceLock::new();
+    STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+impl PieceMotionTrackingState {
+    fn update(
+        &mut self,
+        current_signatures: Vec<f32>,
+        current_occupancy: u64,
+        black_orientation: bool,
+    ) -> Vec<MotionTrackCandidate> {
+        let tracks = if self.previous_signatures.len() == 64 * VISION_SIG_STRIDE &&
+            self.black_orientation == black_orientation {
+            estimate_piece_motion_tracks_rust(
+                &self.previous_signatures,
+                &current_signatures,
+                self.previous_occupancy,
+                current_occupancy,
+                black_orientation,
+            )
+        } else {
+            Vec::new()
+        };
+        self.previous_signatures = current_signatures;
+        self.previous_occupancy = current_occupancy;
+        self.black_orientation = black_orientation;
+        tracks
+    }
 }
 
 impl LiveBoardObservationGate {
@@ -2096,6 +2135,141 @@ fn shift_search_mse_rust(a:&[f32],b:&[f32])->f32 {
     }}
     best
 }
+#[derive(Clone, Copy)]
+struct MotionTrackCandidate {
+    from_visual: usize,
+    to_visual: usize,
+    cost: f32,
+    confidence: f32,
+}
+
+fn unique_motion_candidate(
+    candidates: &[MotionTrackCandidate],
+    selected: MotionTrackCandidate,
+    compare_from: bool,
+) -> bool {
+    let mut best_cost = f32::MAX;
+    let mut second_cost = f32::MAX;
+    let mut best_matches = 0usize;
+    let mut selected_index = usize::MAX;
+    for (index, candidate) in candidates.iter().enumerate() {
+        let same_group = if compare_from {
+            candidate.from_visual == selected.from_visual
+        } else {
+            candidate.to_visual == selected.to_visual
+        };
+        if !same_group { continue; }
+        if candidate.cost < best_cost {
+            second_cost = best_cost;
+            best_cost = candidate.cost;
+            best_matches = 1;
+            selected_index = index;
+        } else if candidate.cost == best_cost {
+            best_matches += 1;
+        } else if candidate.cost < second_cost {
+            second_cost = candidate.cost;
+        }
+    }
+    // An exact tie is ambiguous even when it is shared by multiple repeated pieces.
+    if best_matches != 1 { return false; }
+    let selected_position = candidates.iter().position(|candidate|
+        candidate.from_visual == selected.from_visual &&
+        candidate.to_visual == selected.to_visual
+    );
+    if selected_position != Some(selected_index) { return false; }
+    if second_cost == f32::MAX { return true; }
+    second_cost - best_cost >= 0.008f32.max(best_cost * 0.12)
+}
+
+fn estimate_piece_motion_tracks_rust(
+    previous_signatures: &[f32],
+    current_signatures: &[f32],
+    previous_occupancy: u64,
+    current_occupancy: u64,
+    black_orientation: bool,
+) -> Vec<MotionTrackCandidate> {
+    const STRIDE: usize = VISION_SIG_STRIDE;
+    if previous_signatures.len() != 64 * STRIDE || current_signatures.len() != 64 * STRIDE {
+        return Vec::new();
+    }
+
+    let mut emptied = Vec::with_capacity(4);
+    let mut filled_or_changed = Vec::with_capacity(8);
+    for visual_index in 0..64usize {
+        let row = visual_index / 8;
+        let col = visual_index % 8;
+        let square = if black_orientation {
+            row * 8 + (7 - col)
+        } else {
+            (7 - row) * 8 + col
+        };
+        let bit = 1u64 << square;
+        let was_occupied = (previous_occupancy & bit) != 0;
+        let is_occupied = (current_occupancy & bit) != 0;
+        let start = visual_index * STRIDE;
+        let end = start + STRIDE;
+        if was_occupied && !is_occupied {
+            emptied.push(visual_index);
+        } else if is_occupied {
+            let difference = shift_search_mse_rust(
+                &previous_signatures[start..end],
+                &current_signatures[start..end],
+            );
+            if !was_occupied || difference >= 0.012 {
+                filled_or_changed.push(visual_index);
+            }
+        }
+    }
+
+    let mut candidates = Vec::with_capacity(emptied.len() * filled_or_changed.len());
+    for from_visual in emptied {
+        let from_start = from_visual * STRIDE;
+        let from_end = from_start + STRIDE;
+        for &to_visual in &filled_or_changed {
+            if from_visual == to_visual { continue; }
+            let to_start = to_visual * STRIDE;
+            let to_end = to_start + STRIDE;
+            let cost = shift_search_mse_rust(
+                &previous_signatures[from_start..from_end],
+                &current_signatures[to_start..to_end],
+            );
+            if cost.is_finite() && cost <= 0.20 {
+                let confidence = (1.0 / (1.0 + cost * 18.0)).clamp(0.0, 1.0);
+                if confidence >= 0.30 {
+                    candidates.push(MotionTrackCandidate {
+                        from_visual,
+                        to_visual,
+                        cost,
+                        confidence,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut clear_candidates: Vec<MotionTrackCandidate> = candidates.iter().copied()
+        .filter(|candidate|
+            unique_motion_candidate(&candidates, *candidate, true) &&
+            unique_motion_candidate(&candidates, *candidate, false)
+        )
+        .collect();
+    clear_candidates.sort_by(|a, b|
+        b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal)
+    );
+
+    let mut used_from = [false; 64];
+    let mut used_to = [false; 64];
+    let mut tracks = Vec::with_capacity(4);
+    for candidate in clear_candidates {
+        if used_from[candidate.from_visual] || used_to[candidate.to_visual] { continue; }
+        used_from[candidate.from_visual] = true;
+        used_to[candidate.to_visual] = true;
+        tracks.push(candidate);
+        if tracks.len() == 4 { break; }
+    }
+    tracks
+}
+
 fn masked_shift_search_mse_rust(a:&[f32],b:&[f32],mask:&[u8;1296])->f32 {
     let mut best=f32::MAX;
     for dy in -2..=2 {for dx in -2..=2 {
@@ -2296,6 +2470,73 @@ fn classify_piece_signatures_rust(
     Some(result)
 }
 #[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdatePieceMotionTracks(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    session_id: jlong,
+    current_signatures: JObjectArray,
+    current_occupancy: jlong,
+    black_orientation: jboolean,
+) -> jintArray {
+    const STRIDE: usize = VISION_SIG_STRIDE;
+    if env.get_array_length(&current_signatures).unwrap_or(-1) != 64 {
+        return std::ptr::null_mut();
+    }
+
+    // Only the newest signatures cross JNI. Rust retains the prior trusted visual sample,
+    // halving per-frame signature transfer and keeping the temporal matcher state native.
+    let mut current = vec![0.0f32; 64 * STRIDE];
+    for index in 0..64usize {
+        let object = match env.get_object_array_element(&current_signatures, index as i32) {
+            Ok(value) => value,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let signature = JFloatArray::from(object);
+        if env.get_array_length(&signature).unwrap_or(-1) as usize != STRIDE {
+            return std::ptr::null_mut();
+        }
+        let offset = index * STRIDE;
+        if env.get_float_array_region(&signature, 0, &mut current[offset..offset + STRIDE]).is_err() {
+            return std::ptr::null_mut();
+        }
+    }
+
+    let black = black_orientation == JNI_TRUE;
+    let occupancy = current_occupancy as u64;
+    let mut states = piece_motion_tracking_states().lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let tracks = states.entry(session_id).or_default().update(current, occupancy, black);
+
+    let mut values = [0i32; 13];
+    values[0] = tracks.len() as i32;
+    for (index, track) in tracks.iter().enumerate() {
+        let offset = 1 + index * 3;
+        values[offset] = track.from_visual as i32;
+        values[offset + 1] = track.to_visual as i32;
+        values[offset + 2] = track.confidence.to_bits() as i32;
+    }
+    let output = match env.new_int_array(values.len() as i32) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_int_array_region(&output, 0, &values).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetPieceMotionTracker(
+    _env: JNIEnv<'_>,
+    _class: JClass,
+    session_id: jlong,
+) {
+    let mut states = piece_motion_tracking_states().lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    states.remove(&session_id);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyPieceSignatures(
     env:JNIEnv<'_>,_class:JClass,signatures:JFloatArray,class_codes:JIntArray,counts:JIntArray,
     prototypes:JFloatArray,arrow_mask:JBooleanArray,white_bb:jlong,black_bb:jlong,occ_bb:jlong,black_orientation:jboolean,mask_allowed:jboolean
@@ -2358,6 +2599,109 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn persistent_motion_state_requires_a_baseline_and_resets_on_orientation_change() {
+        let stride = VISION_SIG_STRIDE;
+        let mut state = PieceMotionTrackingState::default();
+        let mut first = vec![0.0f32; 64 * stride];
+        first[48 * stride..49 * stride].fill(0.25);
+        assert!(state.update(first, 1u64 << 8, false).is_empty());
+        assert_eq!(state.previous_signatures.len(), 64 * stride);
+
+        let mut second = vec![0.0f32; 64 * stride];
+        second[40 * stride..41 * stride].fill(0.25);
+        let tracks = state.update(second, 1u64 << 16, false);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].from_visual, 48);
+        assert_eq!(tracks[0].to_visual, 40);
+
+        let mut rotated = vec![0.0f32; 64 * stride];
+        rotated[40 * stride..41 * stride].fill(0.25);
+        assert!(state.update(rotated, 1u64 << 47, true).is_empty());
+    }
+
+    #[test]
+    fn persistent_motion_state_isolated_between_vision_sessions() {
+        let stride = VISION_SIG_STRIDE;
+        let mut sessions: HashMap<i64, PieceMotionTrackingState> = HashMap::new();
+        let mut first_frame = vec![0.0f32; 64 * stride];
+        first_frame[48 * stride..49 * stride].fill(0.25);
+        assert!(sessions.entry(101).or_default()
+            .update(first_frame, 1u64 << 8, false).is_empty());
+
+        let mut second_frame = vec![0.0f32; 64 * stride];
+        second_frame[40 * stride..41 * stride].fill(0.25);
+        // A different session sees this as its first frame, not as a move from session 101.
+        assert!(sessions.entry(202).or_default()
+            .update(second_frame.clone(), 1u64 << 16, false).is_empty());
+
+        let tracks = sessions.entry(101).or_default()
+            .update(second_frame, 1u64 << 16, false);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].from_visual, 48);
+        assert_eq!(tracks[0].to_visual, 40);
+    }
+
+    #[test]
+    fn rust_motion_tracker_finds_a_unique_vacated_to_filled_signature_match() {
+        let stride = VISION_SIG_STRIDE;
+        let mut previous = vec![0.0f32; 64 * stride];
+        let mut current = vec![0.0f32; 64 * stride];
+        let from_visual = 48usize;
+        let to_visual = 40usize;
+        previous[from_visual * stride..(from_visual + 1) * stride].fill(0.25);
+        current[to_visual * stride..(to_visual + 1) * stride].fill(0.25);
+        let previous_occupancy = 1u64 << 8;  // visual 48 with White orientation
+        let current_occupancy = 1u64 << 16; // visual 40 with White orientation
+
+        let tracks = estimate_piece_motion_tracks_rust(
+            &previous, &current, previous_occupancy, current_occupancy, false
+        );
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].from_visual, from_visual);
+        assert_eq!(tracks[0].to_visual, to_visual);
+        assert!(tracks[0].confidence >= 0.99);
+    }
+
+    #[test]
+    fn rust_motion_tracker_rejects_repeated_piece_ambiguity() {
+        let stride = VISION_SIG_STRIDE;
+        let mut previous = vec![0.0f32; 64 * stride];
+        let mut current = vec![0.0f32; 64 * stride];
+        for from in [48usize, 49usize] {
+            previous[from * stride..(from + 1) * stride].fill(0.25);
+        }
+        for to in [40usize, 41usize] {
+            current[to * stride..(to + 1) * stride].fill(0.25);
+        }
+        let previous_occupancy = (1u64 << 8) | (1u64 << 9);
+        let current_occupancy = (1u64 << 16) | (1u64 << 17);
+
+        let tracks = estimate_piece_motion_tracks_rust(
+            &previous, &current, previous_occupancy, current_occupancy, false
+        );
+        assert!(tracks.is_empty());
+    }
+
+    #[test]
+    fn rust_motion_tracker_maps_black_orientation_squares() {
+        let stride = VISION_SIG_STRIDE;
+        let mut previous = vec![0.0f32; 64 * stride];
+        let mut current = vec![0.0f32; 64 * stride];
+        previous[48 * stride..49 * stride].fill(0.25);
+        current[40 * stride..41 * stride].fill(0.25);
+        let previous_occupancy = 1u64 << 55; // visual 48 with Black orientation
+        let current_occupancy = 1u64 << 47;  // visual 40 with Black orientation
+
+        let tracks = estimate_piece_motion_tracks_rust(
+            &previous, &current, previous_occupancy, current_occupancy, true
+        );
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].from_visual, 48);
+        assert_eq!(tracks[0].to_visual, 40);
+    }
+
     #[test]
     fn live_confirmation_uses_the_least_confident_changed_square() {
         let current = [b'.'; 64];

@@ -120,8 +120,8 @@ class FloatingHudView(
             text = "Tap Sync to refresh"
             setTextColor(Color.parseColor("#9DA893"))
             textSize = 9.5f
-            maxLines = 3
-            maxWidth = dp(240)
+            maxLines = 4
+            maxWidth = dp(260)
             ellipsize = TextUtils.TruncateAt.END
         }
         infoCol.addView(summaryText)
@@ -376,7 +376,14 @@ class FloatingHudView(
         }
         val sideLabel = if (playingWhite) "White" else "Black"
         val sideMode = if (sideSettings.playerSide == "auto") "Auto" else "Manual"
-        statusText.text = "Playing as " + sideLabel + " (" + sideMode + ") · " + snapshot.engineStatus + "\n" + snapshot.statusMessage
+        statusText.text = buildString {
+            append("Playing as ").append(sideLabel).append(" (").append(sideMode).append(") · ")
+            append(snapshot.engineStatus)
+            append("\n").append(snapshot.statusMessage)
+            if (snapshot.captureDiagnostics.isNotBlank()) {
+                append("\n").append(snapshot.captureDiagnostics)
+            }
+        }
 
         val shouldShowBanner = !isCollapsed && snapshot.isProtectedBlackFrame && windowManager != null
         val targetVis = if (shouldShowBanner) View.VISIBLE else View.GONE

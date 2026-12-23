@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.config.SettingsStore
@@ -29,6 +30,19 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 
+internal object NativeEngineRecoveryPolicy {
+    fun retryDelayMs(failureCount: Int): Long {
+        val exponent = (failureCount.coerceAtLeast(1) - 1).coerceAtMost(5)
+        return (1_000L shl exponent).coerceAtMost(30_000L)
+    }
+
+    fun shouldRetry(nowElapsedMs: Long, retryAtElapsedMs: Long): Boolean =
+        nowElapsedMs >= retryAtElapsedMs
+
+    fun remainingDelayMs(nowElapsedMs: Long, retryAtElapsedMs: Long): Long =
+        (retryAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
+}
+
 /**
  * Stockfish native ARM64 Universal UCI executable launched from app-private storage or nativeLibraryDir.
  * If native execution is unavailable or fails, analysis falls back to the Stockfish.js WebView engine
@@ -43,12 +57,23 @@ class StockfishUciEngine(private val context: Context) {
         val thinkingLevel: String
     )
 
+    private data class PendingAnalysisRequest(
+        val position: ChessPosition,
+        val movetimeMs: Int,
+        val multipv: Int,
+        val elo: Int?,
+        val continuous: Boolean,
+        val onUpdate: ((AnalysisSnapshot) -> Unit)?,
+        val onResult: (AnalysisSnapshot) -> Unit,
+        val generation: Long
+    )
+
     private val executor = ThreadPoolExecutor(
         1,
         1,
         0L,
         TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(8),
+        ArrayBlockingQueue(1),
         { r -> Thread(r, "duckchess-stockfish").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy()
     )
@@ -80,7 +105,12 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile
     private var writer: BufferedWriter? = null
 
-    private var nativeFailed = false
+    @Volatile private var nativeFailed = false
+    @Volatile private var nativeFailureStreak = 0
+    @Volatile private var nextNativeRetryAtMs = 0L
+    @Volatile private var latestAsyncRequest: PendingAnalysisRequest? = null
+    @Volatile private var nativeRecoveryFuture: ScheduledFuture<*>? = null
+    private val nativeRecoveryLock = Any()
     @Volatile private var activeEngineMode: String? = null
     @Volatile private var activeBackendStatus: String = "Engine idle"
     @Volatile private var activeNativeEngineName: String = "Stockfish native"
@@ -218,7 +248,12 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     fun stopCurrentSearch() {
-        generation.incrementAndGet()
+        synchronized(nativeRecoveryLock) {
+            generation.incrementAndGet()
+            latestAsyncRequest = null
+            nativeRecoveryFuture?.cancel(false)
+            nativeRecoveryFuture = null
+        }
         requestActiveSearchStop()
     }
 
@@ -240,18 +275,37 @@ class StockfishUciEngine(private val context: Context) {
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         onResult: (AnalysisSnapshot) -> Unit
     ) {
-        val reqGen = generation.incrementAndGet()
-        requestActiveSearchStop()
-        // Only the newest board position/settings request is useful. Remove stale queued work so
-        // a rapid stream of screen-recognition updates cannot delay the current analysis.
+        synchronized(nativeRecoveryLock) {
+            val reqGen = generation.incrementAndGet()
+            val request = PendingAnalysisRequest(
+                pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult, reqGen
+            )
+            latestAsyncRequest = request
+            nativeRecoveryFuture?.cancel(false)
+            nativeRecoveryFuture = null
+            requestActiveSearchStop()
+            enqueueAnalysisRequest(request)
+        }
+    }
+
+    /** Must be called while holding nativeRecoveryLock. */
+    private fun enqueueAnalysisRequest(request: PendingAnalysisRequest) {
         executor.queue.clear()
         executor.purge()
         try {
             executor.execute {
-                if (reqGen != generation.get()) return@execute
-                val result = analyzeSync(pos, movetimeMs, multipv, elo, reqGen, continuous, onUpdate)
-                if (reqGen == generation.get()) {
-                    onResult(result)
+                if (request.generation != generation.get()) return@execute
+                val result = analyzeSync(
+                    request.position,
+                    request.movetimeMs,
+                    request.multipv,
+                    request.elo,
+                    request.generation,
+                    request.continuous,
+                    request.onUpdate
+                )
+                if (request.generation == generation.get()) {
+                    request.onResult(result)
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -280,7 +334,7 @@ class StockfishUciEngine(private val context: Context) {
         wasmEngine.setPreferFullEngine(selectedMode == "full")
         if (selectedEngineKey != activeEngineMode) {
             activeEngineMode = selectedEngineKey
-            nativeFailed = false
+            clearNativeFailureState()
             destroyProcess()
             wasmEngine.destroy()
             synchronized(cacheLock) { analysisCache.clear() }
@@ -288,37 +342,54 @@ class StockfishUciEngine(private val context: Context) {
         val requestedPv = multipv.coerceIn(1, MAX_MULTIPV)
         val clampedCacheMovetime = movetimeMs.coerceIn(50, 120_000)
         val cacheKey = AnalysisCacheKey(pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel)
-        if (!continuous) getCachedAnalysis(cacheKey)?.let { return it }
 
+        // A native crash is recoverable: retry after a bounded cooldown instead of
+        // permanently pinning this engine selection to Lite until the user changes settings.
+        if (selectedMode == "full" && nativeFailed && NativeEngineRecoveryPolicy.shouldRetry(SystemClock.elapsedRealtime(), nextNativeRetryAtMs)) {
+            nativeFailed = false
+        }
+        // Never let a cached Lite result short-circuit a scheduled native Full recovery.
+        if (!continuous && !(selectedMode == "full" &&
+                (nativeFailed || nativeFailureStreak > 0)
+            )
+        ) {
+            getCachedAnalysis(cacheKey)?.let { return it }
+        }
         if (selectedMode == "full" && !nativeFailed &&
-            ensureNativeStartedWithRetries(currentSettings.nativeEngineVersion)) {
+            ensureNativeStartedOnce(currentSettings.nativeEngineVersion)) {
             val profile = resourceProfile()
             activeBackendStatus = nativeBackendLabel(profile)
             try {
-                return runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
-            } catch (_: Exception) {
+                val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
+                clearNativeFailureState()
+                return snapshot
+            } catch (e: Exception) {
+                recordNativeFailure("native search failed", e)
                 activeBackendStatus = "Native Full failed · attempting stable native engine"
                 destroyProcess()
                 val stableFallbackReady = currentSettings.nativeEngineVersion == "pr" &&
-                    ensureNativeStartedWithRetries("stable")
+                    ensureNativeStartedOnce("stable")
                 if (stableFallbackReady) {
                     activeBackendStatus = nativeBackendLabel(resourceProfile())
                     try {
-                        return runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
-                    } catch (_: Exception) {
+                        val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
+                        clearNativeFailureState()
+                        return snapshot
+                    } catch (e: Exception) {
+                        recordNativeFailure("stable native retry failed", e)
                         destroyProcess()
                     }
                 }
-                nativeFailed = true
             }
-        } else if (selectedMode == "full") {
-            nativeFailed = true
+        } else if (selectedMode == "full" && !nativeFailed) {
+            markNativeUnavailable("native Full process could not be started")
         }
 
-        // If native Full / Full PR fails its three spaced checks, explicitly select Stockfish Lite
-        // for this analysis instead of silently switching to the optional Full WASM build.
+        // During native Full recovery, use Lite for analysis and keep a scheduled retry
+        // for the newest trusted position instead of waiting for another player move.
         if (selectedMode == "full" && nativeFailed) {
             wasmEngine.setPreferFullEngine(false)
+            scheduleNativeRecovery(reqGen, pos.toFen())
         }
 
         val nativeFullPackagedAvailable = selectedMode == "full" &&
@@ -328,6 +399,10 @@ class StockfishUciEngine(private val context: Context) {
         val fullWasmAvailable = selectedMode == "full" && !nativeFailed &&
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
+        val recoverySuffix = if (selectedMode == "full" && nativeFailed) {
+            val remainingMs = NativeEngineRecoveryPolicy.remainingDelayMs(SystemClock.elapsedRealtime(), nextNativeRetryAtMs)
+            " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
+        } else ""
         val levelLabel = when (thinkingLevel) {
             "ultra" -> "Ultra"
             "maximum" -> "Maximum"
@@ -350,7 +425,7 @@ class StockfishUciEngine(private val context: Context) {
                 selectedMode == "full" ->
                     "$levelLabel · Stockfish 19 Lite · WASM fallback · Full binary not found in this APK · 1T/${wasmHashMb}MB"
                 else -> "$levelLabel · Stockfish 19 Lite · WASM · 1T/${wasmHashMb}MB"
-            }
+            } + recoverySuffix
             try {
                 val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
                 consecutiveWasmTimeouts = 0
@@ -377,28 +452,80 @@ class StockfishUciEngine(private val context: Context) {
             selectedMode == "full" ->
                 "Stockfish Full is missing from this APK · tactical fallback active"
             else -> "Fallback tactical analyzer · Stockfish unavailable"
-        }
+        } + recoverySuffix
         return fallback.analyze(pos, clampedCacheMovetime, requestedPv)
     }
 
     /**
-     * Re-check native Full three times, with a five-second interval between attempts.
-     * This tolerates transient package/extraction/process-start timing without leaving
-     * Full selected indefinitely when the executable is genuinely unavailable.
+     * Perform one bounded launch check per analysis request. Repeated five-second sleeps
+     * blocked the single engine worker and made live position updates appear frozen.
+     * Transient failures are retried by the recovery backoff on later fresh requests.
      */
-    private fun ensureNativeStartedWithRetries(nativeEngineVersion: String): Boolean {
-        repeat(3) { attempt ->
-            if (ensureStarted(nativeEngineVersion)) return true
-            if (attempt < 2) {
-                try {
-                    Thread.sleep(5_000L)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return false
-                }
+    private fun ensureNativeStartedOnce(nativeEngineVersion: String): Boolean =
+        ensureStarted(nativeEngineVersion)
+
+    private fun clearNativeFailureState() {
+        nativeFailed = false
+        nativeFailureStreak = 0
+        nextNativeRetryAtMs = 0L
+    }
+
+    private fun markNativeUnavailable(reason: String) {
+        recordNativeFailure(reason, null)
+    }
+
+    private fun recordNativeFailure(reason: String, error: Throwable?) {
+        val streak = (nativeFailureStreak + 1).coerceAtMost(6)
+        nativeFailureStreak = streak
+        val delayMs = NativeEngineRecoveryPolicy.retryDelayMs(streak)
+        nextNativeRetryAtMs = SystemClock.elapsedRealtime() + delayMs
+        nativeFailed = true
+        if (error == null) {
+            Log.w("DuckChessEngine", "$reason; retry in ${delayMs}ms")
+        } else {
+            Log.e("DuckChessEngine", "$reason; retry in ${delayMs}ms", error)
+        }
+        activeBackendStatus = "Stockfish Full recovering · retry in ${delayMs / 1000}s"
+    }
+
+    /**
+     * A continuous Lite fallback must not make Full recovery wait until the player moves.
+     * Stop that fallback search after the backoff expires and retry the same trusted FEN.
+     * Any newer board request cancels this scheduled retry and always wins.
+     */
+    private fun scheduleNativeRecovery(expectedGeneration: Long, expectedFen: String) {
+        val request = latestAsyncRequest ?: return
+        if (request.generation != expectedGeneration || request.position.toFen() != expectedFen) return
+        val delayMs = (nextNativeRetryAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(250L)
+        synchronized(nativeRecoveryLock) {
+            nativeRecoveryFuture?.cancel(false)
+            nativeRecoveryFuture = try {
+                watchdog.schedule({
+                    synchronized(nativeRecoveryLock) {
+                        val latest = latestAsyncRequest
+                        if (generation.get() == expectedGeneration &&
+                            latest != null && latest.generation == expectedGeneration &&
+                            latest.position.toFen() == expectedFen
+                        ) {
+                            Log.i("DuckChessEngine", "Retrying native Full for the latest trusted position after cooldown")
+                            // Reentrant monitor: analyzeAsync installs the new generation
+                            // before any user position update can enter this critical section.
+                            analyzeAsync(
+                                latest.position,
+                                latest.movetimeMs,
+                                latest.multipv,
+                                latest.elo,
+                                latest.continuous,
+                                latest.onUpdate,
+                                latest.onResult
+                            )
+                        }
+                    }
+                }, delayMs, TimeUnit.MILLISECONDS)
+            } catch (_: RejectedExecutionException) {
+                null
             }
         }
-        return false
     }
 
     private fun ensureStarted(nativeEngineVersion: String): Boolean {
@@ -444,7 +571,7 @@ class StockfishUciEngine(private val context: Context) {
                 pendingNativeBestMoves = 0
             }
 
-            sendCommand("uci")
+            sendCommandChecked("uci")
             var gotUciOk = false
             var detectedEngineName: String? = null
             val uciDeadline = System.currentTimeMillis() + 1800L
@@ -468,13 +595,13 @@ class StockfishUciEngine(private val context: Context) {
             activeNativeEngineName = detectedEngineName?.takeIf { it.isNotBlank() }
                 ?: "Unidentified Stockfish native"
             val profile = resourceProfile()
-            sendCommand("setoption name Threads value ${profile.first}")
-            sendCommand("setoption name Hash value ${profile.second}")
-            sendCommand("setoption name Skill Level value 20")
-            sendCommand("setoption name UCI_LimitStrength value false")
-            sendCommand("setoption name MultiPV value 1")
-            sendCommand("setoption name UCI_ShowWDL value true")
-            sendCommand("setoption name Ponder value false")
+            sendCommandChecked("setoption name Threads value ${profile.first}")
+            sendCommandChecked("setoption name Hash value ${profile.second}")
+            sendCommandChecked("setoption name Skill Level value 20")
+            sendCommandChecked("setoption name UCI_LimitStrength value false")
+            sendCommandChecked("setoption name MultiPV value 1")
+            sendCommandChecked("setoption name UCI_ShowWDL value true")
+            sendCommandChecked("setoption name Ponder value false")
             if (!awaitNativeReady(proc, r, 2500L)) {
                 Log.e("DuckChessEngine", "Native Stockfish failed its initial isready handshake from ${bin.absolutePath}.")
                 destroyProcess()
@@ -509,7 +636,7 @@ class StockfishUciEngine(private val context: Context) {
             watchdog.schedule({
                 val cur = synchronized(processLock) { process }
                 if (cur === expectedProc) {
-                    destroyProcess()
+                    destroyProcess(expectedProc)
                 }
             }, delayMs, TimeUnit.MILLISECONDS)
         } catch (_: RejectedExecutionException) {
@@ -528,6 +655,11 @@ class StockfishUciEngine(private val context: Context) {
         while (true) {
             val ch = r.read()
             if (ch == -1) {
+                val active = synchronized(processLock) { process }
+                if (active != null && !active.isAlive) {
+                    val exitCode = try { active.exitValue() } catch (_: IllegalThreadStateException) { -1 }
+                    throw IOException("Native Stockfish process exited unexpectedly (code=$exitCode)")
+                }
                 if (!sawAnyChar) return null
                 return if (overflowed) "" else sb.toString()
             }
@@ -605,8 +737,8 @@ class StockfishUciEngine(private val context: Context) {
         // Reconfigure only when the profile actually changes. Re-sending Hash for every
         // recognized board can resize/clear the transposition table and discard useful work.
         if (profile.first != configuredNativeThreads || profile.second != configuredNativeHashMb) {
-            sendCommand("setoption name Threads value ${profile.first}")
-            sendCommand("setoption name Hash value ${profile.second}")
+            sendCommandChecked("setoption name Threads value ${profile.first}")
+            sendCommandChecked("setoption name Hash value ${profile.second}")
             if (!awaitNativeReady(proc, r, 3500L)) {
                 throw IOException("Native Stockfish resource reconfiguration failed")
             }
@@ -617,12 +749,12 @@ class StockfishUciEngine(private val context: Context) {
 
         if (elo != configuredElo) {
             if (elo == null) {
-                sendCommand("setoption name UCI_LimitStrength value false")
-                sendCommand("setoption name Skill Level value 20")
+                sendCommandChecked("setoption name UCI_LimitStrength value false")
+                sendCommandChecked("setoption name Skill Level value 20")
             } else {
                 val clamped = elo.coerceIn(1320, 3190)
-                sendCommand("setoption name UCI_LimitStrength value true")
-                sendCommand("setoption name UCI_Elo value $clamped")
+                sendCommandChecked("setoption name UCI_LimitStrength value true")
+                sendCommandChecked("setoption name UCI_Elo value $clamped")
             }
             configuredElo = elo
         }
@@ -630,14 +762,14 @@ class StockfishUciEngine(private val context: Context) {
         val fullStrengthLevel = SettingsStore.get(context).settings.thinkingLevel == "maximum" ||
             SettingsStore.get(context).settings.thinkingLevel == "ultra"
         val searchPv = if (fullStrengthLevel) 1 else multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
-        sendCommand("setoption name MultiPV value $searchPv")
-        sendCommand("position fen ${pos.toFen()}")
+        sendCommandChecked("setoption name MultiPV value $searchPv")
+        sendCommandChecked("position fen ${pos.toFen()}")
         val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
         nativeSearchActive = true
         var sentStop = false
         try {
             pendingNativeBestMoves++
-            sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
+            sendCommandChecked(if (continuous) "go infinite" else "go movetime $clampedMovetime")
             // Close the stop-before-go race: a replacement request can arrive after the caller's
             // stop command but before this worker has actually issued "go".
             if (reqGen != generation.get()) {
@@ -710,7 +842,7 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private fun awaitNativeReady(proc: Process, r: BufferedReader, timeoutMs: Long): Boolean {
-        sendCommand("isready")
+        sendCommandChecked("isready")
         val deadline = System.currentTimeMillis() + timeoutMs
         return withNativeWatchdog(proc, deadline) {
             var ok = false
@@ -1009,26 +1141,36 @@ class StockfishUciEngine(private val context: Context) {
         return true
     }
 
-    private fun sendCommand(cmd: String) {
+    private fun sendCommand(cmd: String): Boolean {
         if (cmd.isEmpty() || cmd.length > MAX_UCI_CMD_LEN || !cmd.all { it.code in 0x20..0x7E }) {
-            return
+            return false
         }
-        synchronized(writeLock) {
+        return synchronized(writeLock) {
+            val w = writer ?: return@synchronized false
             try {
-                val w = writer ?: return
                 w.write(cmd)
                 w.write('\n'.code)
                 w.flush()
-            } catch (_: Exception) {
+                true
+            } catch (error: Exception) {
+                Log.e("DuckChessEngine", "Failed to write UCI command ${cmd.substringBefore(' ')}", error)
+                false
             }
         }
     }
 
-    fun destroyProcess() {
+    private fun sendCommandChecked(cmd: String) {
+        if (!sendCommand(cmd)) {
+            throw IOException("Could not write UCI command ${cmd.substringBefore(' ')}")
+        }
+    }
+
+    fun destroyProcess(expectedProcess: Process? = null) {
         val proc: Process?
         val r: BufferedReader?
         val w: BufferedWriter?
         synchronized(processLock) {
+            if (expectedProcess != null && process !== expectedProcess) return
             proc = process
             r = reader
             w = writer

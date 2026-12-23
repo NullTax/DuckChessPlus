@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -78,6 +79,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private lateinit var stockfish: StockfishUciEngine
     private lateinit var vision: DuckVisionEngine
     private val gameTracker = GameStateTracker()
+    @Volatile private var lastCaptureErrorLogAtMs = 0L
+    @Volatile private var latestCaptureDiagnostics: String = ""
 
     private var windowManager: WindowManager? = null
     private var displayManager: DisplayManager? = null
@@ -183,6 +186,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var capH = 1200
 
     private var latestFrameBitmap: Bitmap? = null
+    // Reusable ImageReader decode surfaces. The padded surface receives the Image plane
+    // directly; the crop surface is reused when rowStride includes padding.
+    private var captureScratchBitmap: Bitmap? = null
+    private var captureTargetBitmap: Bitmap? = null
+    private var captureCopyCanvas: Canvas? = null
+    private val captureSourceRect = Rect()
+    private val captureDestinationRect = Rect()
+    @Volatile private var latestFrameCopyElapsedMs = 0L
     private var latestFrameTimestampMs = 0L
     // ImageReader frame identity is independent of the wall-clock time used by UI status.
     @Volatile
@@ -663,7 +674,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 stockfish.stopCurrentSearch()
                 if (serviceAlive) {
                     mainHandler.post {
-                        stopFullService()
+                        stopFullService("Screen-capture session ended · restart monitoring to continue")
                     }
                 }
             }
@@ -726,14 +737,19 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun releaseLatestFrameBitmap() {
-        val old = latestFrameBitmap
         latestFrameBitmap = null
-        if (old != null && !old.isRecycled) {
-            try {
-                old.eraseColor(0)
-            } catch (_: Throwable) {
-            }
-            old.recycle()
+        val scratch = captureScratchBitmap
+        val target = captureTargetBitmap
+        captureScratchBitmap = null
+        captureTargetBitmap = null
+        captureCopyCanvas = null
+        if (target != null && target !== scratch && !target.isRecycled) {
+            try { target.eraseColor(0) } catch (_: Throwable) { }
+            target.recycle()
+        }
+        if (scratch != null && !scratch.isRecycled) {
+            try { scratch.eraseColor(0) } catch (_: Throwable) { }
+            scratch.recycle()
         }
     }
 
@@ -1099,7 +1115,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // A bad frame must never replace the last trusted board, but silently swallowing
+            // every failure made capture stalls impossible to diagnose. Throttle logs so a
+            // broken ImageReader cannot flood logcat while the loop keeps its watchdog cadence.
+            val now = System.currentTimeMillis()
+            if (now - lastCaptureErrorLogAtMs >= 3_000L) {
+                lastCaptureErrorLogAtMs = now
+                Log.e("DuckChessCapture", "Live frame processing failed; retaining trusted position", e)
+            }
         } finally {
             try {
                 img?.close()
@@ -1714,6 +1738,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         frameTimestampNs: Long
     ) {
         if (frameSequence <= 0L || frameSequence <= lastProcessedLiveFrameSequence) return
+        val skippedFramesBeforeRecognition = LiveFramePacing.skippedFrames(
+            frameSequence, lastProcessedLiveFrameSequence
+        )
         val processingStartedNs = System.nanoTime()
         val norm = detectedNormRect ?: return
         val region = currentRegionForFrame(bmp.width, bmp.height) ?: return
@@ -2055,9 +2082,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val frameAgeMs = if (frameTimestampNs > 0L) {
                     ((System.nanoTime() - frameTimestampNs).coerceAtLeast(0L) / 1_000_000L)
                 } else -1L
+                latestCaptureDiagnostics =
+                    "Capture ${frameAgeMs}ms · Copy ${latestFrameCopyElapsedMs}ms · Vision ${recognitionElapsedMs}ms · Skipped $skippedFramesBeforeRecognition"
                 Log.i(
                     "DuckChessLive",
-                    "Committed board update: frame=$frameSequence frameAgeMs=$frameAgeMs recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
+                    "Committed board update: frame=$frameSequence skipped=$skippedFramesBeforeRecognition frameAgeMs=$frameAgeMs copyMs=$latestFrameCopyElapsedMs recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
                 )
                 publishPositionUpdate(norm, "Detected ${res.lastMoveSan ?: res.lastMoveUci ?: ""}")
                 runEngineForCurrentPosition()
@@ -2199,6 +2228,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     lastMoveUci = gameTracker.lastMoveUci,
                     checkSquare = checkSq,
                     statusMessage = statusMsg,
+                    captureDiagnostics = latestCaptureDiagnostics,
                     learnedThemeCount = vision.learnedThemeCount,
                     boardNormRect = norm
                 )
@@ -2552,27 +2582,53 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun imageToBitmap(image: Image): Bitmap? {
+        val startedNs = System.nanoTime()
         val planes = image.planes
         if (planes.isEmpty()) return null
-        val buffer = planes[0].buffer
-        val pixelStride = planes[0].pixelStride
-        val rowStride = planes[0].rowStride
+        val plane = planes[0]
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
         val width = image.width
         val height = image.height
-        val rowPadding = rowStride - pixelStride * width
-        val bmp = Bitmap.createBitmap(width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888)
-        bmp.copyPixelsFromBuffer(buffer)
-        return if (bmp.width != width) {
-            val cropped = Bitmap.createBitmap(bmp, 0, 0, width, height)
-            try {
-                bmp.eraseColor(0)
-            } catch (_: Throwable) {
+        val layout = CapturePlaneLayoutResolver.resolve(width, height, pixelStride, rowStride) ?: return null
+        val paddedWidth = layout.paddedWidth
+        if (buffer.limit() < layout.requiredBytes) return null
+
+        var scratch = captureScratchBitmap
+        var target = captureTargetBitmap
+        val dimensionsChanged = scratch == null || scratch.isRecycled ||
+            scratch.width != paddedWidth || scratch.height != height ||
+            target == null || target.isRecycled || target.width != width || target.height != height
+        if (dimensionsChanged) {
+            releaseLatestFrameBitmap()
+            scratch = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+            target = if (paddedWidth == width) {
+                scratch
+            } else {
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             }
-            bmp.recycle()
-            cropped
-        } else {
-            bmp
+            captureScratchBitmap = scratch
+            captureTargetBitmap = target
+            captureCopyCanvas = if (target === scratch) null else Canvas(target)
         }
+
+        val reusableScratch = scratch ?: return null
+        val reusableTarget = target ?: return null
+        buffer.rewind()
+        reusableScratch.copyPixelsFromBuffer(buffer)
+        if (reusableTarget !== reusableScratch) {
+            captureSourceRect.set(0, 0, width, height)
+            captureDestinationRect.set(0, 0, width, height)
+            captureCopyCanvas?.drawBitmap(
+                reusableScratch,
+                captureSourceRect,
+                captureDestinationRect,
+                null
+            ) ?: return null
+        }
+        latestFrameCopyElapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+        return reusableTarget
     }
 
     private fun stopCaptureOnly() {
@@ -2676,7 +2732,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
     }
 
-    private fun stopFullService() {
+    private fun stopFullService(statusMessage: String = "Live monitoring stopped") {
         serviceAlive = false
         engineReqGen.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
@@ -2695,7 +2751,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 hasProjection = false,
                 isProtectedBlackFrame = false,
                 isModalOccluded = false,
-                statusMessage = "Live monitoring stopped"
+                statusMessage = statusMessage
             )
         }
         try {
@@ -2732,6 +2788,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         stopCaptureOnly()
         scrubCaptureMemory(releaseArrays = true)
         stockfish.shutdown()
+        if (::vision.isInitialized) vision.releaseMotionTracking()
         val wm = windowManager
         if (wm != null) {
             boardOverlayView?.let { try { wm.removeView(it) } catch (_: Exception) {} }

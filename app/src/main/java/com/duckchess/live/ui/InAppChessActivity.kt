@@ -364,10 +364,17 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         LiveStateRepository.removeThemeClearListener(themeClearListener)
         settingsStore.removeListener(this)
         scrubInAppCaptureMemory(releaseBitmap = true)
+        val motionReleasePosted = visionHandler?.let { handler ->
+            handler.removeCallbacksAndMessages(null)
+            handler.post {
+                if (::vision.isInitialized) vision.releaseMotionTracking()
+            }
+        } == true
         visionThread?.quitSafely()
         visionThread = null
         visionHandler = null
         stockfish.shutdown()
+        if (!motionReleasePosted && ::vision.isInitialized) vision.releaseMotionTracking()
         if (!webViewDestroyed) {
             webViewDestroyed = true
             try {

@@ -153,6 +153,7 @@ data class LiveStatusSnapshot(
     val checkSquare: String? = null,
     val statusMessage: String = "Ready",
     val engineStatus: String = "Engine idle",
+    val captureDiagnostics: String = "",
     val analysis: AnalysisSnapshot? = null,
     val learnedThemeCount: Int = 0,
     val boardNormRect: NormalizedRect? = null
