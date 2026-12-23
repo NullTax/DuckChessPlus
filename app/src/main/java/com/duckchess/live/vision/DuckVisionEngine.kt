@@ -1058,6 +1058,9 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             // in Kotlin on every captured frame.
             previousMotionSignatures = null
         } else {
+            // Do not let a transient JNI failure leave an older native baseline behind;
+            // the Kotlin compatibility tracker becomes the sole owner until Rust recovers.
+            RustChessCore.resetPieceMotionTracker()
             if (prior != null) {
                 tracks.addAll(estimateMotionTracksKotlinFallback(prior, signatures, occupiedBoard))
             }
