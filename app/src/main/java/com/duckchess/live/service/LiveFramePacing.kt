@@ -8,6 +8,9 @@ internal object LiveFramePacing {
     fun hasUnprocessedFrame(latestSequence: Long, processedSequence: Long): Boolean =
         latestSequence > 0L && latestSequence > processedSequence
 
+    fun skippedFrames(latestSequence: Long, processedSequence: Long): Long =
+        (latestSequence - processedSequence - 1L).coerceAtLeast(0L)
+
     fun remainingGapMs(nowMs: Long, lastRecognitionMs: Long, followUp: Boolean): Long {
         val gapMs = if (followUp) FOLLOW_UP_GAP_MS else MOVING_GAP_MS
         return (gapMs - (nowMs - lastRecognitionMs)).coerceIn(0L, gapMs)
@@ -46,5 +49,26 @@ internal class ForceSyncConsensus(private val requiredFrames: Int = 3) {
             consecutiveCount = 1
         }
         return consecutiveCount >= requiredFrames
+    }
+}
+
+
+/** Validated reusable-bitmap layout for an RGBA_8888 ImageReader plane. */
+internal data class CapturePlaneLayout(
+    val width: Int,
+    val height: Int,
+    val paddedWidth: Int,
+    val requiredBytes: Int
+)
+
+internal object CapturePlaneLayoutResolver {
+    fun resolve(width: Int, height: Int, pixelStride: Int, rowStride: Int): CapturePlaneLayout? {
+        if (width <= 0 || height <= 0 || pixelStride != 4 || rowStride <= 0) return null
+        val minimumRowBytes = width.toLong() * pixelStride.toLong()
+        if (minimumRowBytes > Int.MAX_VALUE || rowStride.toLong() < minimumRowBytes) return null
+        if (rowStride % pixelStride != 0) return null
+        val requiredBytes = rowStride.toLong() * height.toLong()
+        if (requiredBytes > Int.MAX_VALUE) return null
+        return CapturePlaneLayout(width, height, rowStride / pixelStride, requiredBytes.toInt())
     }
 }
