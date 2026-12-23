@@ -44,12 +44,23 @@ class StockfishUciEngine(private val context: Context) {
         val thinkingLevel: String
     )
 
+    private data class PendingAnalysisRequest(
+        val position: ChessPosition,
+        val movetimeMs: Int,
+        val multipv: Int,
+        val elo: Int?,
+        val continuous: Boolean,
+        val onUpdate: ((AnalysisSnapshot) -> Unit)?,
+        val onResult: (AnalysisSnapshot) -> Unit,
+        val generation: Long
+    )
+
     private val executor = ThreadPoolExecutor(
         1,
         1,
         0L,
         TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(8),
+        ArrayBlockingQueue(1),
         { r -> Thread(r, "duckchess-stockfish").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy()
     )
@@ -84,6 +95,9 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile private var nativeFailed = false
     @Volatile private var nativeFailureStreak = 0
     @Volatile private var nextNativeRetryAtMs = 0L
+    @Volatile private var latestAsyncRequest: PendingAnalysisRequest? = null
+    @Volatile private var nativeRecoveryFuture: ScheduledFuture<*>? = null
+    private val nativeRecoveryLock = Any()
     @Volatile private var activeEngineMode: String? = null
     @Volatile private var activeBackendStatus: String = "Engine idle"
     @Volatile private var activeNativeEngineName: String = "Stockfish native"
@@ -222,6 +236,11 @@ class StockfishUciEngine(private val context: Context) {
 
     fun stopCurrentSearch() {
         generation.incrementAndGet()
+        latestAsyncRequest = null
+        synchronized(nativeRecoveryLock) {
+            nativeRecoveryFuture?.cancel(false)
+            nativeRecoveryFuture = null
+        }
         requestActiveSearchStop()
     }
 
@@ -244,9 +263,17 @@ class StockfishUciEngine(private val context: Context) {
         onResult: (AnalysisSnapshot) -> Unit
     ) {
         val reqGen = generation.incrementAndGet()
+        val request = PendingAnalysisRequest(
+            pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult, reqGen
+        )
+        latestAsyncRequest = request
+        synchronized(nativeRecoveryLock) {
+            nativeRecoveryFuture?.cancel(false)
+            nativeRecoveryFuture = null
+        }
         requestActiveSearchStop()
-        // Only the newest board position/settings request is useful. Remove stale queued work so
-        // a rapid stream of screen-recognition updates cannot delay the current analysis.
+        // Only the newest board position/settings request is useful. Keep one queued slot:
+        // a slow shutdown/recovery can never build up a backlog of obsolete FENs.
         executor.queue.clear()
         executor.purge()
         try {
@@ -332,6 +359,7 @@ class StockfishUciEngine(private val context: Context) {
         // for this analysis instead of silently switching to the optional Full WASM build.
         if (selectedMode == "full" && nativeFailed) {
             wasmEngine.setPreferFullEngine(false)
+            scheduleNativeRecovery(reqGen)
         }
 
         val nativeFullPackagedAvailable = selectedMode == "full" &&
@@ -341,6 +369,10 @@ class StockfishUciEngine(private val context: Context) {
         val fullWasmAvailable = selectedMode == "full" && !nativeFailed &&
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
+        val recoverySuffix = if (selectedMode == "full" && nativeFailed) {
+            val remainingMs = (nextNativeRetryAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
+        } else ""
         val levelLabel = when (thinkingLevel) {
             "ultra" -> "Ultra"
             "maximum" -> "Maximum"
@@ -363,7 +395,7 @@ class StockfishUciEngine(private val context: Context) {
                 selectedMode == "full" ->
                     "$levelLabel · Stockfish 19 Lite · WASM fallback · Full binary not found in this APK · 1T/${wasmHashMb}MB"
                 else -> "$levelLabel · Stockfish 19 Lite · WASM · 1T/${wasmHashMb}MB"
-            }
+            } + recoverySuffix
             try {
                 val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
                 consecutiveWasmTimeouts = 0
@@ -424,6 +456,41 @@ class StockfishUciEngine(private val context: Context) {
             Log.e("DuckChessEngine", "$reason; retry in ${delayMs}ms", error)
         }
         activeBackendStatus = "Stockfish Full recovering · retry in ${delayMs / 1000}s"
+    }
+
+    /**
+     * A continuous Lite fallback must not make Full recovery wait until the player moves.
+     * Stop that fallback search after the backoff expires and retry the same trusted FEN.
+     * Any newer board request cancels this scheduled retry and always wins.
+     */
+    private fun scheduleNativeRecovery(expectedGeneration: Long) {
+        val request = latestAsyncRequest ?: return
+        if (request.generation != expectedGeneration) return
+        val delayMs = (nextNativeRetryAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(250L)
+        synchronized(nativeRecoveryLock) {
+            nativeRecoveryFuture?.cancel(false)
+            nativeRecoveryFuture = try {
+                watchdog.schedule({
+                    val latest = latestAsyncRequest
+                    if (generation.get() == expectedGeneration &&
+                        latest != null && latest.generation == expectedGeneration
+                    ) {
+                        Log.i("DuckChessEngine", "Retrying native Full for the latest trusted position after cooldown")
+                        analyzeAsync(
+                            latest.position,
+                            latest.movetimeMs,
+                            latest.multipv,
+                            latest.elo,
+                            latest.continuous,
+                            latest.onUpdate,
+                            latest.onResult
+                        )
+                    }
+                }, delayMs, TimeUnit.MILLISECONDS)
+            } catch (_: RejectedExecutionException) {
+                null
+            }
+        }
     }
 
     private fun ensureStarted(nativeEngineVersion: String): Boolean {
