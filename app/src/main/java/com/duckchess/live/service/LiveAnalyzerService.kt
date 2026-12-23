@@ -1737,6 +1737,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         frameTimestampNs: Long
     ) {
         if (frameSequence <= 0L || frameSequence <= lastProcessedLiveFrameSequence) return
+        val skippedFramesBeforeRecognition = LiveFramePacing.skippedFrames(
+            frameSequence, lastProcessedLiveFrameSequence
+        )
         val processingStartedNs = System.nanoTime()
         val norm = detectedNormRect ?: return
         val region = currentRegionForFrame(bmp.width, bmp.height) ?: return
@@ -2080,7 +2083,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 } else -1L
                 Log.i(
                     "DuckChessLive",
-                    "Committed board update: frame=$frameSequence frameAgeMs=$frameAgeMs recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
+                    "Committed board update: frame=$frameSequence skipped=$skippedFramesBeforeRecognition frameAgeMs=$frameAgeMs copyMs=$latestFrameCopyElapsedMs recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
                 )
                 publishPositionUpdate(norm, "Detected ${res.lastMoveSan ?: res.lastMoveUci ?: ""}")
                 runEngineForCurrentPosition()
@@ -2584,10 +2587,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val rowStride = plane.rowStride
         val width = image.width
         val height = image.height
-        if (width <= 0 || height <= 0 || pixelStride != 4 || rowStride < width * pixelStride) return null
-
-        val paddedWidth = width + (rowStride - pixelStride * width) / pixelStride
-        if (paddedWidth < width || buffer.remaining() < rowStride * height) return null
+        val layout = CapturePlaneLayoutResolver.resolve(width, height, pixelStride, rowStride) ?: return null
+        val paddedWidth = layout.paddedWidth
+        if (buffer.remaining() < layout.requiredBytes) return null
 
         var scratch = captureScratchBitmap
         var target = captureTargetBitmap
