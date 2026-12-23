@@ -44,10 +44,7 @@ object StockfishEngineAssets {
      */
     fun isNativeFullPackaged(context: Context): Boolean {
         if (!supportsNativeArm64()) return false
-        val nativeDir = context.applicationInfo?.nativeLibraryDir
-        if (!nativeDir.isNullOrBlank() && isValidNativeBinary(File(nativeDir, NATIVE_FILE))) {
-            return true
-        }
+        if (isNativeFullRunnable(context)) return true
         return packagedApks(context).any { apk ->
             try {
                 ZipFile(apk).use { zip ->
@@ -64,68 +61,22 @@ object StockfishEngineAssets {
     }
 
     /**
-     * Returns a runnable stable Full executable. Prefer Android's extracted native
-     * library directory, then an already extracted private copy, and finally extract
-     * the verified ARM64 ELF from the base/split APK into app-private storage.
+     * ProcessBuilder must launch from Android's extracted native-library directory.
+     * Android 10+ blocks executing app-written binaries from writable app-private storage,
+     * so we never copy this executable into filesDir or codeCacheDir.
      */
+    fun isNativeFullRunnable(context: Context): Boolean {
+        if (!supportsNativeArm64()) return false
+        val nativeDir = context.applicationInfo?.nativeLibraryDir ?: return false
+        val binary = File(nativeDir, NATIVE_FILE)
+        return isValidNativeBinary(binary) && binary.canExecute()
+    }
+
     fun resolveNativeFullBinary(context: Context): File? {
         if (!supportsNativeArm64()) return null
-        val appContext = context.applicationContext
-        val nativeDir = appContext.applicationInfo?.nativeLibraryDir
-        if (!nativeDir.isNullOrBlank()) {
-            val packaged = File(nativeDir, NATIVE_FILE)
-            if (isValidNativeBinary(packaged)) return packaged
-        }
-
-        val destinationDir = File(appContext.filesDir, "stockfish19-native")
-        val destination = File(destinationDir, NATIVE_FILE)
-        if (isValidNativeBinary(destination)) {
-            destination.setExecutable(true, false)
-            return destination
-        }
-
-        if (!destinationDir.exists() && !destinationDir.mkdirs()) return null
-        val partial = File(destinationDir, "$NATIVE_FILE.part")
-        for (apk in packagedApks(appContext)) {
-            try {
-                val extracted = ZipFile(apk).use { zip ->
-                    val entry = zip.getEntry(NATIVE_APK_ENTRY) ?: return@use false
-                    if (entry.isDirectory || entry.size !in MIN_NATIVE_BYTES..MAX_NATIVE_BYTES) {
-                        return@use false
-                    }
-                    partial.delete()
-                    zip.getInputStream(entry).use { input ->
-                        FileOutputStream(partial).use { output ->
-                            val buffer = ByteArray(128 * 1024)
-                            var copied = 0L
-                            while (true) {
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                copied += count
-                                check(copied <= MAX_NATIVE_BYTES) { "Bundled Stockfish executable exceeded its size limit." }
-                                output.write(buffer, 0, count)
-                            }
-                            output.fd.sync()
-                            check(copied == entry.size) { "Bundled Stockfish executable was truncated." }
-                        }
-                    }
-                    check(isValidNativeBinary(partial)) { "Bundled Stockfish executable is not an ARM64 ELF binary." }
-                    true
-                }
-                if (extracted) {
-                    check(partial.setReadable(true, false))
-                    check(partial.setExecutable(true, false))
-                    check(partial.setWritable(false, false))
-                    destination.delete()
-                    check(partial.renameTo(destination))
-                    if (isValidNativeBinary(destination)) return destination
-                }
-            } catch (_: Exception) {
-                partial.delete()
-            }
-        }
-        partial.delete()
-        return null
+        val nativeDir = context.applicationInfo?.nativeLibraryDir ?: return null
+        val binary = File(nativeDir, NATIVE_FILE)
+        return binary.takeIf { isValidNativeBinary(it) && it.canExecute() }
     }
 
     private fun supportsNativeArm64(): Boolean =
