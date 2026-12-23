@@ -1,8 +1,8 @@
 package com.duckchess.live.service
 
 internal object LiveFramePacing {
-    private const val MOVING_GAP_MS = 28L
-    private const val FOLLOW_UP_GAP_MS = 18L
+    private const val MOVING_GAP_MS = 20L
+    private const val FOLLOW_UP_GAP_MS = 14L
     private const val STALLED_REDRAW_MS = 120L
 
     fun hasUnprocessedFrame(latestSequence: Long, processedSequence: Long): Boolean =
