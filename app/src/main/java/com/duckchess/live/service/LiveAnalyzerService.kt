@@ -1752,7 +1752,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             singleHighlightSquare = rec.singleHighlightSquare,
             observedWhiteMask = rec.whiteBitboard,
             observedBlackMask = rec.blackBitboard,
-            maxSquareMismatches = 1,
+            maxSquareMismatches = 0,
             maxPlies = 2,
             allowFuzzyOrMultiPlyCommit = secondConfirmReady
         )
@@ -1823,7 +1823,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 highlightedSquares = rec.highlightedPair,
                 singleHighlightSquare = rec.singleHighlightSquare,
                 maxPlies = 2,
-                maxMismatches = 1,
+                maxMismatches = 0,
                 allowFuzzyOrMultiPlyCommit = secondConfirmReady
             )
             if (occRes.outcome == GameStateTracker.Outcome.HOLDING_PIECE) {
