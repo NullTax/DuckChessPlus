@@ -84,8 +84,10 @@ class LiveObservationGateTest {
             this[28] = 'P'
         }
         val confidences = FloatArray(64) { 0.98f }.apply {
-            this[12] = 0.80f
-            this[28] = 0.80f
+            // Board squares 12 and 28 map to visual confidence indices 52 and 36
+            // with White at the bottom.
+            this[52] = 0.80f
+            this[36] = 0.80f
         }
         val first = RustChessCore.evaluateLiveObservation(
             1, 1_000, current, observed, confidences, 0.97f, false
