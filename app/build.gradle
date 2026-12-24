@@ -44,8 +44,8 @@ android {
         applicationId "com.duckchess.plus"
         minSdk 24
         targetSdk 34
-        versionCode 49
-        versionName "3.9"
+        versionCode 50
+        versionName "3.10"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -195,6 +195,43 @@ tasks.register("downloadStockfish19Lite") {
         }
     }
 }
+tasks.register("downloadChessTalModel") {
+    def modelFile = rootProject.file("rust/chesstal/models/modelo_cnn.onnx")
+    outputs.file(modelFile)
+    doLast {
+        def expectedSize = 4580402L
+        def expectedGitBlobSha = "c9162a27acba22494c32038a68c18a40b5b968aa"
+        def validModel = {
+            if (!modelFile.isFile() || modelFile.length() != expectedSize) return false
+            def digest = java.security.MessageDigest.getInstance("SHA-1")
+            digest.update(("blob " + modelFile.length() + "\u0000").getBytes("UTF-8"))
+            modelFile.withInputStream { input ->
+                byte[] buffer = new byte[65536]
+                int read
+                while ((read = input.read(buffer)) != -1) digest.update(buffer, 0, read)
+            }
+            digest.digest().encodeHex().toString() == expectedGitBlobSha
+        }
+        if (!validModel()) {
+            modelFile.parentFile.mkdirs()
+            def partial = new File(modelFile.parentFile, modelFile.name + ".part")
+            partial.delete()
+            def connection = new URL("https://raw.githubusercontent.com/tuliovianna-lab/chesstal-rs/268aaa4ab33b3ce8a31db9daef7b406c6dace833/models/modelo_cnn.onnx").openConnection()
+            connection.connectTimeout = 20000
+            connection.readTimeout = 120000
+            connection.setRequestProperty("User-Agent", "DuckChessPlus-build")
+            connection.getInputStream().withCloseable { input ->
+                partial.withOutputStream { output -> input.transferTo(output) }
+            }
+            if (!partial.renameTo(modelFile) || !validModel()) {
+                partial.delete()
+                modelFile.delete()
+                throw new GradleException("ChessTal model failed pinned Git blob verification.")
+            }
+        }
+    }
+}
+
 tasks.register("buildRustCore", Exec) {
     // cargo-ndk runs cargo metadata from its working directory; use the Rust crate root.
     workingDir rootProject.file("rust/chess-core")
@@ -209,5 +246,6 @@ tasks.register("buildRustCore", Exec) {
 tasks.named("preBuild").configure {
     dependsOn("downloadStockfish19Lite")
     dependsOn("downloadStockfish19Native")
+    dependsOn("downloadChessTalModel")
     dependsOn("buildRustCore")
 }
