@@ -954,6 +954,26 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val vis = if (!inHostApp && isScreenUnlockedAndInteractive()) View.VISIBLE else View.GONE
         boardOverlayView?.visibility = vis
         floatingHudView?.visibility = vis
+        if (vis == View.VISIBLE) refreshFloatingOverlayFromLatestState()
+    }
+
+    /**
+     * Rehydrate the floating renderer from the shared latest snapshot whenever its window
+     * becomes visible again. This is independent of the in-app renderer instance.
+     */
+    private fun refreshFloatingOverlayFromLatestState() {
+        val snapshot = LiveStateRepository.current
+        val cfg = settingsStore.settings
+        boardOverlayView?.setBoardNormRect(snapshot.boardNormRect)
+        boardOverlayView?.updateDisplay(
+            suggestions = snapshot.analysis?.suggestions ?: currentSuggestions,
+            evaluation = snapshot.analysis?.evaluation,
+            orientation = snapshot.orientation,
+            showArrows = cfg.showOverlayArrows,
+            showEvalBar = cfg.showOverlayEvalBar,
+            arrowOpacityPercent = cfg.arrowOpacityPercent
+        )
+        boardOverlayView?.postInvalidateOnAnimation()
     }
 
     private fun requestCompositorNudge() {
