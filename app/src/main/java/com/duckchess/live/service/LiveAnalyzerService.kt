@@ -407,6 +407,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         super.onCreate()
         instance = this
         serviceAlive = true
+        RustChessCore.resetLiveOperatingState()
         val pm = getSystemService(PowerManager::class.java)
         isDeviceScreenInteractive = pm?.isInteractive != false
         settingsStore = SettingsStore.get(this)
@@ -997,6 +998,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val km = getSystemService(KeyguardManager::class.java)
             if (!isDeviceScreenInteractive || pm?.isInteractive == false || km?.isKeyguardLocked == true) {
                 clearBoardPresenceGate()
+                RustChessCore.resetLiveOperatingState()
                 try {
                     imageReader?.acquireLatestImage()?.close()
                 } catch (_: Throwable) {
@@ -1007,6 +1009,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             if (LiveStateRepository.isMainActivityVisible) {
                 clearBoardPresenceGate(resetProtection = false)
+                RustChessCore.resetLiveOperatingState()
                 // Pause screen scanning and scrub previous screen pixels while user is inside duckchess main UI
                 try {
                     imageReader?.acquireLatestImage()?.close()
@@ -1035,11 +1038,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 return
             }
 
-            // Deep idle: keep a low-frequency fresh-frame probe but drop intermediate images
-            // before bitmap decoding and board vision when no chessboard is synchronized.
-            if (!LiveFramePacing.shouldDecodeFrame(hasValidBoardSync, pendingSync, now, lastIdleProbeAtMs)) {
+            // Rust owns the idle/active transition and one-second probe cadence. Kotlin's
+            // deterministic policy remains the compatibility fallback if the native library is absent.
+            val rustIdleDelay = RustChessCore.idleProbeDelayMs(hasValidBoardSync, pendingSync)
+            val idleDelay = rustIdleDelay ?: if (
+                LiveFramePacing.shouldDecodeFrame(hasValidBoardSync, pendingSync, now, lastIdleProbeAtMs)
+            ) 0L else LiveFramePacing.idleProbeDelayMs(now, lastIdleProbeAtMs)
+            if (!hasValidBoardSync && !pendingSync && idleDelay > 0L) {
                 try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
-                nextDelay = LiveFramePacing.idleProbeDelayMs(now, lastIdleProbeAtMs)
+                nextDelay = idleDelay.coerceIn(80L, LiveFramePacing.IDLE_PROBE_INTERVAL_MS)
                 return
             }
             if (!hasValidBoardSync && !pendingSync) lastIdleProbeAtMs = now
