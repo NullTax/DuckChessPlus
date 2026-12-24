@@ -2668,8 +2668,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 return
             }
             RustChessCore.OBSERVATION_STALE -> {
-                // A stale frame cannot add confirmation weight. If it depicts a changed
-                // position, discard arrows from the previous trusted board immediately.
+                // A stale frame cannot add confirmation weight; restart the candidate sequence.
+                RustChessCore.rejectLiveObservationCandidate()
+                // If it depicts a changed position, discard arrows from the previous trusted board immediately.
                 if (!stableObservedPosition.board.contentEquals(trackedPosition.board)) {
                     invalidateStaleBoardAnalysis()
                 }

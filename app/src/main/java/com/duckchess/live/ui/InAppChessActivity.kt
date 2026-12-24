@@ -2079,6 +2079,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val rec = vision.recognize(canonical, arrowMask = null)
         val observedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
         if (observedPosition == null || !observedPosition.isPlausiblePieceCounts()) {
+            RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             needsFollowUpCheck = true
             settledBaseline = null
@@ -2091,6 +2092,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             trustedPosition.board, orientation = vision.orientation
         )
         if (fusedBoard == null || !fusedBoard.contentEquals(observedPosition.board)) {
+            RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             needsFollowUpCheck = true
             settledBaseline = null
@@ -2119,6 +2121,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 return
             }
             RustChessCore.OBSERVATION_STALE -> {
+                RustChessCore.rejectLiveObservationCandidate()
                 needsFollowUpCheck = true
                 settledBaseline = null
                 if (!observedPosition.board.contentEquals(trustedPosition.board)) {
@@ -2127,6 +2130,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 return
             }
             RustChessCore.OBSERVATION_INVALID -> {
+                RustChessCore.rejectLiveObservationCandidate()
                 pendingConfirmFen = null
                 needsFollowUpCheck = true
                 settledBaseline = null
@@ -2138,6 +2142,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             RustChessCore.OBSERVATION_CONFIRMED,
             RustChessCore.OBSERVATION_UNCHANGED -> Unit
             else -> {
+                RustChessCore.rejectLiveObservationCandidate()
                 pendingConfirmFen = null
                 needsFollowUpCheck = true
                 settledBaseline = null
@@ -2149,6 +2154,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val obsCount = java.lang.Long.bitCount(rec.occupiedBitboard)
         val curCount = java.lang.Long.bitCount(gameTracker.position.occupiedBitboard)
         if (obsCount == 32 && curCount <= 29) {
+            RustChessCore.rejectLiveObservationCandidate()
             invalidateStaleBoardAnalysis()
             settledBaseline = null
             pendingSync = true
@@ -2156,6 +2162,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
 
         if (!RustChessCore.canAcceptLiveTransition(trustedPosition.board, observedPosition.board)) {
+            RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             needsFollowUpCheck = true
             settledBaseline = null
@@ -2347,6 +2354,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 runEngineForCurrentPosition()
             }
             else -> {
+                RustChessCore.rejectLiveObservationCandidate()
                 if (!observedPosition.board.contentEquals(trustedPosition.board)) {
                     invalidateStaleBoardAnalysis()
                 }
