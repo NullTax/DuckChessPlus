@@ -220,7 +220,7 @@ fn build_helper_command(
     let log = shell_quote(log_path);
     let secret = shell_quote(token);
     Ok(format!(
-        "rm -f {status} {log}; CLASSPATH={apk} nohup app_process /system/bin --nice-name=duckchessplus_debug_helper com.duckchess.live.debug.DetachedHelper {app_pid} {status} {secret} </dev/null >{log} 2>&1 & echo $!; i=0; while [ $i -lt 60 ] && [ ! -s {status} ]; do sleep 0.1; i=$((i+1)); done; if [ -s {status} ]; then cat {status}; else cat {log} 2>/dev/null; fi"
+        "old_pids=$(pidof duckchessplus_debug_helper 2>/dev/null); if [ -n \"$old_pids\" ]; then for old_pid in $old_pids; do kill \"$old_pid\" 2>/dev/null; done; i=0; while [ $i -lt 20 ]; do alive=0; for old_pid in $old_pids; do [ -d \"/proc/$old_pid\" ] && alive=1; done; [ \"$alive\" -eq 0 ] && break; sleep 0.1; i=$((i+1)); done; for old_pid in $old_pids; do [ -d \"/proc/$old_pid\" ] && kill -9 \"$old_pid\" 2>/dev/null; done; fi; rm -f {status} {log}; CLASSPATH={apk} nohup app_process /system/bin --nice-name=duckchessplus_debug_helper com.duckchess.live.debug.DetachedHelper {app_pid} {status} {secret} </dev/null >{log} 2>&1 & echo $!; i=0; while [ $i -lt 60 ] && [ ! -s {status} ]; do sleep 0.1; i=$((i+1)); done; if [ -s {status} ]; then cat {status}; else cat {log} 2>/dev/null; fi"
     ))
 }
 
@@ -286,6 +286,10 @@ mod tests {
         assert!(command.contains("app_process /system/bin"));
         assert!(command.contains("com.duckchess.live.debug.DetachedHelper 12345"));
         assert!(command.contains("duckchessplus_debug_helper"));
+        assert!(command.contains("old_pids=$(pidof duckchessplus_debug_helper"));
+        assert!(command.contains('kill -9 "$old_pid"'));
+        assert!(command.find("pidof duckchessplus_debug_helper").unwrap()
+            < command.find("nohup app_process").unwrap());
         assert!(!command.contains("exec "));
     }
 
