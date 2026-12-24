@@ -850,6 +850,39 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (resetProtection) RustChessCore.resetUnclearProtection()
     }
 
+    private fun enterDeepIdleBecauseBoardAbsent() {
+        clearBoardPresenceGate()
+        if (!hasValidBoardSync) return
+        hasValidBoardSync = false
+        modalOccludedActive = false
+        detectedNormRect = null
+        cachedDetectedRegion = null
+        engineReqGen.incrementAndGet()
+        stockfish.stopCurrentSearch()
+        currentSuggestions = emptyList()
+        clearArrowCaptureMaskForHiddenOverlay()
+        mainHandler.post {
+            boardOverlayView?.setBoardNormRect(null)
+            boardOverlayView?.updateDisplay(
+                suggestions = emptyList(),
+                evaluation = null,
+                orientation = vision.orientation,
+                showArrows = settingsStore.settings.showOverlayArrows,
+                showEvalBar = false,
+                arrowOpacityPercent = settingsStore.settings.arrowOpacityPercent
+            )
+            LiveStateRepository.update {
+                it.copy(
+                    boardNormRect = null,
+                    isModalOccluded = false,
+                    analysis = null,
+                    statusMessage = "Chessboard not detected · deep idle"
+                )
+            }
+            floatingHudView?.render(LiveStateRepository.current)
+        }
+    }
+
     private fun isBoardPresenceFresh(nowMs: Long): Boolean {
         val confirmedAt = boardPresenceConfirmedAtMs
         return hasValidBoardSync && detectedNormRect != null && cachedDetectedRegion != null &&
@@ -1355,6 +1388,19 @@ class LiveAnalyzerService : Service(), SettingsListener {
             try {
                 img?.close()
             } catch (_: Exception) {
+            }
+            if (!hasValidBoardSync && !pendingSync) {
+                if (framePixelsBuffer.isNotEmpty()) {
+                    framePixelsBuffer.fill(0)
+                    framePixelsBuffer = IntArray(0)
+                }
+                prevFrameThumb?.fill(0)
+                prevFrameThumb = null
+                lastEvaluatedThumb?.fill(0)
+                lastEvaluatedThumb = null
+                lastEvaluatedArrowMask?.fill(false)
+                lastEvaluatedArrowMask = null
+                releaseLatestFrameBitmap()
             }
             if (consumedFreshImageFrame) advanceArrowCaptureMaskAfterFreshFrame()
             scheduleNextFrame(nextDelay)
@@ -2052,7 +2098,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (unclearProtectionActive && (deepDetectedRegion == null || deepDetectedRegion.size < 80)) {
             // No independently detected board means there is nothing to protect. Do not
             // reinterpret an empty/unrelated screen as an unclear chess position.
-            clearBoardPresenceGate()
+            enterDeepIdleBecauseBoardAbsent()
             return
         }
         if (deepDetectedRegion != null) {
@@ -2074,7 +2120,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
         if (region.size < 64) {
-            clearBoardPresenceGate()
+            enterDeepIdleBecauseBoardAbsent()
             return
         }
         lastProcessedLiveFrameSequence = frameSequence
@@ -2094,7 +2140,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val freshRegion = deepDetectedRegion
                     ?: BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
                 if (freshRegion == null || freshRegion.size < 80) {
-                    clearBoardPresenceGate()
+                    enterDeepIdleBecauseBoardAbsent()
                     return
                 }
                 cachedDetectedRegion = freshRegion
