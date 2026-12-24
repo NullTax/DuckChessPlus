@@ -62,6 +62,7 @@ import com.duckchess.live.overlay.FloatingHudView
 import com.duckchess.live.ui.InAppChessActivity
 import com.duckchess.live.ui.LiveMainActivity
 import com.duckchess.live.vision.BoardDetector
+import com.duckchess.live.vision.BoardPresenceSentinel
 import com.duckchess.live.vision.DuckVisionEngine
 import com.duckchess.live.vision.GeometricArrowMask
 import java.io.File
@@ -155,6 +156,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var lastAppliedSettings: LiveSettings? = null
     private val engineReqGen = AtomicLong(0L)
     private val overlayRevisionSequence = AtomicLong(0L)
+    // Main-thread watermark for the last arrow snapshot actually applied to the floating view.
+    private var lastRenderedOverlayRevision = 0L
 
     @Volatile
     private var serviceAlive = false
@@ -443,6 +446,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         RustChessCore.updateBoardPresence(false)
         RustChessCore.resetUnclearProtection()
         RustChessCore.resetOverlayRevision()
+        lastRenderedOverlayRevision = 0L
         stockfish = StockfishUciEngine(this)
         vision = DuckVisionEngine(File(filesDir, SettingsStore.THEME_BANK_FILENAME))
         LiveStateRepository.addThemeClearListener(themeClearListener)
@@ -1303,35 +1307,43 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         nextDelay = 380L
                     } else {
                         recordBlackFrameObservation(isBlack = false)
-                        val pixels = getFramePixels(bmp)
-                        val probe = BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
-                        if (probe != null && probe.size >= 80) {
-                            val probeNorm = NormalizedRect(
-                                probe.left.toFloat() / bmp.width,
-                                probe.top.toFloat() / bmp.height,
-                                (probe.left + probe.size).toFloat() / bmp.width,
-                                (probe.top + probe.size).toFloat() / bmp.height
-                            )
-                            val curThumb = extractBoardThumb48(bmp, probeNorm)
-                            val prevEval = lastEvaluatedThumb
-                            val moved = curThumb == null || prevEval == null || maxSquareDiff48(prevEval, curThumb, currentArrowMask, lastEvaluatedArrowMask) > 2.5f
-                            if (detectedNormRect == null || moved) {
-                                lastFailedProbeThumb = null
-                                cachedDetectedRegion = probe
-                                triggerCleanSync(150L)
-                                nextDelay = 80L
+                        // Deep Idle performs only a tiny sampled checkerboard-presence probe.
+                        // Full-resolution extraction and authoritative board recognition run
+                        // only after this inexpensive candidate gate passes.
+                        if (!BoardPresenceSentinel.mightContainBoard(bmp)) {
+                            releaseLatestFrameBitmap()
+                            lastFailedProbeThumb = curFullThumb
+                            nextDelay = 380L
+                        } else {
+                            val pixels = getFramePixels(bmp)
+                            val probe = BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
+                            if (probe != null && probe.size >= 80) {
+                                val probeNorm = NormalizedRect(
+                                    probe.left.toFloat() / bmp.width,
+                                    probe.top.toFloat() / bmp.height,
+                                    (probe.left + probe.size).toFloat() / bmp.width,
+                                    (probe.top + probe.size).toFloat() / bmp.height
+                                )
+                                val curThumb = extractBoardThumb48(bmp, probeNorm)
+                                val prevEval = lastEvaluatedThumb
+                                val moved = curThumb == null || prevEval == null ||
+                                    maxSquareDiff48(prevEval, curThumb, currentArrowMask, lastEvaluatedArrowMask) > 2.5f
+                                if (detectedNormRect == null || moved) {
+                                    lastFailedProbeThumb = null
+                                    cachedDetectedRegion = probe
+                                    triggerCleanSync(150L)
+                                    nextDelay = 80L
+                                } else {
+                                    releaseLatestFrameBitmap()
+                                    lastFailedProbeThumb = curFullThumb
+                                    nextDelay = 380L
+                                }
                             } else {
+                                if (framePixelsBuffer.isNotEmpty()) framePixelsBuffer.fill(0)
                                 releaseLatestFrameBitmap()
                                 lastFailedProbeThumb = curFullThumb
                                 nextDelay = 380L
                             }
-                        } else {
-                            if (framePixelsBuffer.isNotEmpty()) {
-                                framePixelsBuffer.fill(0)
-                            }
-                            releaseLatestFrameBitmap()
-                            lastFailedProbeThumb = curFullThumb
-                            nextDelay = 380L
                         }
                     }
                 } else {
@@ -2964,9 +2976,22 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val overlayRevision = overlayRevisionSequence.incrementAndGet()
                 mainHandler.post {
                     if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
-                    if (!RustChessCore.acceptOverlayRevision(
+                    if (overlayRevision <= lastRenderedOverlayRevision) return@post
+                    val rustAccepted = RustChessCore.acceptOverlayRevision(
+
                         myGen, overlayRevision, expectedFen, vision.orientation == "black"
-                    )) return@post
+
+                    )
+                    if (!rustAccepted) {
+
+                        // Do not let a stale native ledger suppress a snapshot that passed the current
+
+                        // Kotlin generation and FEN guards; this main-thread revision is authoritative.
+
+                        Log.w("DuckChessOverlay", "Rust revision ledger rejected guarded UI revision=$overlayRevision gen=$myGen; applying latest snapshot")
+
+                    }
+                    lastRenderedOverlayRevision = overlayRevision
                     boardOverlayView?.updateDisplay(
                         suggestions = liveSnap.suggestions,
                         evaluation = liveSnap.evaluation,
@@ -3034,9 +3059,22 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val overlayRevision = overlayRevisionSequence.incrementAndGet()
             mainHandler.post {
                 if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
-                if (!RustChessCore.acceptOverlayRevision(
+                if (overlayRevision <= lastRenderedOverlayRevision) return@post
+                val rustAccepted = RustChessCore.acceptOverlayRevision(
+
                     myGen, overlayRevision, expectedFen, vision.orientation == "black"
-                )) return@post
+
+                )
+                if (!rustAccepted) {
+
+                    // Do not let a stale native ledger suppress a snapshot that passed the current
+
+                    // Kotlin generation and FEN guards; this main-thread revision is authoritative.
+
+                    Log.w("DuckChessOverlay", "Rust revision ledger rejected guarded UI revision=$overlayRevision gen=$myGen; applying latest snapshot")
+
+                }
+                lastRenderedOverlayRevision = overlayRevision
                 boardOverlayView?.updateDisplay(
                     suggestions = finalSnap.suggestions,
                     evaluation = finalSnap.evaluation,
