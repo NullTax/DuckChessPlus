@@ -110,6 +110,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
     // coalesces bursts of callbacks while vision is processing a prior frame.
     private val frameSignalPending = AtomicBoolean(false)
     private val processFrameRunnable = Runnable { processFrame() }
+    private val releaseIdleStockfishRunnable = Runnable {
+        val trulyIdle = !hasValidBoardSync || !isScreenUnlockedAndInteractive() ||
+            LiveStateRepository.isMainActivityVisible
+        if (trulyIdle && !pendingSync && boardOcclusionSinceMs <= 0L && ::stockfish.isInitialized) {
+            // Releasing the native process frees its configured hash allocation. The next
+            // board starts the same engine again and reapplies the unchanged resource profile.
+            stockfish.destroyProcess()
+        }
+    }
 
     // ImageReader invokes this listener on captureHandler. Process the newest image immediately
     // instead of adding a second post plus a 20-28 ms timer delay after the frame already arrived.
@@ -850,6 +859,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         boardPresenceConfirmedAtMs = nowMs.coerceAtLeast(1L)
         boardOcclusionSinceMs = 0L
         lastBoardOcclusionProbeAtMs = 0L
+        captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
         RustChessCore.updateBoardPresence(true)
     }
 
@@ -879,6 +889,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         cachedDetectedRegion = null
         engineReqGen.incrementAndGet()
         stockfish.stopCurrentSearch()
+        scheduleIdleStockfishRelease()
         currentSuggestions = emptyList()
         clearArrowCaptureMaskForHiddenOverlay()
         mainHandler.post {
@@ -1062,6 +1073,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
         boardOverlayView?.nudgeCompositorFlush()
     }
 
+    private fun scheduleIdleStockfishRelease() {
+        val handler = captureHandler ?: return
+        handler.removeCallbacks(releaseIdleStockfishRunnable)
+        handler.postDelayed(releaseIdleStockfishRunnable, 1_500L)
+    }
+
     private fun scheduleNextFrame(delayMs: Long) {
         if (!serviceAlive) return
         val handler = captureHandler ?: return
@@ -1079,6 +1096,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val km = getSystemService(KeyguardManager::class.java)
             if (!isDeviceScreenInteractive || pm?.isInteractive == false || km?.isKeyguardLocked == true) {
                 clearBoardPresenceGate()
+                stockfish.stopCurrentSearch()
+                scheduleIdleStockfishRelease()
                 RustChessCore.resetLiveOperatingState()
                 try {
                     imageReader?.acquireLatestImage()?.close()
@@ -1090,6 +1109,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             if (LiveStateRepository.isMainActivityVisible) {
                 clearBoardPresenceGate()
+                stockfish.stopCurrentSearch()
+                scheduleIdleStockfishRelease()
                 RustChessCore.resetLiveOperatingState()
                 // Pause screen scanning and scrub previous screen pixels while user is inside duckchess main UI
                 try {
@@ -1904,6 +1925,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 cachedDetectedRegion = null
                 engineReqGen.incrementAndGet()
                 stockfish.stopCurrentSearch()
+                scheduleIdleStockfishRelease()
                 currentSuggestions = emptyList()
                 clearArrowCaptureMaskForHiddenOverlay()
                 lastEvaluatedArrowMask?.fill(false)
@@ -3366,6 +3388,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     override fun onDestroy() {
         serviceAlive = false
+        captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
         clearBoardPresenceGate()
         instance = null
         engineReqGen.incrementAndGet()
