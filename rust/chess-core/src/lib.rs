@@ -3785,3 +3785,234 @@ mod vision_bitboard_tests {
         assert_eq!(compute_vision_bitboards_rust(&flat, &labs, f32::NAN, f32::NAN, false), (0, 0));
     }
 }
+
+
+fn highlight_is_premove_or_check_tint(
+    idx: usize,
+    colors: &[[f32; 3]; 64],
+    deltas: &[[f32; 3]; 64],
+    border_unmasked: &[bool; 64],
+) -> bool {
+    if !border_unmasked[idx] { return false; }
+    let [b,g,r] = colors[idx];
+    let [db,dg,dr] = deltas[idx];
+    let red_shift = dr - db.max(dg);
+    let red_abs = r - b.max(g);
+    if red_shift >= 28.0 && red_abs >= 34.0 { return true; }
+    if r-g >= 24.0 && b-g >= 20.0 && ((dr-dg)+(db-dg)) >= 20.0 { return true; }
+    (db-dg) >= 26.0 && (b-g) >= 22.0 && dg <= -24.0 && dr <= -24.0
+}
+
+fn highlight_pair_compatible(
+    a: usize,
+    b: usize,
+    min_cos: f32,
+    min_mag_ratio: f32,
+    colors: &[[f32; 3]; 64],
+    deltas: &[[f32; 3]; 64],
+    distances: &[f32; 64],
+    medians: &[[f32; 3]; 2],
+    bg_sep: f32,
+) -> bool {
+    let dist_a = distances[a];
+    let dist_b = distances[b];
+    if dist_a < 16.0 || dist_b < 16.0 { return false; }
+    let mag_ratio = dist_a.min(dist_b) / dist_a.max(dist_b).max(1e-6);
+    let cosine = (deltas[a][0]*deltas[b][0] + deltas[a][1]*deltas[b][1] +
+        deltas[a][2]*deltas[b][2]) / (dist_a*dist_b + 1e-8);
+    if cosine >= min_cos && mag_ratio >= min_mag_ratio { return true; }
+
+    let yg_a = deltas[a][0] < -18.0 && (deltas[a][1]-deltas[a][0]) > 18.0;
+    let yg_b = deltas[b][0] < -18.0 && (deltas[b][1]-deltas[b][0]) > 18.0;
+    if yg_a && yg_b && mag_ratio >= 0.34 { return true; }
+
+    let parity_a = ((a/8)+(a%8)) & 1;
+    let parity_b = ((b/8)+(b%8)) & 1;
+    if parity_a != parity_b && mag_ratio >= 0.32 {
+        let alpha = 0.42;
+        let keep = 1.0-alpha;
+        let imp_a = [
+            (colors[a][0]-keep*medians[parity_a][0])/alpha,
+            (colors[a][1]-keep*medians[parity_a][1])/alpha,
+            (colors[a][2]-keep*medians[parity_a][2])/alpha,
+        ];
+        let imp_b = [
+            (colors[b][0]-keep*medians[parity_b][0])/alpha,
+            (colors[b][1]-keep*medians[parity_b][1])/alpha,
+            (colors[b][2]-keep*medians[parity_b][2])/alpha,
+        ];
+        let db=imp_a[0]-imp_b[0];
+        let dg=imp_a[1]-imp_b[1];
+        let dr=imp_a[2]-imp_b[2];
+        let implied_diff=(db*db+dg*dg+dr*dr).sqrt();
+        let max_diff=25.0f32.max(bg_sep*0.35);
+        if implied_diff <= max_diff { return true; }
+    }
+    false
+}
+
+// Return visual-square indices (pair_from, pair_to, single). -1 means absent.
+// None means the native call could not process the input, allowing Kotlin fallback.
+fn detect_highlighted_visual_pair_rust(canonical: &[i32], mask: &[u8]) -> Option<(i32,i32,i32)> {
+    if canonical.len()!=VISION_CANONICAL_PIXELS ||
+        (!mask.is_empty() && mask.len()!=VISION_CANONICAL_PIXELS) { return None; }
+
+    let mut colors=[[0.0f32;3];64];
+    let mut border_unmasked=[false;64];
+    let(mut buf_b,mut buf_g,mut buf_r)=(vec![0.0f32;320],vec![0.0f32;320],vec![0.0f32;320]);
+    for idx in 0..64 {
+        let mut bg=[0.0f32;3];
+        let count=vision_sample_background(canonical,mask,idx,&mut bg,&mut buf_b,&mut buf_g,&mut buf_r);
+        colors[idx]=bg;
+        border_unmasked[idx]=count>=6;
+    }
+
+    let mut deltas=[[0.0f32;3];64];
+    let mut distances=[0.0f32;64];
+    let mut medians=[[0.0f32;3];2];
+    for parity in 0..2 {
+        let mut bs=Vec::with_capacity(32);
+        let mut gs=Vec::with_capacity(32);
+        let mut rs=Vec::with_capacity(32);
+        for idx in 0..64 {
+            if ((idx/8+idx%8)&1)==parity && border_unmasked[idx] {
+                bs.push(colors[idx][0]);
+                gs.push(colors[idx][1]);
+                rs.push(colors[idx][2]);
+            }
+        }
+        if bs.is_empty() { return Some((-1,-1,-1)); }
+        medians[parity]=[
+            median_values(&mut bs),
+            median_values(&mut gs),
+            median_values(&mut rs),
+        ];
+        for idx in 0..64 {
+            if ((idx/8+idx%8)&1)!=parity { continue; }
+            if !border_unmasked[idx] {
+                deltas[idx]=[0.0;3];
+                distances[idx]=0.0;
+            } else {
+                let db=colors[idx][0]-medians[parity][0];
+                let dg=colors[idx][1]-medians[parity][1];
+                let dr=colors[idx][2]-medians[parity][2];
+                deltas[idx]=[db,dg,dr];
+                distances[idx]=(db*db+dg*dg+dr*dr).sqrt();
+            }
+        }
+    }
+    let db=medians[0][0]-medians[1][0];
+    let dg=medians[0][1]-medians[1][1];
+    let dr=medians[0][2]-medians[1][2];
+    let bg_sep=(db*db+dg*dg+dr*dr).sqrt();
+
+    let mut ranked:Vec<usize>=(0..64).collect();
+    ranked.sort_by(|a,b| distances[*b].total_cmp(&distances[*a]));
+    let first=ranked[0];
+    let second=ranked[1];
+    let third=ranked[2];
+    let fourth=ranked[3];
+
+    let has_premove_tint=ranked.iter().take(4)
+        .any(|&idx| distances[idx]>=18.0 &&
+            highlight_is_premove_or_check_tint(idx,&colors,&deltas,&border_unmasked));
+    if has_premove_tint {
+        let clean:Vec<usize>=ranked.iter().take(10).copied()
+            .filter(|&idx| !highlight_is_premove_or_check_tint(idx,&colors,&deltas,&border_unmasked))
+            .collect();
+        if clean.is_empty() { return Some((-1,-1,-1)); }
+        if clean.len()>=2 {
+            let a=clean[0];let b=clean[1];let third_clean=if clean.len()>=3{clean[2]}else{b};
+            if distances[b]>=18.0 {
+                if distances[b]>=25.0 && distances[b]>=1.0f32.max(distances[third_clean])*2.2 {
+                    return Some((a as i32,b as i32,-1));
+                }
+                if distances[b]>=1.0f32.max(distances[third_clean])*1.45 &&
+                    highlight_pair_compatible(a,b,0.84,0.52,&colors,&deltas,&distances,&medians,bg_sep) {
+                    return Some((a as i32,b as i32,-1));
+                }
+            }
+        }
+        let top=clean[0];
+        let next=if clean.len()>=2{distances[clean[1]]}else{0.0};
+        if distances[top]>=28.0 && next<16.0 && distances[top]>=1.0f32.max(next)*2.5 {
+            return Some((-1,-1,top as i32));
+        }
+        return Some((-1,-1,-1));
+    }
+
+    if distances[second]>=25.0 && distances[second]>=1.0f32.max(distances[third])*2.5 {
+        return Some((first as i32,second as i32,-1));
+    }
+    if distances[second]>=18.0 && distances[second]>=1.0f32.max(distances[third])*1.48 &&
+        highlight_pair_compatible(first,second,0.85,0.55,&colors,&deltas,&distances,&medians,bg_sep) {
+        let third_paired=distances[third]>14.0 &&
+            (highlight_pair_compatible(first,third,0.84,0.52,&colors,&deltas,&distances,&medians,bg_sep) ||
+             highlight_pair_compatible(second,third,0.84,0.52,&colors,&deltas,&distances,&medians,bg_sep));
+        if distances[second]>=1.0f32.max(distances[third])*1.85 || !third_paired {
+            return Some((first as i32,second as i32,-1));
+        }
+    }
+    if distances[third]>=18.0 && distances[third]>=1.0f32.max(distances[fourth])*1.45 {
+        let pairs=[(first,second,third),(first,third,second),(second,third,first)];
+        let mut matching=Vec::with_capacity(2);
+        for (a,b,other) in pairs {
+            let cos_a=(deltas[a][0]*deltas[other][0]+deltas[a][1]*deltas[other][1]+deltas[a][2]*deltas[other][2])/
+                (distances[a]*distances[other]+1e-8);
+            let cos_b=(deltas[b][0]*deltas[other][0]+deltas[b][1]*deltas[other][1]+deltas[b][2]*deltas[other][2])/
+                (distances[b]*distances[other]+1e-8);
+            let incompatible=cos_a.max(cos_b)<0.65 &&
+                !highlight_pair_compatible(a,other,0.84,0.52,&colors,&deltas,&distances,&medians,bg_sep) &&
+                !highlight_pair_compatible(b,other,0.84,0.52,&colors,&deltas,&distances,&medians,bg_sep);
+            if highlight_pair_compatible(a,b,0.84,0.52,&colors,&deltas,&distances,&medians,bg_sep) && incompatible {
+                matching.push((a,b));
+            }
+        }
+        if matching.len()==1 { return Some((matching[0].0 as i32,matching[0].1 as i32,-1)); }
+    }
+    if distances[first]>=28.0 && distances[second]<16.0 &&
+        distances[first]>=1.0f32.max(distances[second])*2.5 {
+        return Some((-1,-1,first as i32));
+    }
+    Some((-1,-1,-1))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeDetectHighlightedMovePair(
+    mut env: JNIEnv<'_>, _class: JClass, canonical: JIntArray, arrow_mask: JBooleanArray,
+) -> jintArray {
+    if env.get_array_length(&canonical).unwrap_or(-1) as usize != VISION_CANONICAL_PIXELS {
+        return std::ptr::null_mut();
+    }
+    let mask_len=env.get_array_length(&arrow_mask).unwrap_or(-1);
+    if mask_len!=0 && mask_len as usize != VISION_CANONICAL_PIXELS { return std::ptr::null_mut(); }
+    let mut pixels=vec![0i32;VISION_CANONICAL_PIXELS];
+    let mut mask=vec![0u8;mask_len.max(0) as usize];
+    if env.get_int_array_region(&canonical,0,&mut pixels).is_err() ||
+        (!mask.is_empty() && env.get_boolean_array_region(&arrow_mask,0,&mut mask).is_err()) {
+        return std::ptr::null_mut();
+    }
+    let Some((a,b,single))=detect_highlighted_visual_pair_rust(&pixels,&mask) else {
+        return std::ptr::null_mut();
+    };
+    let values=[a,b,single];
+    let out=match env.new_int_array(3){Ok(v)=>v,Err(_)=>return std::ptr::null_mut()};
+    if env.set_int_array_region(&out,0,&values).is_err(){return std::ptr::null_mut();}
+    out.into_raw()
+}
+
+#[cfg(test)]
+mod highlighted_square_tests {
+    use super::*;
+    #[test]
+    fn flat_uniform_frame_has_no_highlight_pair() {
+        let pixels=vec![0xff808080u32 as i32;VISION_CANONICAL_PIXELS];
+        assert_eq!(detect_highlighted_visual_pair_rust(&pixels,&[]),Some((-1,-1,-1)));
+    }
+    #[test]
+    fn highlight_detector_rejects_wrong_input_shapes() {
+        assert_eq!(detect_highlighted_visual_pair_rust(&[],&[]),None);
+        let pixels=vec![0xff808080u32 as i32;VISION_CANONICAL_PIXELS];
+        assert_eq!(detect_highlighted_visual_pair_rust(&pixels,&[0u8;64]),None);
+    }
+}

@@ -361,6 +361,22 @@ internal object RustChessCore {
      * Runs occupancy ranking, army clustering and orientation mapping in one Rust call.
      * Returns [whiteBitboard, blackBitboard], or null when native code is unavailable.
      */
+    /** Detects last-move highlight squares using Rust's native board-color sampler. */
+    fun detectHighlightedMovePair(canonicalPixels: IntArray, arrowMask: BooleanArray?): IntArray? {
+        if (!available || canonicalPixels.size != 384 * 384 ||
+            (arrowMask != null && arrowMask.size != canonicalPixels.size)) return null
+        return try {
+            nativeDetectHighlightedMovePair(canonicalPixels, arrowMask ?: BooleanArray(0))
+                .takeIf { it.size == 3 &&
+                    ((it[0] == -1 && it[1] == -1) || (it[0] in 0..63 && it[1] in 0..63 && it[0] != it[1])) &&
+                    it[2] in -1..63 &&
+                    !((it[0] >= 0 && it[2] >= 0))
+                }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun computeVisionBitboards(
         occupancyScores: FloatArray,
         fillLabs: FloatArray,
@@ -724,6 +740,12 @@ internal object RustChessCore {
         arrowMask: BooleanArray, whiteBitboard: Long, blackBitboard: Long, occupiedBitboard: Long,
         blackOrientation: Boolean, maskAllowed: Boolean
     ): FloatArray
+
+    @JvmStatic
+    private external fun nativeDetectHighlightedMovePair(
+        canonicalPixels: IntArray,
+        arrowMask: BooleanArray
+    ): IntArray
 
     @JvmStatic
     private external fun nativeComputeVisionBitboards(

@@ -1521,6 +1521,20 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         canonicalPixels: IntArray,
         arrowMask: BooleanArray? = null
     ): Pair<Pair<Int, Int>?, Int?> {
+        RustChessCore.detectHighlightedMovePair(canonicalPixels, arrowMask)?.let { native ->
+            if (native.size == 3) {
+                val pair = if (native[0] in 0..63 && native[1] in 0..63) native[0] to native[1] else null
+                val single = native[2].takeIf { it in 0..63 }
+                return pair to single
+            }
+        }
+        return detectHighlightedMovePairFallback(canonicalPixels, arrowMask)
+    }
+
+    private fun detectHighlightedMovePairFallback(
+        canonicalPixels: IntArray,
+        arrowMask: BooleanArray? = null
+    ): Pair<Pair<Int, Int>?, Int?> {
         val step = BOARD_SIZE / 8
         val colors = Array(64) { FloatArray(3) } // [0]=B, [1]=G, [2]=R
         val borderUnmasked = BooleanArray(64)
