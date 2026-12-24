@@ -350,7 +350,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // An unresolved observation stays hidden until a trusted position is confirmed
         // or the bounded watchdog starts a clean sync.
         captureHandler?.post {
-            if (!arrowsTemporarilySuppressed || pendingSync) return@post
+            if (!arrowsTemporarilySuppressed || pendingSync || boardOcclusionSinceMs > 0L) return@post
             if (needsFollowUpCheck || missedVisualChangeLatched || liveReconciliationWatchdog.isActive) {
                 noteUnresolvedLiveObservation(System.currentTimeMillis(), "arrow-suppression watchdog")
             } else {
@@ -855,6 +855,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun clearBoardPresenceGate() {
         boardPresenceConfirmedAtMs = 0L
+        boardOcclusionSinceMs = 0L
+        lastBoardOcclusionProbeAtMs = 0L
         unclearProtectionActive = false
         RustChessCore.updateBoardPresence(false)
         RustChessCore.resetUnclearProtection()
@@ -863,6 +865,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private fun enterDeepIdleBecauseBoardAbsent(bmp: Bitmap) {
         lastFailedProbeThumb = extractFullFrameThumb48(bmp)
         clearBoardPresenceGate()
+        liveReconciliationWatchdog.reset()
+        needsFollowUpCheck = false
+        arrowsTemporarilySuppressed = false
+        mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
         if (!hasValidBoardSync) return
         hasValidBoardSync = false
         modalOccludedActive = false
@@ -1187,6 +1193,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             (candidate.left + candidate.size).toFloat() / bmp.width,
                             (candidate.top + candidate.size).toFloat() / bmp.height
                         )
+                        liveReconciliationWatchdog.reset()
+                        needsFollowUpCheck = false
                         markBoardPresenceConfirmed(now)
                         triggerCleanSync(100L)
                         nextDelay = 80L
@@ -1645,6 +1653,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
      */
     private fun noteUnresolvedLiveObservation(nowMs: Long, reason: String): Boolean {
         // Unclear Protection is a board-recovery mode, never a generic screen-recovery mode.
+        if (boardOcclusionSinceMs > 0L) return false
         if (!isBoardPresenceFresh(nowMs)) {
             clearBoardPresenceGate()
             liveReconciliationWatchdog.reset()
