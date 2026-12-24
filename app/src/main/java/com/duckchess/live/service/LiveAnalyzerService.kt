@@ -1969,8 +1969,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             canonical, DuckVisionEngine.BOARD_SIZE, DuckVisionEngine.BOARD_SIZE,
             orientation == "black"
         )
-        val secondaryPosition = secondaryScan?.takeIf { it.second >= 1.0f }?.let {
-            ChessPosition.fromFen("${it.first} w - - 0 1")
+        val secondaryPosition = secondaryScan?.takeIf { it.score >= 1.0f }?.let {
+            ChessPosition.fromFen("${it.fen} w - - 0 1")
         }
         if (requireSecondary && secondaryPosition == null) return null
         return RustChessCore.fuseBoardEvidence(
