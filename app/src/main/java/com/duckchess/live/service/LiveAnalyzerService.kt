@@ -843,11 +843,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         RustChessCore.updateBoardPresence(true)
     }
 
-    private fun clearBoardPresenceGate(resetProtection: Boolean = true) {
+    private fun clearBoardPresenceGate() {
         boardPresenceConfirmedAtMs = 0L
         unclearProtectionActive = false
         RustChessCore.updateBoardPresence(false)
-        if (resetProtection) RustChessCore.resetUnclearProtection()
+        RustChessCore.resetUnclearProtection()
     }
 
     private fun enterDeepIdleBecauseBoardAbsent(bmp: Bitmap) {
