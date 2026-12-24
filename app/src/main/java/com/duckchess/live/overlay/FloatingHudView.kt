@@ -83,11 +83,13 @@ class FloatingHudView(
     private var dragDownRawX = 0f
     private var dragDownRawY = 0f
     private var isDraggingHud = false
+    private var lastManualDragAtMs = 0L
     private var touchStartedOnSeekBar = false
 
     private fun setHudDragging(dragging: Boolean) {
         if (isDraggingHud == dragging) return
         isDraggingHud = dragging
+        if (dragging) lastManualDragAtMs = System.currentTimeMillis()
         callbacks.onHudDragStateChanged(dragging)
     }
 
@@ -413,7 +415,11 @@ class FloatingHudView(
     }
 
     fun avoidBoardOverlap(boardNorm: NormalizedRect, screenH: Int) {
-        if (isCollapsed || screenH <= 0) return
+        // Automatic placement is only a startup convenience. Never fight a user's recent
+        // manual placement by snapping the HUD away from the board during live updates.
+        if (isCollapsed || screenH <= 0 ||
+            System.currentTimeMillis() - lastManualDragAtMs < 2_500L
+        ) return
         val boardTopPx = (boardNorm.top * screenH).toInt()
         val boardBotPx = (boardNorm.bottom * screenH).toInt()
         val hudY = getHudY()
