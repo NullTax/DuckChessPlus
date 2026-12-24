@@ -44,7 +44,7 @@ internal object BoardPresenceSentinel {
         val maxWindow = minOf(width, height)
         var window = MIN_WINDOW
         while (window <= maxWindow) {
-            val step = max(2, window / 4)
+            val step = max(1, window / 8)
             var top = 0
             while (top + window <= height) {
                 var left = 0
@@ -54,7 +54,7 @@ internal object BoardPresenceSentinel {
                 }
                 top += step
             }
-            window += max(2, window / 6)
+            window += 2
         }
         return false
     }
