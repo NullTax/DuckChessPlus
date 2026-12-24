@@ -598,7 +598,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             textSize = 12.5f
             setPadding(dp(10), dp(10), dp(10), dp(10))
             background = cardBg("#1A2016", "#313C28", 10)
-            isTextSelectable = true
+            setTextIsSelectable(true)
         }
         content.addView(statusView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
