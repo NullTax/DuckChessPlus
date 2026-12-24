@@ -252,7 +252,7 @@ fn compute_native_engine_resource_profile(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRecordEngineRecoveryFailure(
-    mut env: JNIEnv<'_>, _class: JClass, session_id: jlong, now_elapsed_ms: jlong,
+    env: JNIEnv<'_>, _class: JClass, session_id: jlong, now_elapsed_ms: jlong,
 ) -> jlongArray {
     if session_id <= 0 || now_elapsed_ms < 0 { return std::ptr::null_mut(); }
     let (count, retry_at) = {
@@ -300,7 +300,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetEn
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeComputeEngineResourceProfile(
-    mut env: JNIEnv<'_>, _class: JClass, total_ram_mb: jint, available_ram_mb: jint,
+    env: JNIEnv<'_>, _class: JClass, total_ram_mb: jint, available_ram_mb: jint,
     available_cores: jint, low_memory: jboolean, power_save: jboolean, thermal_status: jint,
 ) -> jintArray {
     let (threads, hash_mb) = compute_native_engine_resource_profile(
@@ -3414,7 +3414,7 @@ fn overlay_arrow_coordinates(moves: &[i32], black_orientation: bool) -> Option<V
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOverlayArrowCoordinates(
-    mut env: JNIEnv<'_>, _class: JClass, moves: JIntArray, black_orientation: jboolean,
+    env: JNIEnv<'_>, _class: JClass, moves: JIntArray, black_orientation: jboolean,
 ) -> jfloatArray {
     let len = env.get_array_length(&moves).unwrap_or(-1);
     if len < 0 || len > 96 || len % 2 != 0 { return std::ptr::null_mut(); }
@@ -3593,7 +3593,7 @@ fn build_overlay_arrow_mask_rust(
 }
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBuildOverlayArrowMask(
-    mut env: JNIEnv<'_>, _class: JClass, board_size: jint,
+    env: JNIEnv<'_>, _class: JClass, board_size: jint,
     from_squares: JIntArray, to_squares: JIntArray, categories: JIntArray,
     promotions: JBooleanArray, black_orientation: jboolean,
 ) -> jbooleanArray {
@@ -3709,7 +3709,7 @@ fn compute_vision_bitboards_rust(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeComputeVisionBitboards(
-    mut env: JNIEnv<'_>, _class: JClass,
+    env: JNIEnv<'_>, _class: JClass,
     occupancy_scores: JFloatArray, fill_labs: JFloatArray,
     calibrated_white_l: jfloat, calibrated_black_l: jfloat,
     black_orientation: jboolean,
@@ -3979,7 +3979,7 @@ fn detect_highlighted_visual_pair_rust(canonical: &[i32], mask: &[u8]) -> Option
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeDetectHighlightedMovePair(
-    mut env: JNIEnv<'_>, _class: JClass, canonical: JIntArray, arrow_mask: JBooleanArray,
+    env: JNIEnv<'_>, _class: JClass, canonical: JIntArray, arrow_mask: JBooleanArray,
 ) -> jintArray {
     if env.get_array_length(&canonical).unwrap_or(-1) as usize != VISION_CANONICAL_PIXELS {
         return std::ptr::null_mut();
@@ -4108,7 +4108,7 @@ fn complete_piece_class_distances_rust(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCompletePieceClassDistances(
-    mut env: JNIEnv<'_>, _class: JClass,
+    env: JNIEnv<'_>, _class: JClass,
     signatures: JFloatArray, class_codes: JIntArray, counts: JIntArray,
     prototypes: JFloatArray, initial_costs: JFloatArray, black_orientation: jboolean,
 ) -> jfloatArray {
@@ -4152,7 +4152,7 @@ mod complete_piece_cost_tests {
         let signatures = vec![0.0f32; 64 * 2592];
         let mut codes = vec![0i32; 13];
         let mut counts = vec![0i32; 13];
-        let mut prototypes = vec![0.0f32; 13 * 8 * 2592];
+        let prototypes = vec![0.0f32; 13 * 8 * 2592];
         for (index, piece) in RECOGNITION_CLASSES.iter().enumerate() {
             codes[index] = *piece as i32;
             if index > 0 {
@@ -4654,7 +4654,7 @@ fn score_theme_profile_rust(signatures: &[f32], prototypes: &[f32]) -> Option<f3
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeScoreThemeProfile(
-    mut env: JNIEnv<'_>, _class: JClass,
+    env: JNIEnv<'_>, _class: JClass,
     signatures: JFloatArray, prototypes: JFloatArray,
 ) -> jfloatArray {
     if env.get_array_length(&signatures).unwrap_or(-1) != 64 * 2592 {
@@ -4876,7 +4876,7 @@ fn evaluate_orientation_evidence_rust(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEvaluateOrientationEvidence(
-    mut env: JNIEnv<'_>, _class: JClass,
+    env: JNIEnv<'_>, _class: JClass,
     signatures: JFloatArray, occupancy_scores: JFloatArray, fill_labs: JFloatArray,
     class_codes: JIntArray, counts: JIntArray, prototypes: JFloatArray,
     calibrated_white_l: jfloat, calibrated_black_l: jfloat,
