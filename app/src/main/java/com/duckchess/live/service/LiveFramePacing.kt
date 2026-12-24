@@ -2,7 +2,17 @@ package com.duckchess.live.service
 
 internal object LiveFramePacing {
     const val IDLE_PROBE_INTERVAL_MS = 1_000L
+    const val BOARD_OCCLUSION_PROBE_INTERVAL_MS = 250L
+    const val BOARD_OCCLUSION_GRACE_MS = 2_500L
     private const val MOVING_GAP_MS = 20L
+
+    fun isBoardOcclusionProbeDue(nowMs: Long, lastProbeAtMs: Long): Boolean =
+        lastProbeAtMs <= 0L || nowMs < lastProbeAtMs ||
+            nowMs - lastProbeAtMs >= BOARD_OCCLUSION_PROBE_INTERVAL_MS
+
+    fun shouldEnterDeepIdleAfterOcclusion(nowMs: Long, occlusionSinceMs: Long): Boolean =
+        occlusionSinceMs > 0L && nowMs >= occlusionSinceMs &&
+            nowMs - occlusionSinceMs >= BOARD_OCCLUSION_GRACE_MS
 
     fun shouldDecodeFrame(
         hasValidBoardSync: Boolean,
