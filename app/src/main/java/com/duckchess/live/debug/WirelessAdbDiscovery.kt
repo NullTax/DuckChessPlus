@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -50,6 +52,12 @@ internal class WirelessAdbDiscovery(context: Context) {
                         }
 
                         override fun onServiceResolved(info: NsdServiceInfo) {
+                            if (delivered.get()) return
+                            val resolvedHost = info.host
+                            if (resolvedHost == null || !isLocalAddress(resolvedHost)) {
+                                onError("Ignored an ADB service that did not resolve to this device.")
+                                return
+                            }
                             if (!delivered.compareAndSet(false, true)) return
                             if (info.port !in 1..65535) {
                                 onError("ADB service returned an invalid port.")
@@ -86,6 +94,24 @@ internal class WirelessAdbDiscovery(context: Context) {
         } catch (error: Throwable) {
             stopDiscovery(pairing)
             onError(error.message ?: "ADB service discovery is unavailable.")
+        }
+    }
+
+    private fun isLocalAddress(address: InetAddress): Boolean {
+        if (address.isLoopbackAddress) return true
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return false
+            while (interfaces.hasMoreElements()) {
+                val network = interfaces.nextElement()
+                val addresses = network.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val local = addresses.nextElement()
+                    if (local.address.contentEquals(address.address)) return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
         }
     }
 
