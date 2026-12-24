@@ -37,10 +37,11 @@ The universal release package is approximately **100 MB** when it includes the p
 - **Rust overlay revision ledger:** overlay publications are ordered by engine generation and revision sequence, with exact-position and orientation identity. Older queued analysis updates cannot replace newer arrow states.
 - **Canonical arrow fallback:** Kotlin computes normalized arrow endpoints using the same board-orientation mapping as the renderer. Rust geometry is used only when it matches the canonical fallback, so native coordinate mismatches cannot suppress or misplace an arrow.
 - **Stable manual HUD placement:** moving the floating HUD temporarily pauses capture reconciliation, and automatic board-overlap placement no longer overrides a position the user has manually chosen.
+- **Temporary board-occlusion grace:** when a previously detected board is covered by Android system UI, the service pauses recognition without discarding the trusted position, probes every 250 ms, and returns to deep idle after 2.5 seconds if the board remains unavailable.
 
 ## Changes in v3.5
 
-- **Conditional screen processing:** only the detected chessboard region is sent through piece recognition. Notification shade and Quick Settings pixels outside that region are excluded; if the board itself can no longer be independently detected, the service returns to deep idle rather than treating the shade as an unclear chess position.
+- **Conditional screen processing:** only the detected chessboard region is sent through piece recognition. Notification shade and Quick Settings pixels outside that region are excluded. If system UI temporarily obscures the board itself, DuckChess+ keeps the last trusted position, hides uncertain arrows, and probes for a valid board every 250 ms for up to 2.5 seconds; only then does it enter deep idle. The shade is never treated as an unclear chess position.
 - **Bounded capture wakeups:** during HUD movement and the short compositor-settling window, new ImageReader buffers are drained without invoking bitmap decoding or board recognition. Idle callbacks likewise avoid waking the full frame-processing path between scheduled probes.
 - **Rust diagnostics:** added counters for idle-dropped frames, board-presence transitions, accepted/rejected overlay revisions, and unclear-verification entries/timeouts.
 
