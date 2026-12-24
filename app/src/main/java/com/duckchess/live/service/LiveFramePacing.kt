@@ -10,6 +10,21 @@ internal object LiveFramePacing {
         lastProbeAtMs <= 0L || nowMs < lastProbeAtMs ||
             nowMs - lastProbeAtMs >= BOARD_OCCLUSION_PROBE_INTERVAL_MS
 
+    fun hasBoardGeometryChanged(
+        oldLeft: Int,
+        oldTop: Int,
+        oldSize: Int,
+        newLeft: Int,
+        newTop: Int,
+        newSize: Int,
+        tolerancePx: Int
+    ): Boolean {
+        val tolerance = tolerancePx.coerceAtLeast(0)
+        return kotlin.math.abs(oldLeft - newLeft) > tolerance ||
+            kotlin.math.abs(oldTop - newTop) > tolerance ||
+            kotlin.math.abs(oldSize - newSize) > tolerance
+    }
+
     fun shouldSkipBoardOcclusionCallback(nowMs: Long, lastProbeAtMs: Long): Boolean =
         lastProbeAtMs > 0L && !isBoardOcclusionProbeDue(nowMs, lastProbeAtMs)
 
