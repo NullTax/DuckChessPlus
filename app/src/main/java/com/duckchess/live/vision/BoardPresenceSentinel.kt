@@ -68,18 +68,15 @@ internal object BoardPresenceSentinel {
     ): Boolean {
         var evenR = 0L; var evenG = 0L; var evenB = 0L; var evenN = 0
         var oddR = 0L; var oddG = 0L; var oddB = 0L; var oddN = 0
-        val samples = IntArray(64)
-        var index = 0
         for (rank in 0 until 8) {
             val y = top + ((rank + 0.5f) * size / 8f).toInt().coerceIn(0, size - 1)
             for (file in 0 until 8) {
                 val x = left + ((file + 0.5f) * size / 8f).toInt().coerceIn(0, size - 1)
                 val color = pixels[y * stride + x]
-                samples[index++] = color
                 val red = (color ushr 16) and 0xff
                 val green = (color ushr 8) and 0xff
                 val blue = color and 0xff
-                if ((rank + file) and 1 == 0) {
+                if (((rank + file) and 1) == 0) {
                     evenR += red; evenG += green; evenB += blue; evenN++
                 } else {
                     oddR += red; oddG += green; oddB += blue; oddN++
@@ -92,19 +89,23 @@ internal object BoardPresenceSentinel {
         if (separation < COLOR_SEPARATION) return false
 
         var error = 0L
-        for (i in samples.indices) {
-            val color = samples[i]
-            val red = (color ushr 16) and 0xff
-            val green = (color ushr 8) and 0xff
-            val blue = color and 0xff
-            val expected = if (((i / 8) + (i % 8)) and 1 == 0) {
-                abs(red - er) + abs(green - eg) + abs(blue - eb)
-            } else {
-                abs(red - or) + abs(green - og) + abs(blue - ob)
+        for (rank in 0 until 8) {
+            val y = top + ((rank + 0.5f) * size / 8f).toInt().coerceIn(0, size - 1)
+            for (file in 0 until 8) {
+                val x = left + ((file + 0.5f) * size / 8f).toInt().coerceIn(0, size - 1)
+                val color = pixels[y * stride + x]
+                val red = (color ushr 16) and 0xff
+                val green = (color ushr 8) and 0xff
+                val blue = color and 0xff
+                val expected = if (((rank + file) and 1) == 0) {
+                    abs(red - er) + abs(green - eg) + abs(blue - eb)
+                } else {
+                    abs(red - or) + abs(green - og) + abs(blue - ob)
+                }
+                error += expected
             }
-            error += expected
         }
-        val averageError = error / samples.size
+        val averageError = error / 64L
         return averageError < separation * MAX_CLASS_ERROR_RATIO
     }
 }
