@@ -300,7 +300,7 @@ object WirelessDebuggingController {
             val appPid = fields[3].toIntOrNull()
             val appOom = fields[4].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
             val localPort = fields[5].toIntOrNull()
-            if (pid == null || uid == null || helperOom == null || localPort == null || localPort !in 1..65535) {
+            if (pid == null || uid == null || localPort == null || localPort !in 1..65535) {
                 mainHandler.post { publish(phase = DebuggingPhase.ERROR, message = "Helper returned an invalid status record.") }
                 return@thread
             }
