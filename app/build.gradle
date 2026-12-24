@@ -223,6 +223,7 @@ tasks.register("downloadChessTalModel") {
             connection.getInputStream().withCloseable { input ->
                 partial.withOutputStream { output -> input.transferTo(output) }
             }
+            modelFile.delete()
             if (!partial.renameTo(modelFile) || !validModel()) {
                 partial.delete()
                 modelFile.delete()
@@ -242,6 +243,9 @@ tasks.register("buildRustCore", Exec) {
         "-o", file("src/main/jniLibs").absolutePath,
         "build", "--release",
         "--manifest-path", rootProject.file("rust/chess-core/Cargo.toml").absolutePath
+}
+tasks.named("buildRustCore").configure {
+    dependsOn("downloadChessTalModel")
 }
 tasks.named("preBuild").configure {
     dependsOn("downloadStockfish19Lite")
