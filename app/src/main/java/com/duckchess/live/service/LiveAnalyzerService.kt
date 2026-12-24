@@ -1914,6 +1914,36 @@ class LiveAnalyzerService : Service(), SettingsListener {
      * force sync is allowed to reconcile or replace the tracked game position.
      * The same board placement and orientation must be seen on all three fresh frames.
      */
+    /**
+     * The Android service supplies the fresh canonical pixels; Rust owns the evidence
+     * comparison and decides whether the board is trusted. A null result is UNKNOWN.
+     */
+    private fun fuseRecognitionBoard(
+        canonical: IntArray,
+        primaryBoard: CharArray,
+        squareConfidences: FloatArray,
+        overallConfidence: Float,
+        trustedBoard: CharArray
+    ): CharArray? {
+        if (primaryBoard.size != 64 || squareConfidences.size != 64) return null
+        val secondaryScan = RustChessCore.chessTalScan(
+            canonical, DuckVisionEngine.BOARD_SIZE, DuckVisionEngine.BOARD_SIZE,
+            vision.orientation == "black"
+        )
+        val secondaryPosition = secondaryScan?.takeIf { it.second >= 1.0f }?.let {
+            ChessPosition.fromFen("${it.first} w - - 0 1")
+        }
+        return RustChessCore.fuseBoardEvidence(
+            trustedBoard = trustedBoard,
+            primaryBoard = primaryBoard,
+            secondaryBoard = secondaryPosition?.board,
+            squareConfidences = squareConfidences,
+            overallConfidence = overallConfidence,
+            secondaryScore = secondaryScan?.second ?: 0f,
+            blackOrientation = vision.orientation == "black"
+        )?.takeIf { it.contentEquals(primaryBoard) }
+    }
+
     private fun collectForceSyncSample(bmp: Bitmap, frameSequence: Long): Boolean {
         if (frameSequence <= 0L) return false
 
@@ -1942,7 +1972,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         )
         val reading = vision.recognizeBestOrientation(canonical, arrowMask = currentArrowMask, preferredOrientation = null)
         val parsed = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")
-        if (parsed == null || !parsed.isPlausiblePieceCounts()) {
+        val fusionTrusted = if (hasValidBoardSync) gameTracker.position.board else CharArray(64) { '.' }
+        val fused = parsed?.let {
+            fuseRecognitionBoard(canonical, it.board, reading.squareConfidences, reading.confidence, fusionTrusted)
+        }
+        if (parsed == null || !parsed.isPlausiblePieceCounts() || fused == null) {
             forceSyncConsensus.reset()
             LiveStateRepository.update { it.copy(statusMessage = "Force sync: checking piece recognition…") }
             return false
@@ -2079,20 +2113,29 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val opening = vision.inferOpeningPosition(canonical, maxPlies = 5, arrowMask = currentArrowMask)
 
             if (opening != null) {
-                val pos = ChessPosition.fromFen(opening.fen) ?: ChessPosition.start()
-                vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = currentArrowMask)
-                gameTracker.reset(pos, opening.movesUci.lastOrNull())
-                hasValidBoardSync = true
-                captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
-                setLastEvaluatedThumb(extractBoardThumb48(bmp, norm))
-                val statusMsg = if (opening.movesUci.isEmpty()) {
-                    "Initial board synced · Learning board theme"
-                } else {
-                    "Synced (${opening.movesUci.size} opening moves) · Learning board theme"
+                val pos = ChessPosition.fromFen(opening.fen)
+                val fusionTrusted = if (wasSynced) gameTracker.position.board else CharArray(64) { '.' }
+                val fused = pos?.let {
+                    fuseRecognitionBoard(
+                        canonical, it.board, FloatArray(64) { 1f },
+                        opening.confidence, fusionTrusted
+                    )
                 }
-                publishPositionUpdate(norm, statusMsg)
-                runEngineForCurrentPosition()
-                return
+                if (pos != null && fused != null) {
+                    vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = currentArrowMask)
+                    gameTracker.reset(pos, opening.movesUci.lastOrNull())
+                    hasValidBoardSync = true
+                    captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
+                    setLastEvaluatedThumb(extractBoardThumb48(bmp, norm))
+                    val statusMsg = if (opening.movesUci.isEmpty()) {
+                        "Initial board synced · Learning board theme"
+                    } else {
+                        "Synced (${opening.movesUci.size} opening moves) · Learning board theme"
+                    }
+                    publishPositionUpdate(norm, statusMsg)
+                    runEngineForCurrentPosition()
+                    return
+                }
             }
 
             // Mid-game 100% auto sync: preserve current Black/White side when auto-resyncing mid-game
@@ -2102,7 +2145,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
             // last trusted position and wait for a clearer frame instead of feeding bad FEN to
             // reconciliation (especially important after captures, promotions and sparse endgames).
             val recognizedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
-            if (recognizedPosition == null || !recognizedPosition.isPlausiblePieceCounts()) {
+            val fusionTrusted = if (wasSynced) gameTracker.position.board else CharArray(64) { '.' }
+            val fusedBoard = recognizedPosition?.let {
+                fuseRecognitionBoard(canonical, it.board, rec.squareConfidences, rec.confidence, fusionTrusted)
+            }
+            if (recognizedPosition == null || !recognizedPosition.isPlausiblePieceCounts() || fusedBoard == null) {
                 if (isManualUserSync && wasSynced) {
                     retainTrustedPositionAfterForceSyncFailure(
                         true,
@@ -2168,21 +2215,28 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     vision.orientation = altOri
                     rec = vision.recognize(canonical, arrowMask = currentArrowMask)
                     obsPos = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
-                    geoHl = if (obsPos != null) inferGeometricHighlightMove(obsPos, rec.highlightedPair) else null
-                    inferredTurn = resolveSyncTurn(
-                        boardFen = rec.boardFen,
-                        hl = rec.highlightedPair,
-                        isManualUserSync = isManualUserSync,
-                        prevBoardFen = prevBoardFen,
-                        prevWhiteToMove = prevWhiteToMove,
-                        wasSynced = wasSynced
-                    )
-                    synced = gameTracker.resyncPiecePlacement(
-                        rec.boardFen,
-                        inferredTurn,
-                        geoHl?.first,
-                        geoHl == null
-                    )
+                    val altFused = obsPos?.let {
+                        fuseRecognitionBoard(canonical, it.board, rec.squareConfidences, rec.confidence, fusionTrusted)
+                    }
+                    if (obsPos != null && altFused != null) {
+                        geoHl = inferGeometricHighlightMove(obsPos, rec.highlightedPair)
+                        inferredTurn = resolveSyncTurn(
+                            boardFen = rec.boardFen,
+                            hl = rec.highlightedPair,
+                            isManualUserSync = isManualUserSync,
+                            prevBoardFen = prevBoardFen,
+                            prevWhiteToMove = prevWhiteToMove,
+                            wasSynced = wasSynced
+                        )
+                        synced = gameTracker.resyncPiecePlacement(
+                            rec.boardFen,
+                            inferredTurn,
+                            geoHl?.first,
+                            geoHl == null
+                        )
+                    } else {
+                        synced = false
+                    }
                 }
 
                 if (!synced) {
@@ -2421,21 +2475,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // DuckFusion compares Vision 4.0 and the embedded ChessTal-RS scan from this
         // same captured board. A disagreement or unconfirmed changed square is UNKNOWN:
         // retain the prior trusted board and do not send this observation to Stockfish.
-        val secondaryScan = RustChessCore.chessTalScan(
-            canonical, DuckVisionEngine.BOARD_SIZE, DuckVisionEngine.BOARD_SIZE,
-            vision.orientation == "black"
-        )
-        val secondaryPosition = secondaryScan?.takeIf { it.second >= 1.0f }?.let {
-            ChessPosition.fromFen("${it.first} w - - 0 1")
-        }
-        val fusedBoard = RustChessCore.fuseBoardEvidence(
-            trustedBoard = trackedPosition.board,
-            primaryBoard = stableObservedPosition.board,
-            secondaryBoard = secondaryPosition?.board,
-            squareConfidences = rec.squareConfidences,
-            overallConfidence = rec.confidence,
-            secondaryScore = secondaryScan?.second ?: 0f,
-            blackOrientation = vision.orientation == "black"
+        val fusedBoard = fuseRecognitionBoard(
+            canonical,
+            stableObservedPosition.board,
+            rec.squareConfidences,
+            rec.confidence,
+            trackedPosition.board
         )
         if (fusedBoard == null || !fusedBoard.contentEquals(stableObservedPosition.board)) {
             RustChessCore.rejectLiveObservationCandidate()
