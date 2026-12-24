@@ -2762,13 +2762,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     val rowOff = thumbY * 48 + xBase
                     for (dx in 1..4) {
                         val thumbX = xBase + dx
-                        if (mask != null) {
+                        if (mask != null || baselineMask != null) {
                             val maskX = (((thumbX + 0.5f) * boardSize) / 48f).toInt()
                                 .coerceIn(0, boardSize - 1)
                             val maskY = (((thumbY + 0.5f) * boardSize) / 48f).toInt()
                                 .coerceIn(0, boardSize - 1)
                             val maskIndex = maskY * boardSize + maskX
-                            if (mask[maskIndex] || baselineMask?.get(maskIndex) == true) continue
+                            if (mask?.get(maskIndex) == true || baselineMask?.get(maskIndex) == true) continue
                         }
                         val c1 = a[rowOff + dx]
                         val c2 = b[rowOff + dx]
