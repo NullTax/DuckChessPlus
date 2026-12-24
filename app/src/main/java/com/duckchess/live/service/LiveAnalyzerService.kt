@@ -442,6 +442,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
         super.onCreate()
         instance = this
         serviceAlive = true
+        AccessibilityWindowSignals.onWindowChange = {
+            if (serviceAlive && !hasValidBoardSync && !pendingSync) {
+                // Force a fresh compositor buffer; the revision causes its callback to bypass
+                // the one-second idle throttle and run only the lightweight board sentinel.
+                requestCompositorNudge()
+            }
+        }
         RustChessCore.resetLiveOperatingState()
         val pm = getSystemService(PowerManager::class.java)
         isDeviceScreenInteractive = pm?.isInteractive != false
@@ -3481,6 +3488,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     override fun onDestroy() {
         serviceAlive = false
+        AccessibilityWindowSignals.onWindowChange = null
         captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
         clearBoardPresenceGate()
         instance = null
