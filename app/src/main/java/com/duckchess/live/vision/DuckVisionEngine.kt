@@ -2164,6 +2164,19 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     }
 
     private fun computeBitboards(features: ColorFeatures): Triple<Long, Long, Long> {
+        RustChessCore.computeVisionBitboards(
+            occupancyScores = features.occScores,
+            fillLabs = features.fillLabs,
+            calibratedWhiteL = calibratedWhiteL,
+            calibratedBlackL = calibratedBlackL,
+            blackOrientation = orientation == "black"
+        )?.let { native ->
+            val white = native[0]
+            val black = native[1]
+            return Triple(white, black, white or black)
+        }
+
+        // Exact compatibility path for devices without the Rust library.
         val order = (0 until 64).sortedByDescending { features.occScores[it] }
         var bestK = 0
         var bestRatio = 0f

@@ -3649,3 +3649,139 @@ mod overlay_mask_tests {
         assert!(build_overlay_arrow_mask_rust(384,&[1],&[2],&[9],&[0],false).is_none());
     }
 }
+
+
+// One-shot Rust vision decision: rank occupancy scores, identify occupied squares,
+// classify the two piece armies, and map visual squares into chess bitboards.
+// This replaces multiple Kotlin loops, boxed sorting, intermediate IntArray/Map
+// objects, and an extra JNI call per live frame.
+fn compute_vision_bitboards_rust(
+    occ_scores: &[f32],
+    fill_labs: &[f32],
+    calibrated_white_l: f32,
+    calibrated_black_l: f32,
+    black_orientation: bool,
+) -> (u64, u64) {
+    if occ_scores.len() != 64 || fill_labs.len() != 192 ||
+        occ_scores.iter().any(|v| !v.is_finite()) ||
+        fill_labs.iter().any(|v| !v.is_finite()) {
+        return (0, 0);
+    }
+    let mut order: Vec<usize> = (0..64).collect();
+    // Stable descending sort preserves the original visual-index tie ordering.
+    order.sort_by(|a, b| occ_scores[*b].total_cmp(&occ_scores[*a]));
+    let mut best_k = 0usize;
+    let mut best_ratio = 0.0f32;
+    for k in 2..=32 {
+        let occ_min = occ_scores[order[k - 1]];
+        let emp_max = occ_scores[order[k]];
+        if occ_min < 0.10 || emp_max > occ_min * 0.56 { continue; }
+        let ratio = (occ_min + 0.01) / (emp_max + 0.01);
+        if ratio > best_ratio {
+            best_ratio = ratio;
+            best_k = k;
+        }
+    }
+    if best_k < 2 || best_ratio < 1.85 { return (0, 0); }
+    let occupied: Vec<i32> = order[..best_k].iter().map(|&i| i as i32).collect();
+    let army = classify_two_army_colors(fill_labs, &occupied, calibrated_white_l, calibrated_black_l);
+    let mut white_bb = 0u64;
+    let mut black_bb = 0u64;
+    let mut classified = 0usize;
+    for visual in occupied {
+        let label = army[visual as usize * 2];
+        if label == 0.0 { continue; }
+        classified += 1;
+        let visual = visual as usize;
+        let row = visual / 8;
+        let col = visual % 8;
+        let square = if black_orientation {
+            row * 8 + (7 - col)
+        } else {
+            (7 - row) * 8 + col
+        };
+        if label > 0.0 { white_bb |= 1u64 << square; }
+        else { black_bb |= 1u64 << square; }
+    }
+    if classified != best_k { return (0, 0); }
+    (white_bb, black_bb)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeComputeVisionBitboards(
+    mut env: JNIEnv<'_>, _class: JClass,
+    occupancy_scores: JFloatArray, fill_labs: JFloatArray,
+    calibrated_white_l: jfloat, calibrated_black_l: jfloat,
+    black_orientation: jboolean,
+) -> jlongArray {
+    if env.get_array_length(&occupancy_scores).unwrap_or(-1) != 64 ||
+        env.get_array_length(&fill_labs).unwrap_or(-1) != 192 {
+        return std::ptr::null_mut();
+    }
+    let mut occupancy = vec![0.0f32; 64];
+    let mut labs = vec![0.0f32; 192];
+    if env.get_float_array_region(&occupancy_scores, 0, &mut occupancy).is_err() ||
+        env.get_float_array_region(&fill_labs, 0, &mut labs).is_err() {
+        return std::ptr::null_mut();
+    }
+    let (white, black) = compute_vision_bitboards_rust(
+        &occupancy, &labs, calibrated_white_l, calibrated_black_l,
+        black_orientation == JNI_TRUE,
+    );
+    let values = [white as jlong, black as jlong];
+    let output = match env.new_long_array(2) {
+        Ok(array) => array, Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_long_array_region(&output, 0, &values).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
+#[cfg(test)]
+mod vision_bitboard_tests {
+    use super::*;
+
+    fn fixture() -> (Vec<f32>, Vec<f32>) {
+        let mut occupancy = vec![0.02f32; 64];
+        let mut labs = vec![0.0f32; 192];
+        for i in 0..32 {
+            occupancy[i] = 0.92;
+            labs[i * 3] = if i < 16 { 220.0 } else { 42.0 };
+            labs[i * 3 + 1] = 128.0;
+            labs[i * 3 + 2] = 128.0;
+        }
+        (occupancy, labs)
+    }
+
+    #[test]
+    fn rust_bitboard_computation_matches_visual_orientation_mapping() {
+        let (occupancy, labs) = fixture();
+        let (white, black) = compute_vision_bitboards_rust(
+            &occupancy, &labs, f32::NAN, f32::NAN, false
+        );
+        assert_eq!(white.count_ones(), 16);
+        assert_eq!(black.count_ones(), 16);
+        // visual 0 -> a8 in White orientation; visual 16 -> a6.
+        assert_ne!(white & (1u64 << 56), 0);
+        assert_ne!(black & (1u64 << 40), 0);
+
+        let (black_bottom_white, black_bottom_black) = compute_vision_bitboards_rust(
+            &occupancy, &labs, f32::NAN, f32::NAN, true
+        );
+        assert_eq!(black_bottom_white.count_ones(), 16);
+        assert_eq!(black_bottom_black.count_ones(), 16);
+        // Black orientation flips files, but not visual row-to-rank mapping.
+        assert_ne!(black_bottom_white & (1u64 << 63), 0);
+        assert_ne!(black_bottom_black & (1u64 << 47), 0);
+    }
+
+    #[test]
+    fn rust_bitboard_computation_rejects_non_finite_and_unseparated_frames() {
+        let (mut occupancy, labs) = fixture();
+        occupancy[0] = f32::NAN;
+        assert_eq!(compute_vision_bitboards_rust(&occupancy, &labs, f32::NAN, f32::NAN, false), (0, 0));
+        let flat = vec![0.4f32; 64];
+        assert_eq!(compute_vision_bitboards_rust(&flat, &labs, f32::NAN, f32::NAN, false), (0, 0));
+    }
+}

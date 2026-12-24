@@ -327,6 +327,27 @@ internal object RustChessCore {
         }
     }
 
+    /**
+     * Runs occupancy ranking, army clustering and orientation mapping in one Rust call.
+     * Returns [whiteBitboard, blackBitboard], or null when native code is unavailable.
+     */
+    fun computeVisionBitboards(
+        occupancyScores: FloatArray,
+        fillLabs: FloatArray,
+        calibratedWhiteL: Float,
+        calibratedBlackL: Float,
+        blackOrientation: Boolean
+    ): LongArray? {
+        if (!available || occupancyScores.size != 64 || fillLabs.size != 192) return null
+        return try {
+            nativeComputeVisionBitboards(
+                occupancyScores, fillLabs, calibratedWhiteL, calibratedBlackL, blackOrientation
+            ).takeIf { it.size == 2 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun classifyTwoArmyColors(
         fillLabs: FloatArray,
         occupiedIndices: IntArray,
@@ -666,6 +687,15 @@ internal object RustChessCore {
         arrowMask: BooleanArray, whiteBitboard: Long, blackBitboard: Long, occupiedBitboard: Long,
         blackOrientation: Boolean, maskAllowed: Boolean
     ): FloatArray
+
+    @JvmStatic
+    private external fun nativeComputeVisionBitboards(
+        occupancyScores: FloatArray,
+        fillLabs: FloatArray,
+        calibratedWhiteL: Float,
+        calibratedBlackL: Float,
+        blackOrientation: Boolean
+    ): LongArray
 
     @JvmStatic
     private external fun nativeClassifyTwoArmyColors(
