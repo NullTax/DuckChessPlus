@@ -813,6 +813,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         latestFrameTimestampNs = 0L
         lastProcessedLiveFrameSequence = captureFrameSequence
         RustChessCore.resetLiveObservationGate()
+        liveReconciliationWatchdog.reset()
+        missedVisualChangeLatched = false
+        overlayBaselineRefreshSawMotion = false
         val buf = framePixelsBuffer
         if (buf.isNotEmpty()) {
             buf.fill(0)
@@ -944,7 +947,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             val reader = imageReader ?: return
             val now = System.currentTimeMillis()
-            if (liveReconciliationWatchdog.isActive && !pendingSync) {
+            if (liveReconciliationWatchdog.isActive && !pendingSync && !modalOccludedActive) {
                 if (noteUnresolvedLiveObservation(now, "fresh-frame watchdog")) {
                     nextDelay = 40L
                     return
@@ -1336,6 +1339,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun enterModalOccludedState(curThumb: IntArray?) {
         modalOccludedActive = true
+        liveReconciliationWatchdog.reset()
+        missedVisualChangeLatched = false
+        overlayBaselineRefreshSawMotion = false
         engineReqGen.incrementAndGet()
         stockfish.stopCurrentSearch()
         currentSuggestions = emptyList()
@@ -2173,8 +2179,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val visualDelta = trustedThumb?.let {
                     maxSquareDiff48(it, curThumb, currentArrowMask)
                 } ?: 0f
-                if (trustedThumb != null &&
-                    !LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(visualDelta)
+                if (overlayBaselineRefreshSawMotion ||
+                    (trustedThumb != null &&
+                        !LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(visualDelta))
                 ) {
                     missedVisualChangeLatched = true
                 }
