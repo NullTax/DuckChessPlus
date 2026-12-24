@@ -1,6 +1,7 @@
 package com.duckchess.live.vision
 
 import android.graphics.Bitmap
+import android.media.Image
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -34,6 +35,37 @@ internal object BoardPresenceSentinel {
                 val sourceX = ((x + 0.5f) * bitmap.width / SAMPLE_SIZE).toInt()
                     .coerceIn(0, bitmap.width - 1)
                 samplePixels[y * SAMPLE_SIZE + x] = bitmap.getPixel(sourceX, sourceY)
+            }
+        }
+        return containsAlternatingBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
+    }
+
+    @Synchronized
+    fun mightContainBoard(image: Image): Boolean {
+        if (image.width < 160 || image.height < 160) return false
+        val planes = image.planes
+        if (planes.isEmpty()) return false
+        val plane = planes[0]
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        if (pixelStride < 3 || rowStride <= 0) return false
+        val buffer = plane.buffer.duplicate()
+        val base = buffer.position()
+        val limit = buffer.limit()
+        for (y in 0 until SAMPLE_SIZE) {
+            val sourceY = ((y + 0.5f) * image.height / SAMPLE_SIZE).toInt()
+                .coerceIn(0, image.height - 1)
+            for (x in 0 until SAMPLE_SIZE) {
+                val sourceX = ((x + 0.5f) * image.width / SAMPLE_SIZE).toInt()
+                    .coerceIn(0, image.width - 1)
+                val offset = base + sourceY * rowStride + sourceX * pixelStride
+                if (offset < base || offset + 2 >= limit) return false
+                val first = buffer.get(offset).toInt() and 0xff
+                val second = buffer.get(offset + 1).toInt() and 0xff
+                val third = buffer.get(offset + 2).toInt() and 0xff
+                // Channel order is immaterial to the RGB-distance checkerboard score.
+                samplePixels[y * SAMPLE_SIZE + x] =
+                    (0xff shl 24) or (first shl 16) or (second shl 8) or third
             }
         }
         return containsAlternatingBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
