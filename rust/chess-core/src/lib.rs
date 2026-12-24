@@ -213,6 +213,7 @@ impl UnclearProtectionState {
         }
         if self.candidate_count >= 3 {
             self.active = false;
+            self.waiting_for_clear = true;
             self.started_at_ms = 0;
             self.candidate_board.clear();
             self.candidate_count = 0;
@@ -240,7 +241,11 @@ mod unclear_protection_tests {
         assert_eq!(state.observe(1, 140, START_BOARD, START_BOARD, false, 0.99, &squares), -2);
         assert_eq!(state.observe(2, 160, START_BOARD, START_BOARD, false, 0.99, &squares), 1);
         assert_eq!(state.observe(3, 180, START_BOARD, START_BOARD, false, 0.99, &squares), 2);
-        assert_eq!(state.start(200), 1);
+        assert_eq!(state.start(200), 4);
+        assert_eq!(state.observe(4, 220, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
+        assert_eq!(state.observe(5, 240, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
+        assert_eq!(state.observe(6, 260, START_BOARD, START_BOARD, false, 0.99, &squares), 0);
+        assert_eq!(state.start(280), 1);
     }
 
     #[test]
