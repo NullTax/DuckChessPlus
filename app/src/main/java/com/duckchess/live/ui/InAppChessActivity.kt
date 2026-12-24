@@ -1760,6 +1760,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             trustedBoard, orientation = vision.orientation
         )
         if (fused == null || !fused.contentEquals(parsed.board)) {
+            if (!parsed.board.contentEquals(trustedBoard)) invalidateStaleBoardAnalysis()
             forceSyncConsensus.reset()
             LiveStateRepository.update { it.copy(statusMessage = "Force sync: recognizers disagree or a square is uncertain…") }
             return false
@@ -1906,6 +1907,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             syncTrustedBoard, orientation = vision.orientation
         )
         if (syncFusion == null || !syncFusion.contentEquals(recognizedPosition.board)) {
+            if (!recognizedPosition.board.contentEquals(syncTrustedBoard)) invalidateStaleBoardAnalysis()
             if (isManualUserSync && wasSynced) {
                 retainTrustedPositionAfterForceSyncFailure("Force sync rejected: recognizers disagree or a square is uncertain — keeping the last trusted position", norm)
             } else {
@@ -1983,6 +1985,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             }
 
             if (!synced) {
+                if (wasSynced && obsPos != null && !obsPos.board.contentEquals(syncTrustedBoard)) {
+                    invalidateStaleBoardAnalysis()
+                }
                 if (isManualUserSync && wasSynced) {
                     retainTrustedPositionAfterForceSyncFailure(
                         "Force sync couldn't reconcile this position — keeping the last trusted position",
