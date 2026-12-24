@@ -426,6 +426,8 @@ class StockfishUciEngine(private val context: Context) {
             }
         }
         activeBackendStatus = when {
+            selectedMode == "full" && nativeFailed ->
+                "${nativeFailureSummary()} · WASM fallback unavailable"
             selectedMode == "full" && nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
                 "Full is in the APK but Android did not extract it · reinstall v2.14"
             selectedMode == "full" && nativeFullRunnableAvailable ->
@@ -482,7 +484,8 @@ class StockfishUciEngine(private val context: Context) {
             detail.contains("permission denied") || detail.contains("eacces") || detail.contains("not readable/executable") -> "Full launch blocked"
             detail.contains("no executable") || detail.contains("binary does not exist") -> "Full binary missing"
             detail.contains("exec format") || detail.contains("wrong elf") || detail.contains("abi mismatch") -> "Full binary incompatible"
-            detail.contains("stream closed") || detail.contains("process exited") -> "Full process exited"
+            detail.contains("stream closed") -> "Full UCI stream closed"
+            detail.contains("process exited") -> "Full process exited"
             detail.contains("handshake") || detail.contains("ready") || detail.contains("deadline") -> "Full engine stalled"
             detail.contains("search") -> "Full search failed"
             detail.contains("launch") || detail.contains("could not be started") || detail.contains("cannot run program") -> "Full launch failed"
