@@ -27,6 +27,7 @@
 ### Changes
 - ChessTal-RS is queried for each recognized live board observation. Its grid-detection score is kept separate from per-square CNN confidence; changed-square evidence uses actual class probability and margin, with explicit a8..h1 to board-index mapping.
 - The same DuckFusion gate now protects both the floating Live Analyzer and the in-app Web Chess pipeline: opening sync, mid-game sync, alternate-orientation resync, force-sync samples, live observations, and automatic new-game resets all require trusted same-frame evidence before Stockfish can receive a new position.
+- Overlay arrow-mask pixels are mapped to board squares before fusion. Arrow-obscured squares cannot count as ChessTal agreement; they need very high direct Vision confidence, otherwise the board remains UNKNOWN until a clean frame arrives.
 - Changed-square confidence is checked against the currently trusted board. When ChessTal-RS is unavailable or its scan score is insufficient, DuckFusion uses a stricter primary-only confidence threshold.
 - The normal live-observation gate now requires three independent fresh frames for every changed position; the former two-frame fast path is removed.
 
