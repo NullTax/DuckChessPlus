@@ -50,7 +50,11 @@ object WirelessDebuggingController {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArraySet<(WirelessDebuggingStatus) -> Unit>()
     private val lock = Any()
+    private val autoReconnectRunnable = Runnable { attemptAutoReconnect() }
+    private val autoVerifyRunnable = Runnable { verifyHelper() }
 
+    @Volatile private var autoReconnectEnabled = false
+    @Volatile private var autoReconnectInFlight = false
     @Volatile private var appContext: Context? = null
     @Volatile private var discovery: WirelessAdbDiscovery? = null
     @Volatile private var current = WirelessDebuggingStatus()
@@ -73,6 +77,78 @@ object WirelessDebuggingController {
                 }
             }
         }
+        val storedKey = WirelessAdbKeyStore.load(app)
+        if (storedKey != null) {
+            storedKey.fill(0)
+            autoReconnectEnabled = true
+            mainHandler.removeCallbacks(autoReconnectRunnable)
+            mainHandler.post(autoReconnectRunnable)
+        }
+    }
+
+    private fun scheduleAutoReconnect(delayMs: Long = 3_000L) {
+        if (!autoReconnectEnabled) return
+        mainHandler.removeCallbacks(autoReconnectRunnable)
+        mainHandler.postDelayed(autoReconnectRunnable, delayMs.coerceIn(1_000L, 30_000L))
+    }
+
+    private fun attemptAutoReconnect() {
+        val context = appContext ?: return
+        if (!autoReconnectEnabled || autoReconnectInFlight ||
+            current.phase == DebuggingPhase.DISCOVERING_PAIRING ||
+            current.phase == DebuggingPhase.WAITING_FOR_CODE ||
+            current.phase == DebuggingPhase.PAIRING
+        ) return
+        val key = WirelessAdbKeyStore.load(context)
+        if (key == null) {
+            autoReconnectEnabled = false
+            publish(phase = DebuggingPhase.IDLE, paired = false,
+                message = "This device has not been paired yet. Pair once to enable automatic reconnection.")
+            return
+        }
+        key.fill(0)
+        if (current.phase == DebuggingPhase.HELPER_RUNNING && helperPort != null && helperToken != null) {
+            mainHandler.removeCallbacks(autoVerifyRunnable)
+            mainHandler.post(autoVerifyRunnable)
+            return
+        }
+        autoReconnectInFlight = true
+        publish(
+            phase = DebuggingPhase.DISCOVERING_CONNECT,
+            paired = true,
+            message = "Looking for this device's existing Wireless Debugging connection…"
+        )
+        discovery?.startConnectDiscovery(
+            onPort = { port ->
+                if (!autoReconnectEnabled) return@startConnectDiscovery
+                autoReconnectInFlight = false
+                discovery?.stopConnectDiscovery()
+                connectPort = port
+                pendingHelperStart = true
+                publish(
+                    phase = DebuggingPhase.STARTING_HELPER,
+                    paired = true,
+                    connectPort = port,
+                    message = "Existing pairing found. Reconnecting and starting the helper…"
+                )
+                launchHelper(context, port)
+            },
+            onError = { error ->
+                autoReconnectInFlight = false
+                if (!autoReconnectEnabled) return@startConnectDiscovery
+                publish(
+                    phase = DebuggingPhase.ERROR,
+                    paired = true,
+                    connectPort = null,
+                    helperPid = null,
+                    helperUid = null,
+                    helperOomAdj = null,
+                    helperAppAlive = null,
+                    message = "Wireless Debugging is unavailable. Enable it in Developer Options; DuckChess+ will reconnect automatically. $error"
+                )
+                scheduleAutoReconnect()
+            }
+        )
     }
 
     fun status(): WirelessDebuggingStatus = current
@@ -204,12 +280,17 @@ object WirelessDebuggingController {
                 if (result == "OK") {
                     discovery?.stopPairingDiscovery()
                     pairingPort = null
+                    autoReconnectEnabled = true
                     publish(
                         phase = DebuggingPhase.PAIRED,
                         paired = true,
                         pairingPort = null,
-                        message = "Pairing handshake completed. Tap “Connect & start helper” to confirm TLS authentication, launch the helper, then verify both process values."
+                        message = "Pairing completed. Returning to DuckChess+ and connecting with the saved authorization."
                     )
+                    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                    launch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    try { if (launch != null) context.startActivity(launch) } catch (_: Throwable) { }
+                    mainHandler.post { connectAndStartHelper() }
                 } else {
                     publish(
                         phase = DebuggingPhase.ERROR,
@@ -294,6 +375,7 @@ object WirelessDebuggingController {
                         phase = DebuggingPhase.ERROR,
                         message = "Helper launch was not verified. ${result.removePrefix("ERR:").take(220)} ${stdout.takeLast(180)}"
                     )
+                    scheduleAutoReconnect()
                 }
                 return@thread
             }
@@ -320,8 +402,12 @@ object WirelessDebuggingController {
                     helperOomAdj = helperOom,
                     appPid = appPid ?: Process.myPid(),
                     appOomAdj = appOom,
-                    message = "Detached helper started. Tap “Verify processes” to re-read live OOM values."
+                    message = "Detached helper started. Verifying the helper automatically…"
                 )
+                if (autoReconnectEnabled) {
+                    mainHandler.removeCallbacks(autoVerifyRunnable)
+                    mainHandler.postDelayed(autoVerifyRunnable, 250L)
+                }
             }
         }
     }
@@ -349,7 +435,15 @@ object WirelessDebuggingController {
             val fields = response?.split('|')
             if (fields == null || fields.size != 7 || fields[0] != "OK") {
                 mainHandler.post {
-                    publish(phase = DebuggingPhase.ERROR, message = "Helper did not answer the authenticated loopback check. It may have exited or been killed.")
+                    helperPort = null
+                    helperToken = null
+                    helperPid = null
+                    publish(
+                        phase = DebuggingPhase.ERROR,
+                        paired = current.paired,
+                        message = "Helper verification failed. Reconnecting with the existing pairing authorization…"
+                    )
+                    if (autoReconnectEnabled) scheduleAutoReconnect(1_500L)
                 }
                 return@thread
             }
@@ -370,11 +464,15 @@ object WirelessDebuggingController {
                     appOomAdj = appOom,
                     helperAppAlive = appAlive,
                     message = if (helperOom == -1000) {
-                        "Verified: detached shell helper is at oom_score_adj=-1000. The main app process is measured separately and is not changed."
+                        "Connected and verified. Detached helper is responding at oom_score_adj=-1000."
                     } else {
                         "Helper is responding, but its actual oom_score_adj is ${helperOom ?: "unreadable"}; -1000 was not verified."
                     }
                 )
+                if (autoReconnectEnabled) {
+                    mainHandler.removeCallbacks(autoVerifyRunnable)
+                    mainHandler.postDelayed(autoVerifyRunnable, 15_000L)
+                }
             }
         }
     }
@@ -416,6 +514,10 @@ object WirelessDebuggingController {
     fun disconnect() {
         WirelessDebuggingPairingCoordinator.stop()
         discovery?.stopAll()
+        autoReconnectEnabled = false
+        autoReconnectInFlight = false
+        mainHandler.removeCallbacks(autoReconnectRunnable)
+        mainHandler.removeCallbacks(autoVerifyRunnable)
         pendingCode = null
         pairingPort = null
         connectPort = null
