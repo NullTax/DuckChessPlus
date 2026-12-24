@@ -9,6 +9,25 @@ import org.junit.Test
 
 class LiveFramePacingTest {
     @Test
+    fun deepIdleDecodesOnlyAtTheProbeIntervalAndImmediatelyWhenSyncIsPending() {
+        assertTrue(LiveFramePacing.shouldDecodeFrame(false, false, 1_000L, 0L))
+        assertFalse(LiveFramePacing.shouldDecodeFrame(false, false, 1_999L, 1_000L))
+        assertTrue(LiveFramePacing.shouldDecodeFrame(false, false, 2_000L, 1_000L))
+        assertTrue(LiveFramePacing.shouldDecodeFrame(true, false, 1_100L, 1_000L))
+        assertTrue(LiveFramePacing.shouldDecodeFrame(false, true, 1_100L, 1_000L))
+        assertEquals(500L, LiveFramePacing.idleProbeDelayMs(1_500L, 1_000L))
+        assertEquals(80L, LiveFramePacing.idleProbeDelayMs(2_500L, 1_000L))
+    }
+
+    @Test
+    fun hudDragAndItsQuietWindowPauseRecognitionWithoutChangingEngineSettings() {
+        assertTrue(LiveFramePacing.shouldPauseForHudDrag(true, 1_000L, 0L))
+        assertTrue(LiveFramePacing.shouldPauseForHudDrag(false, 1_000L, 1_450L))
+        assertFalse(LiveFramePacing.shouldPauseForHudDrag(false, 1_450L, 1_450L))
+        assertFalse(LiveFramePacing.shouldPauseForHudDrag(false, 2_000L, 1_450L))
+    }
+
+    @Test
     fun throttledFinalFrameStaysPendingUntilRecognized() {
         assertTrue(LiveFramePacing.hasUnprocessedFrame(8L, 7L))
         assertEquals(10L, LiveFramePacing.remainingGapMs(1010L, 1000L, false))
