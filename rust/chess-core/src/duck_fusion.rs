@@ -131,7 +131,10 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFuseBoa
             env.get_float_array_region(&secondary_margins, 0, &mut class_margin).is_err() {
             return std::ptr::null_mut();
         }
-        let masked: Vec<bool> = masked_raw.iter().map(|value| *value != 0).collect();
+        let mut masked = [false; 64];
+        for (index, value) in masked_raw.iter().enumerate() {
+            masked[index] = *value != 0;
+        }
         fuse(trusted.as_bytes(), primary.as_bytes(),
             Some((secondary.as_bytes(), &class_confidence, &class_margin, &masked)),
             &confidences, overall_confidence, secondary_score, black_orientation == JNI_TRUE)
@@ -148,8 +151,8 @@ mod tests {
     fn changed_board() -> Vec<u8> {
         let mut moved = board(); moved[12] = b'.'; moved[28] = b'P'; moved
     }
-    fn secondary_scores() -> (Vec<f32>, Vec<f32>, Vec<bool>) {
-        (vec![0.90; 64], vec![0.35; 64], vec![false; 64])
+    fn secondary_scores() -> (Vec<f32>, Vec<f32>, [bool; 64]) {
+        (vec![0.90; 64], vec![0.35; 64], [false; 64])
     }
 
     #[test]
