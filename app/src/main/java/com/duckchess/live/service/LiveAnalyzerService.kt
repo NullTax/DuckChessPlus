@@ -555,14 +555,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (prev?.unclearProtectionEnabled != settings.unclearProtectionEnabled &&
             !settings.unclearProtectionEnabled
         ) {
-            // OFF is an immediate hard boundary for the Rust verification session.
+            // Publish OFF synchronously so even the frame currently being processed
+            // cannot enter another deep-verification pass.
+            unclearProtectionActive = false
+            mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
+            mainHandler.post { boardOverlayView?.setArrowsSuppressed(false) }
+            // Reset Rust-owned session/cooldown state on the serialized capture worker.
             captureHandler?.post {
-                unclearProtectionActive = false
                 needsFollowUpCheck = false
                 RustChessCore.resetUnclearProtection()
                 liveReconciliationWatchdog.reset()
-                mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
-                mainHandler.post { boardOverlayView?.setArrowsSuppressed(false) }
             }
         }
 
