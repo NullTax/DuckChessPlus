@@ -182,6 +182,138 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetLi
     gate.reset();
 }
 
+
+#[derive(Default, Clone, Copy)]
+struct NativeEngineRecoveryState {
+    failure_count: u32,
+    retry_at_ms: i64,
+}
+
+fn native_engine_recovery_states() -> &'static Mutex<HashMap<i64, NativeEngineRecoveryState>> {
+    static STATES: OnceLock<Mutex<HashMap<i64, NativeEngineRecoveryState>>> = OnceLock::new();
+    STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn native_engine_retry_delay_ms(failure_count: u32) -> i64 {
+    let exponent = failure_count.saturating_sub(1).min(5);
+    (1_000i64.saturating_mul(1i64 << exponent)).min(30_000)
+}
+
+fn record_native_engine_failure(state: &mut NativeEngineRecoveryState, now_elapsed_ms: i64) -> (u32, i64) {
+    state.failure_count = state.failure_count.saturating_add(1).min(6);
+    let delay_ms = native_engine_retry_delay_ms(state.failure_count);
+    state.retry_at_ms = now_elapsed_ms.saturating_add(delay_ms);
+    (state.failure_count, state.retry_at_ms)
+}
+
+fn compute_native_engine_resource_profile(
+    total_ram_mb: i32,
+    available_ram_mb: i32,
+    available_cores: i32,
+    low_memory: bool,
+    power_save: bool,
+    thermal_status: i32,
+) -> (i32, i32) {
+    let total = total_ram_mb.max(512);
+    let available = if available_ram_mb > 0 { available_ram_mb } else { total };
+    let cores = available_cores.clamp(1, 16);
+
+    // Preserve headroom for Android capture, Rust vision, and the overlay.
+    let mut threads = cores.min(4);
+    if low_memory || power_save { threads = threads.min(2); }
+    if thermal_status >= 2 { threads = threads.min(3); }
+    if thermal_status >= 3 { threads = threads.min(2); }
+    if thermal_status >= 4 { threads = 1; }
+
+    let mut max_hash_mb = if total <= 4_096 { 384 }
+        else if total <= 6_144 { 512 }
+        else if total <= 8_192 { 768 }
+        else { 1_024 };
+    if low_memory { max_hash_mb = max_hash_mb.min(256); }
+    if power_save { max_hash_mb = max_hash_mb.min(384); }
+    if thermal_status >= 3 { max_hash_mb = max_hash_mb.min(512); }
+    if thermal_status >= 4 { max_hash_mb = max_hash_mb.min(384); }
+
+    let total_reserve_mb = 512.max(total / 4);
+    let free_reserve_mb = 384.max(total / 8);
+    let physical_ceiling = (total - total_reserve_mb)
+        .min(available - free_reserve_mb).max(32).min(max_hash_mb);
+
+    let mut ram_fraction = 0.30f32;
+    if low_memory { ram_fraction = ram_fraction.min(0.16); }
+    if power_save { ram_fraction = ram_fraction.min(0.22); }
+    if thermal_status >= 2 { ram_fraction = ram_fraction.min(0.24); }
+    if thermal_status >= 3 { ram_fraction = ram_fraction.min(0.18); }
+    if thermal_status >= 4 { ram_fraction = ram_fraction.min(0.12); }
+    let target_hash_mb = (total as f32 * ram_fraction) as i32;
+    let hash_mb = ((target_hash_mb / 64) * 64).max(32).min(physical_ceiling);
+    (threads, hash_mb)
+}
+
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRecordEngineRecoveryFailure(
+    mut env: JNIEnv<'_>, _class: JClass, session_id: jlong, now_elapsed_ms: jlong,
+) -> jlongArray {
+    if session_id <= 0 || now_elapsed_ms < 0 { return std::ptr::null_mut(); }
+    let (count, retry_at) = {
+        let mut states = native_engine_recovery_states().lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        record_native_engine_failure(states.entry(session_id).or_default(), now_elapsed_ms)
+    };
+    let values = [count as jlong, retry_at as jlong];
+    let output = match env.new_long_array(2) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
+    if env.set_long_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeShouldRetryEngine(
+    _env: JNIEnv<'_>, _class: JClass, session_id: jlong, now_elapsed_ms: jlong,
+) -> jboolean {
+    if session_id <= 0 || now_elapsed_ms < 0 { return JNI_FALSE; }
+    let states = native_engine_recovery_states().lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match states.get(&session_id) {
+        Some(state) if now_elapsed_ms < state.retry_at_ms => JNI_FALSE,
+        _ => JNI_TRUE,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRemainingEngineRetryMs(
+    _env: JNIEnv<'_>, _class: JClass, session_id: jlong, now_elapsed_ms: jlong,
+) -> jlong {
+    if session_id <= 0 || now_elapsed_ms < 0 { return 0; }
+    let states = native_engine_recovery_states().lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    states.get(&session_id).map(|s| s.retry_at_ms.saturating_sub(now_elapsed_ms).max(0)).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetEngineRecovery(
+    _env: JNIEnv<'_>, _class: JClass, session_id: jlong,
+) {
+    if session_id <= 0 { return; }
+    native_engine_recovery_states().lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&session_id);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeComputeEngineResourceProfile(
+    mut env: JNIEnv<'_>, _class: JClass, total_ram_mb: jint, available_ram_mb: jint,
+    available_cores: jint, low_memory: jboolean, power_save: jboolean, thermal_status: jint,
+) -> jintArray {
+    let (threads, hash_mb) = compute_native_engine_resource_profile(
+        total_ram_mb, available_ram_mb, available_cores, low_memory == JNI_TRUE,
+        power_save == JNI_TRUE, thermal_status,
+    );
+    let values = [threads as jint, hash_mb as jint];
+    let output = match env.new_int_array(2) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
+    if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
+}
+
 fn live_transition_has_no_material_gain(current: &[u8], observed: &[u8]) -> bool {
     if current.len() != 64 || observed.len() != 64 { return false; }
     let (mut cw, mut cb, mut ow, mut ob) = (0usize, 0usize, 0usize, 0usize);
@@ -3200,6 +3332,39 @@ mod tests {
             assert_eq!(result[1+vis],b'.' as u8 as f32);
             assert!((result[1+64+vis]-0.8).abs()<1e-6);
         }
+    }
+
+
+    #[test]
+    fn native_engine_recovery_backoff_is_bounded_and_session_state_is_independent() {
+        let mut first = NativeEngineRecoveryState::default();
+        let mut second = NativeEngineRecoveryState::default();
+        assert_eq!(record_native_engine_failure(&mut first, 10_000), (1, 11_000));
+        assert_eq!(record_native_engine_failure(&mut first, 20_000), (2, 22_000));
+        assert_eq!(record_native_engine_failure(&mut first, 30_000), (3, 34_000));
+        assert_eq!(record_native_engine_failure(&mut first, 40_000), (4, 48_000));
+        assert_eq!(record_native_engine_failure(&mut first, 50_000), (5, 66_000));
+        assert_eq!(record_native_engine_failure(&mut first, 70_000), (6, 100_000));
+        assert_eq!(record_native_engine_failure(&mut first, 110_000), (6, 140_000));
+        assert_eq!(record_native_engine_failure(&mut second, 5_000), (1, 6_000));
+        assert_eq!(second.failure_count, 1);
+        assert_eq!(first.failure_count, 6);
+    }
+
+    #[test]
+    fn native_engine_resource_profile_respects_device_pressure() {
+        let normal = compute_native_engine_resource_profile(4_096, 3_000, 8, false, false, 0);
+        assert_eq!(normal.0, 4);
+        assert!(normal.1 <= 384 && normal.1 >= 32);
+        let low = compute_native_engine_resource_profile(4_096, 900, 8, true, false, 0);
+        assert!(low.0 <= 2 && low.1 <= 256);
+        let saver = compute_native_engine_resource_profile(8_192, 6_000, 8, false, true, 0);
+        assert!(saver.0 <= 2 && saver.1 <= 384);
+        let severe = compute_native_engine_resource_profile(8_192, 6_000, 8, false, false, 3);
+        assert!(severe.0 <= 2 && severe.1 <= 512);
+        let critical = compute_native_engine_resource_profile(8_192, 6_000, 8, false, false, 4);
+        assert_eq!(critical.0, 1);
+        assert!(critical.1 <= 384);
     }
 
 }
