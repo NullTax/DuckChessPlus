@@ -236,7 +236,7 @@ mod unclear_protection_tests {
         let mut state = UnclearProtectionState::default();
         assert_eq!(state.start(10), 1);
         assert_eq!(state.observe(1, 20, START_BOARD, START_BOARD, false, 0.70), 1);
-        assert_eq!(state.observe(2, 30, ".................................................................", false, 0.99), 1);
+        assert_eq!(state.observe(2, 30, "................................................................", false, 0.99), 1);
         assert_eq!(state.observe(3, 40, START_BOARD, START_BOARD, false, 0.99), 1);
         assert_eq!(state.candidate_count, 1);
     }
