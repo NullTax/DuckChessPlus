@@ -179,8 +179,10 @@ mod live_confirmation_policy_tests {
     fn low_confidence_move_keeps_three_frame_requirement() {
         let (current, observed) = move_fixture();
         let mut confidences = vec![0.98f32; 64];
-        confidences[12] = 0.80;
-        confidences[28] = 0.80;
+        // Board-square indices 12 and 28 map to visual-frame indices 52 and 36
+        // when White is at the bottom (the orientation used by this fixture).
+        confidences[52] = 0.80;
+        confidences[36] = 0.80;
         let result = live_confirmation_requirements(&current, &observed, &confidences, 0.97, false).unwrap();
         assert_eq!(result.2, 3);
     }
