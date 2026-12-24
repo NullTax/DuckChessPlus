@@ -66,11 +66,13 @@ fn board_presence_state() -> &'static Mutex<BoardPresenceState> {
     STATE.get_or_init(|| Mutex::new(BoardPresenceState::default()))
 }
 
-pub(crate) fn set_board_presence(present: bool, now_ms: i64) -> BoardPresenceSnapshot {
-    board_presence_state()
+pub(crate) fn set_board_presence(present: bool, now_ms: i64) -> bool {
+    let mut state = board_presence_state()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .update(present, now_ms)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let was_present = state.snapshot().present;
+    let next = state.update(present, now_ms);
+    was_present != next.present
 }
 
 pub(crate) fn board_presence_is_fresh(now_ms: i64, max_age_ms: i64) -> bool {
