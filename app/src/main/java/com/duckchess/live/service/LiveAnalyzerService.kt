@@ -1441,6 +1441,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
      */
     private fun noteUnresolvedLiveObservation(nowMs: Long, reason: String): Boolean {
         needsFollowUpCheck = true
+        if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+            suppressOverlayArrowsForCleanRead()
+        }
         if (liveReconciliationWatchdog.noteUnresolved(nowMs)) {
             requestCompositorNudge()
         }
@@ -1452,9 +1455,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
             "DuckChessLive",
             "Unresolved board observation for ${ageMs}ms ($reason); escalating to clean sync"
         )
-        if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
-            suppressOverlayArrowsForCleanRead()
-        }
         triggerCleanSync(130L)
         return true
     }
@@ -1904,9 +1904,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
             frameSequence, lastProcessedLiveFrameSequence
         )
         val processingStartedNs = System.nanoTime()
-        val norm = detectedNormRect ?: return
-        val region = currentRegionForFrame(bmp.width, bmp.height) ?: return
-        if (region.size < 64) return
+        val norm = detectedNormRect ?: run {
+            noteUnresolvedLiveObservation(nowMs, "missing trusted board rectangle")
+            return
+        }
+        val region = currentRegionForFrame(bmp.width, bmp.height) ?: run {
+            noteUnresolvedLiveObservation(nowMs, "missing current board region")
+            return
+        }
+        if (region.size < 64) {
+            noteUnresolvedLiveObservation(nowMs, "invalid current board region size")
+            return
+        }
         lastProcessedLiveFrameSequence = frameSequence
         lastHeartbeatMs = nowMs
 
@@ -2106,11 +2115,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 suppressOverlayArrowsForCleanRead()
                 return
             }
-            if (arrowsTemporarilySuppressed && !missedVisualChangeLatched) {
-                restoreSuppressedArrowsIfUnchanged()
-                overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
-                overlayBaselineRefreshSawMotion = false
-            }
             if (nowMs - premoveQueuedSinceMs < 350L) {
                 needsFollowUpCheck = true
                 noteUnresolvedLiveObservation(nowMs, "premove preview settling")
@@ -2118,6 +2122,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 needsFollowUpCheck = false
                 if (!missedVisualChangeLatched) {
                     liveReconciliationWatchdog.reset()
+                    if (arrowsTemporarilySuppressed) {
+                        restoreSuppressedArrowsIfUnchanged()
+                        overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
+                        overlayBaselineRefreshSawMotion = false
+                    }
                     setLastEvaluatedThumb(curThumb)
                 }
             }
@@ -2159,11 +2168,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 pendingConfirmFen = null
                 rejectedWithArrowsCount = 0
                 consecutiveRejectedLiveFrames = 0
-                if (arrowsTemporarilySuppressed && !missedVisualChangeLatched) {
-                    restoreSuppressedArrowsIfUnchanged()
-                    overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
-                    overlayBaselineRefreshSawMotion = false
-                }
                 if (nowMs - premoveQueuedSinceMs < 350L) {
                     needsFollowUpCheck = true
                     noteUnresolvedLiveObservation(nowMs, "occupancy premove preview settling")
@@ -2171,6 +2175,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     needsFollowUpCheck = false
                     if (!missedVisualChangeLatched) {
                         liveReconciliationWatchdog.reset()
+                        if (arrowsTemporarilySuppressed) {
+                            restoreSuppressedArrowsIfUnchanged()
+                            overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
+                            overlayBaselineRefreshSawMotion = false
+                        }
                         setLastEvaluatedThumb(curThumb)
                     }
                 }
