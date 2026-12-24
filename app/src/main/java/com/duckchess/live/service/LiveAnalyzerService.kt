@@ -2050,8 +2050,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
         } else null
         if (unclearProtectionActive && (deepDetectedRegion == null || deepDetectedRegion.size < 80)) {
+            // No independently detected board means there is nothing to protect. Do not
+            // reinterpret an empty/unrelated screen as an unclear chess position.
             clearBoardPresenceGate()
-            noteUnresolvedLiveObservation(nowMs, "Unclear Protection could not verify full-board boundaries")
             return
         }
         if (deepDetectedRegion != null) {
@@ -2062,6 +2063,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 (deepDetectedRegion.left + deepDetectedRegion.size).toFloat() / bmp.width,
                 (deepDetectedRegion.top + deepDetectedRegion.size).toFloat() / bmp.height
             )
+            markBoardPresenceConfirmed(nowMs)
         }
         val norm = detectedNormRect ?: run {
             noteUnresolvedLiveObservation(nowMs, "missing trusted board rectangle")
@@ -2073,7 +2075,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
         if (region.size < 64) {
             clearBoardPresenceGate()
-            noteUnresolvedLiveObservation(nowMs, "invalid current board region size")
             return
         }
         lastProcessedLiveFrameSequence = frameSequence
@@ -2087,10 +2088,25 @@ class LiveAnalyzerService : Service(), SettingsListener {
         liveFrameVerifyCounter++
         if (unclearProtectionActive || liveFrameVerifyCounter % 8 == 0) {
             if (!BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, region)) {
-                boardPresenceConfirmedAtMs = 0L
-                cachedDetectedRegion = null
-                if (unclearProtectionActive) {
-                    noteUnresolvedLiveObservation(nowMs, "Unclear Protection detected a board-boundary mismatch")
+                // Re-run whole-frame board location only on a failed cached-region check.
+                // A positive fresh region can enter Unclear Protection; no region means
+                // no chessboard and must never activate the expensive verification mode.
+                val freshRegion = deepDetectedRegion
+                    ?: BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
+                if (freshRegion == null || freshRegion.size < 80) {
+                    clearBoardPresenceGate()
+                    return
+                }
+                cachedDetectedRegion = freshRegion
+                detectedNormRect = NormalizedRect(
+                    freshRegion.left.toFloat() / bmp.width,
+                    freshRegion.top.toFloat() / bmp.height,
+                    (freshRegion.left + freshRegion.size).toFloat() / bmp.width,
+                    (freshRegion.top + freshRegion.size).toFloat() / bmp.height
+                )
+                markBoardPresenceConfirmed(nowMs)
+                if (lastAppliedSettings?.unclearProtectionEnabled == true) {
+                    noteUnresolvedLiveObservation(nowMs, "board-boundary mismatch on a freshly detected board")
                 } else {
                     triggerCleanSync(130L)
                 }
