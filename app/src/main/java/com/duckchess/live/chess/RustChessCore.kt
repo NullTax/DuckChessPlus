@@ -162,7 +162,7 @@ object RustChessCore {
     private var fallbackCandidateTimestampNs = 0L
 
     @Synchronized
-    fun evaluateLiveObservation(
+    internal fun evaluateLiveObservation(
         frameSequence: Long,
         captureTimestampNs: Long,
         currentBoard: CharArray,
@@ -442,7 +442,7 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
-    fun chessTalScan(argb: IntArray, width: Int, height: Int, rotateForWhiteBottom: Boolean): ChessTalScanResult? {
+    internal fun chessTalScan(argb: IntArray, width: Int, height: Int, rotateForWhiteBottom: Boolean): ChessTalScanResult? {
         if (!available || width < 160 || height < 160 ||
             width.toLong() * height.toLong() != argb.size.toLong()) return null
         return try {
@@ -621,7 +621,7 @@ object RustChessCore {
     }
 
     /** Rust-first structural board repair; the vision engine keeps a Kotlin fallback. */
-    fun repairLegalVisualBoard(
+    internal fun repairLegalVisualBoard(
         board: CharArray,
         costs: FloatArray,
         fillLabs: FloatArray,
@@ -703,7 +703,7 @@ object RustChessCore {
         }
     }
 
-    fun extractAllSignaturesBatch(
+    internal fun extractAllSignaturesBatch(
         canonical: IntArray,
         arrowMask: BooleanArray?
     ): RustSignatureBatch? {
@@ -822,7 +822,7 @@ object RustChessCore {
     }
 
     @Synchronized
-    fun updatePieceMotionTracks(
+    internal fun updatePieceMotionTracks(
         sessionId: Long,
         currentSignatures: Array<FloatArray>,
         currentOccupancy: Long,
@@ -918,7 +918,7 @@ object RustChessCore {
         return if (byWhite) analysis.whiteAttacks else analysis.blackAttacks
     }
 
-    fun analyzePosition(board: CharArray): RustPositionAnalysis? {
+    internal fun analyzePosition(board: CharArray): RustPositionAnalysis? {
         if (!available || board.size != 64) return null
         return try {
             val result = nativeAnalyzePosition(board.concatToString())
