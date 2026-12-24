@@ -643,6 +643,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         val arrowView = BoardOverlayView(this).apply {
+            // The overlay window is now constrained to the display and laid out in-screen.
+            // Map capture-normalized board bounds directly into this actual Canvas viewport.
+            useLocalContainerBounds = true
             setScreenMetrics(realScreenW, realScreenH)
             onViewportChanged = { vw, vh ->
                 overlayViewportW = vw
@@ -656,8 +659,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
