@@ -287,7 +287,7 @@ mod tests {
         assert!(command.contains("com.duckchess.live.debug.DetachedHelper 12345"));
         assert!(command.contains("duckchessplus_debug_helper"));
         assert!(command.contains("old_pids=$(pidof duckchessplus_debug_helper"));
-        assert!(command.contains('kill -9 "$old_pid"'));
+        assert!(command.contains("kill -9 \"$old_pid\""));
         assert!(command.find("pidof duckchessplus_debug_helper").unwrap()
             < command.find("nohup app_process").unwrap());
         assert!(!command.contains("exec "));
