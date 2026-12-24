@@ -397,10 +397,10 @@ class StockfishUciEngine(private val context: Context) {
             }
             activeBackendStatus = when {
                 fullWasmAvailable -> "$levelLabel · Stockfish 19 Full · WASM · 1T/${wasmHashMb}MB"
-                selectedMode == "full" && nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
-                    "$levelLabel · Stockfish 19 Lite · WASM fallback · Full is in APK but not extracted · reinstall v2.14 · 1T/${wasmHashMb}MB"
-                selectedMode == "full" && nativeFailed && nativeFullRunnableAvailable ->
+                selectedMode == "full" && nativeFailed ->
                     "$levelLabel · Stockfish 19 Lite · WASM fallback · ${nativeFailureSummary()} · 1T/${wasmHashMb}MB"
+                selectedMode == "full" && nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · Full is in APK but not runnable · 1T/${wasmHashMb}MB"
                 selectedMode == "full" && nativeFullRunnableAvailable ->
                     "$levelLabel · Stockfish 19 Lite · WASM fallback · native Full is unavailable · 1T/${wasmHashMb}MB"
                 selectedMode == "full" ->
