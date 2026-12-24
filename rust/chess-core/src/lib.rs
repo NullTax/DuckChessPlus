@@ -4016,3 +4016,38 @@ mod highlighted_square_tests {
         assert_eq!(detect_highlighted_visual_pair_rust(&pixels,&[0u8;64]),None);
     }
 }
+
+#[cfg(test)]
+mod highlighted_rendering_regression_tests {
+    use super::*;
+
+    fn checkerboard(highlighted: &[usize]) -> Vec<i32> {
+        let mut pixels = vec![0i32; VISION_CANONICAL_PIXELS];
+        for y in 0..VISION_BOARD_SIZE {
+            for x in 0..VISION_BOARD_SIZE {
+                let visual = (y / VISION_STEP) * 8 + (x / VISION_STEP);
+                let color = if highlighted.contains(&visual) {
+                    0xfff7ec74u32
+                } else if ((y / VISION_STEP + x / VISION_STEP) & 1) == 0 {
+                    0xfff0d9b5u32
+                } else {
+                    0xffb58863u32
+                };
+                pixels[y * VISION_BOARD_SIZE + x] = color as i32;
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn synthetic_highlight_pair_is_recognized_in_visual_square_coordinates() {
+        let pixels = checkerboard(&[9, 11]);
+        assert_eq!(detect_highlighted_visual_pair_rust(&pixels, &[]), Some((9, 11, -1)));
+    }
+
+    #[test]
+    fn synthetic_single_square_highlight_is_preserved() {
+        let pixels = checkerboard(&[9]);
+        assert_eq!(detect_highlighted_visual_pair_rust(&pixels, &[]), Some((-1, -1, 9)));
+    }
+}
