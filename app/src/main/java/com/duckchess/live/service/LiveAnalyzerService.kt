@@ -207,8 +207,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile
     private var modalOccludedActive = false
 
-    @Volatile
-    private var hideOverlaysUntilMs = 0L
 
     @Volatile
     private var detectedNormRect: NormalizedRect? = null
@@ -557,10 +555,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (prev?.unclearProtectionEnabled != settings.unclearProtectionEnabled &&
             !settings.unclearProtectionEnabled
         ) {
+            // OFF is an immediate hard boundary for the Rust verification session.
             captureHandler?.post {
                 unclearProtectionActive = false
+                needsFollowUpCheck = false
                 RustChessCore.resetUnclearProtection()
                 liveReconciliationWatchdog.reset()
+                mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
+                mainHandler.post { boardOverlayView?.setArrowsSuppressed(false) }
             }
         }
 
@@ -1064,39 +1066,39 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     fun triggerCleanSync(delayMs: Long = 160L, manualUserRequest: Boolean = false) {
         val now = System.currentTimeMillis()
+        // Coalesce automatic recovery requests. Repeated uncertain frames must not
+        // restart the sync baseline or enqueue repeated overlay hide/show transitions.
+        if (pendingSync && !manualUserRequest) return
+
+        val alreadyPending = pendingSync
+        pendingSync = true
         syncRequestedAtMs = now
+        syncRequestedFrameSequence = latestFrameSequence
+        syncRequestedTimestampNs = latestFrameTimestampNs
+
         if (manualUserRequest) {
             forceSyncConsensus.reset()
             forceSyncStartedAtMs = now
             pendingManualSync = true
-            // Stop stale-position analysis immediately; it will restart only after the
-            // force-sync has produced and committed a stable, reconciled position.
+            // Stop stale-position search, but retain the last trusted arrows and HUD.
+            // The sync recognizer masks their known geometry instead of hiding windows.
             engineReqGen.incrementAndGet()
             stockfish.stopCurrentSearch()
-            currentSuggestions = emptyList()
-            // The overlay is about to be hidden for a clean sync frame; no old-arrow
-            // mask should be carried into the newly exposed board capture.
-            clearArrowCaptureMaskForHiddenOverlay()
             LiveStateRepository.update {
-                it.copy(analysis = null, statusMessage = "Force sync: scanning the full chessboard…")
+                it.copy(statusMessage = "Force sync: scanning the full chessboard…")
             }
+        } else if (!alreadyPending) {
+            pendingManualSync = false
         }
-        hideOverlaysUntilMs = now + max(150L, delayMs)
+
         mainHandler.post {
-            boardOverlayView?.alpha = 0f
-            floatingHudView?.alpha = 0f
-            setHudTouchable(false)
+            // Keep both windows mounted, visible, and touch-stable during reconciliation.
             boardOverlayView?.nudgeCompositorFlush()
-            floatingHudView?.invalidate()
-            val t = System.currentTimeMillis()
-            syncRequestedAtMs = t
-            syncRequestedFrameSequence = latestFrameSequence
-            syncRequestedTimestampNs = latestFrameTimestampNs
-            hideOverlaysUntilMs = t + max(140L, delayMs)
-            if (manualUserRequest) {
-                pendingManualSync = true
+            if (!alreadyPending || manualUserRequest) {
+                syncRequestedAtMs = System.currentTimeMillis()
+                syncRequestedFrameSequence = latestFrameSequence
+                syncRequestedTimestampNs = latestFrameTimestampNs
             }
-            pendingSync = true
             mainHandler.removeCallbacks(failsafeRestoreRunnable)
             mainHandler.postDelayed(failsafeRestoreRunnable, 1100L)
         }
@@ -1164,11 +1166,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             if (ensureDisplayMetricsMatch()) {
                 nextDelay = 120L
-                return
-            }
-            if (System.currentTimeMillis() < hideOverlaysUntilMs) {
-                // Wait for compositor to hide overlays cleanly before capturing sync/clean frame
-                nextDelay = 40L
                 return
             }
             val reader = imageReader ?: return
@@ -1735,14 +1732,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun suppressOverlayArrowsForCleanRead() {
-        if (arrowsTemporarilySuppressed) return
-        arrowsTemporarilySuppressed = true
-        hideOverlaysUntilMs = System.currentTimeMillis() + 80L
-        mainHandler.post {
+        // A transient frame is not a trusted position. Keep the last accepted arrow
+        // snapshot painted continuously; currentArrowMask protects recognition from it.
+        if (arrowsTemporarilySuppressed) {
+            arrowsTemporarilySuppressed = false
             mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
-            boardOverlayView?.setArrowsSuppressed(true)
-            boardOverlayView?.nudgeCompositorFlush()
-            mainHandler.postDelayed(failsafeUnsuppressArrowsRunnable, 650L)
+            mainHandler.post { boardOverlayView?.setArrowsSuppressed(false) }
         }
     }
 
@@ -1772,21 +1767,22 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return false
         }
         needsFollowUpCheck = true
-        if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
-            suppressOverlayArrowsForCleanRead()
-        }
         if (lastAppliedSettings?.unclearProtectionEnabled == true) {
+            val wasActive = unclearProtectionActive
             val protection = RustChessCore.startUnclearProtection(System.nanoTime() / 1_000_000L)
             when (protection) {
                 RustChessCore.UNCLEAR_ACTIVE -> {
                     unclearProtectionActive = true
                     liveReconciliationWatchdog.reset()
-                    Log.i("DuckChessLive", "Unclear Protection activated: full-frame board scan and dual-orientation verification")
-                    mainHandler.post {
-                        LiveStateRepository.update { it.copy(statusMessage = "Unclear Protection · verifying complete board") }
-                        floatingHudView?.render(LiveStateRepository.current)
+                    if (!wasActive) {
+                        Log.i("DuckChessLive", "Unclear Protection activated: full-frame board scan and dual-orientation verification")
+                        mainHandler.post {
+                            LiveStateRepository.update { it.copy(statusMessage = "Unclear Protection · verifying complete board") }
+                            floatingHudView?.render(LiveStateRepository.current)
+                        }
+                        // One wake-up per verification session, never one per frame.
+                        requestCompositorNudge()
                     }
-                    requestCompositorNudge()
                     return false
                 }
                 RustChessCore.UNCLEAR_WAITING_FOR_CLEAR -> {
@@ -1940,7 +1936,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val canonical = vision.cropAndCanonicalize(
             pixels, bmp.width, bmp.height, region.left, region.top, region.size
         )
-        val reading = vision.recognizeBestOrientation(canonical, arrowMask = null, preferredOrientation = null)
+        val reading = vision.recognizeBestOrientation(canonical, arrowMask = currentArrowMask, preferredOrientation = null)
         val parsed = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")
         if (parsed == null || !parsed.isPlausiblePieceCounts()) {
             forceSyncConsensus.reset()
@@ -2097,7 +2093,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
             // Mid-game 100% auto sync: preserve current Black/White side when auto-resyncing mid-game
             val preferredOri = if (wasSynced && !isManualUserSync) vision.orientation else null
-            var rec = vision.recognizeBestOrientation(canonical, null, preferredOri)
+            var rec = vision.recognizeBestOrientation(canonical, currentArrowMask, preferredOri)
             // Never let a structurally impossible visual read mutate the tracked game. Keep the
             // last trusted position and wait for a clearer frame instead of feeding bad FEN to
             // reconciliation (especially important after captures, promotions and sparse endgames).
@@ -2359,10 +2355,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
             region.size
         )
         val activeMask = if (arrowsTemporarilySuppressed) null else currentArrowMask
-        // During Unclear Protection, ignore all overlay paint and independently re-evaluate
-        // both board orientations for the complete 64-square position.
+        // The last trusted arrows remain visible during verification. Exclude their stable
+        // geometry from both ordinary and deep recognition.
         val rawRecognition = if (unclearProtectionActive) {
-            vision.recognizeBestOrientation(canonical, arrowMask = null, preferredOrientation = null)
+            vision.recognizeBestOrientation(canonical, arrowMask = activeMask, preferredOrientation = null)
         } else {
             vision.recognize(canonical, activeMask)
         }
@@ -2438,10 +2434,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
         if (unclearStatus == RustChessCore.UNCLEAR_ACTIVE) {
+            val newlyActive = !unclearProtectionActive
             unclearProtectionActive = true
-            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) suppressOverlayArrowsForCleanRead()
             needsFollowUpCheck = true
-            requestCompositorNudge()
+            if (newlyActive) requestCompositorNudge()
             return
         }
         if (unclearStatus == RustChessCore.UNCLEAR_TIMED_OUT) {
@@ -2901,13 +2897,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
             if (k >= 0) ChessPosition.squareName(k) else null
         } else null
 
-        currentSuggestions = emptyList()
-        stageArrowCaptureMask(null)
+        // Keep the last trusted arrow snapshot visible during the hand-off from a
+        // confirmed position to its first matching Stockfish update.
+        val transitionSuggestions = LiveArrowSnapshotPolicy.forPositionTransition(
+            currentSuggestions, emptyList(), hasValidBoardSync
+        )
+        currentSuggestions = transitionSuggestions
 
         mainHandler.post {
             boardOverlayView?.setBoardNormRect(norm)
             boardOverlayView?.updateDisplay(
-                suggestions = emptyList(),
+                suggestions = transitionSuggestions,
                 evaluation = LiveStateRepository.current.analysis?.evaluation,
                 orientation = vision.orientation,
                 showArrows = settingsStore.settings.showOverlayArrows,
