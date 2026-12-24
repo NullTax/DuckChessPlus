@@ -3033,18 +3033,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
                     if (overlayRevision <= lastRenderedOverlayRevision) return@post
                     val rustAccepted = RustChessCore.acceptOverlayRevision(
-
                         myGen, overlayRevision, expectedFen, vision.orientation == "black"
-
                     )
                     if (!rustAccepted) {
-
-                        // Do not let a stale native ledger suppress a snapshot that passed the current
-
-                        // Kotlin generation and FEN guards; this main-thread revision is authoritative.
-
+                        // Native ledger rejection is diagnostic only after the Kotlin generation/FEN guards pass.
                         Log.w("DuckChessOverlay", "Rust revision ledger rejected guarded UI revision=$overlayRevision gen=$myGen; applying latest snapshot")
-
                     }
                     lastRenderedOverlayRevision = overlayRevision
                     boardOverlayView?.updateDisplay(
@@ -3116,18 +3109,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
                 if (overlayRevision <= lastRenderedOverlayRevision) return@post
                 val rustAccepted = RustChessCore.acceptOverlayRevision(
-
                     myGen, overlayRevision, expectedFen, vision.orientation == "black"
-
                 )
                 if (!rustAccepted) {
-
-                    // Do not let a stale native ledger suppress a snapshot that passed the current
-
-                    // Kotlin generation and FEN guards; this main-thread revision is authoritative.
-
+                    // Native ledger rejection is diagnostic only after the Kotlin generation/FEN guards pass.
                     Log.w("DuckChessOverlay", "Rust revision ledger rejected guarded UI revision=$overlayRevision gen=$myGen; applying latest snapshot")
-
                 }
                 lastRenderedOverlayRevision = overlayRevision
                 boardOverlayView?.updateDisplay(
