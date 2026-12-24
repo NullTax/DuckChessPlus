@@ -850,7 +850,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (resetProtection) RustChessCore.resetUnclearProtection()
     }
 
-    private fun enterDeepIdleBecauseBoardAbsent() {
+    private fun enterDeepIdleBecauseBoardAbsent(bmp: Bitmap) {
+        lastFailedProbeThumb = extractFullFrameThumb48(bmp)
         clearBoardPresenceGate()
         if (!hasValidBoardSync) return
         hasValidBoardSync = false
@@ -2098,7 +2099,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (unclearProtectionActive && (deepDetectedRegion == null || deepDetectedRegion.size < 80)) {
             // No independently detected board means there is nothing to protect. Do not
             // reinterpret an empty/unrelated screen as an unclear chess position.
-            enterDeepIdleBecauseBoardAbsent()
+            enterDeepIdleBecauseBoardAbsent(bmp)
             return
         }
         if (deepDetectedRegion != null) {
@@ -2120,7 +2121,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
         if (region.size < 64) {
-            enterDeepIdleBecauseBoardAbsent()
+            enterDeepIdleBecauseBoardAbsent(bmp)
             return
         }
         lastProcessedLiveFrameSequence = frameSequence
