@@ -37,7 +37,7 @@ The universal release package is approximately **100 MB** when it includes the p
 ## Changes in v3.4
 
 - **Overlay-aware movement detection:** thumbnail comparisons now exclude only the old and current overlay paint masks. Arrow-mask transitions are idempotent, and baseline refresh waits for the 115 ms redraw window plus completion of the three-fresh-frame old/new-mask transition.
-- **Fresh-frame recovery:** pending, stale, invalid, rejected, piece-hold, premove-settling, and consumed-frame exception paths now explicitly request fresh observations through one bounded recovery policy.
+- **Fresh-frame recovery:** pending, stale, invalid, rejected, missing-board-region, piece-hold, premove-settling, and consumed-frame exception paths now explicitly request fresh observations through one bounded recovery policy.
 - **Conservative baseline acceptance:** a chess-position result of unchanged can no longer replace the trusted thumbnail when the visible board still differs beyond the existing 1.25 visual-change threshold.
 
 ## Fixes in v3.4
