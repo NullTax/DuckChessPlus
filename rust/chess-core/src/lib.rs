@@ -140,9 +140,63 @@ fn live_confirmation_requirements(
     }
     let safe_overall = if overall_confidence.is_finite() { overall_confidence.clamp(0.0, 1.0) } else { 0.0 };
     if changed_squares == 0 { min_changed_confidence = safe_overall; }
-    // Require three distinct fresh frames for every changed board, including high-confidence moves.
-    let required_frames = 3;
+    // Ordinary 2–4-square moves can use two frames only when changed-square and
+    // whole-board confidence are both exceptionally high. Ambiguous transitions
+    // retain the stricter three-frame requirement.
+    let required_frames = if (2..=4).contains(&changed_squares)
+        && min_changed_confidence >= 0.93
+        && safe_overall >= 0.90 {
+        2
+    } else {
+        3
+    };
     Some((changed_squares, min_changed_confidence, required_frames))
+}
+
+#[cfg(test)]
+mod live_confirmation_policy_tests {
+    use super::*;
+
+    fn move_fixture() -> (Vec<u8>, Vec<u8>) {
+        let mut current = vec![b'.'; 64];
+        current[12] = b'P';
+        let mut observed = current.clone();
+        observed[12] = b'.';
+        observed[28] = b'P';
+        (current, observed)
+    }
+
+    #[test]
+    fn clear_ordinary_move_uses_two_fresh_frames() {
+        let (current, observed) = move_fixture();
+        let confidences = vec![0.98f32; 64];
+        let result = live_confirmation_requirements(&current, &observed, &confidences, 0.97, false).unwrap();
+        assert_eq!(result.0, 2);
+        assert_eq!(result.2, 2);
+    }
+
+    #[test]
+    fn low_confidence_move_keeps_three_frame_requirement() {
+        let (current, observed) = move_fixture();
+        let mut confidences = vec![0.98f32; 64];
+        confidences[12] = 0.80;
+        confidences[28] = 0.80;
+        let result = live_confirmation_requirements(&current, &observed, &confidences, 0.97, false).unwrap();
+        assert_eq!(result.2, 3);
+    }
+
+    #[test]
+    fn single_square_or_large_change_keeps_three_frame_requirement() {
+        let (current, mut observed) = move_fixture();
+        let confidences = vec![0.99f32; 64];
+        observed[28] = b'.';
+        assert_eq!(live_confirmation_requirements(&current, &observed, &confidences, 0.99, false).unwrap().2, 3);
+        observed[12] = b'.';
+        for index in [1usize, 2, 3, 4] {
+            observed[index] = b'N';
+        }
+        assert_eq!(live_confirmation_requirements(&current, &observed, &confidences, 0.99, false).unwrap().2, 3);
+    }
 }
 
 #[no_mangle]

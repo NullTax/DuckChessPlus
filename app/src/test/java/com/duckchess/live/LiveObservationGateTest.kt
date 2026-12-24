@@ -59,6 +59,41 @@ class LiveObservationGateTest {
         assertEquals(RustChessCore.OBSERVATION_CONFIRMED, observe(3, 3_000, current, observed).status)
     }
 
+    @Test fun highConfidenceOrdinaryMoveConfirmsAfterTwoIndependentFrames() {
+        val current = emptyBoard().apply { this[12] = 'P' }
+        val observed = current.copyOf().apply {
+            this[12] = '.'
+            this[28] = 'P'
+        }
+        val confidences = FloatArray(64) { 0.98f }
+        val first = RustChessCore.evaluateLiveObservation(
+            1, 1_000, current, observed, confidences, 0.97f, false
+        )
+        assertEquals(2, first.requiredFrames)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, first.status)
+        val second = RustChessCore.evaluateLiveObservation(
+            2, 2_000, current, observed, confidences, 0.97f, false
+        )
+        assertEquals(RustChessCore.OBSERVATION_CONFIRMED, second.status)
+    }
+
+    @Test fun highOverallConfidenceDoesNotBypassLowChangedSquareConfidence() {
+        val current = emptyBoard().apply { this[12] = 'P' }
+        val observed = current.copyOf().apply {
+            this[12] = '.'
+            this[28] = 'P'
+        }
+        val confidences = FloatArray(64) { 0.98f }.apply {
+            this[12] = 0.80f
+            this[28] = 0.80f
+        }
+        val first = RustChessCore.evaluateLiveObservation(
+            1, 1_000, current, observed, confidences, 0.97f, false
+        )
+        assertEquals(3, first.requiredFrames)
+        assertEquals(RustChessCore.OBSERVATION_PENDING, first.status)
+    }
+
     @Test fun lowerConfidenceCandidateNeedsThreeIndependentFrames() {
         val current = emptyBoard()
         val observed = current.copyOf().apply { this[56] = 'P' }

@@ -2284,7 +2284,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     suggestions = clipped
                 )
             } else {
-                val premove = computeSmartPremove(pos, cfg.elo, myGen, expectedFen)
+                val premove = computeSmartPremove(pos, myGen, expectedFen)
                 if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) {
                     return@analyzeAsync
                 }
@@ -2348,7 +2348,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private fun computeSmartPremove(
         pos: ChessPosition,
-        elo: Int?,
         reqGen: Long,
         expectedFen: String
     ): SmartPremove? {
@@ -2358,21 +2357,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val replies = pos.legalMoves()
         if (replies.isEmpty()) return null
         if (replies.size == 1) {
-            val only = replies[0]
-            val after = pos.applyMove(only)
-            if (after.isGameOver()) return null
-            val res = stockfish.analyzeSync(after, movetimeMs = 150, multipv = 1, elo = elo)
-            if (reqGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) {
-                return null
-            }
-            val bm = res.bestMove ?: return null
-            val mv = after.parseUciMove(bm) ?: return null
-            val san = after.toSan(mv)
-            return SmartPremove(
-                uci = bm,
-                san = san,
-                reason = "Premove $san · đối thủ chỉ có ${pos.toSan(only)}"
-            )
+            // Keep the in-app result callback non-blocking; do not run a nested
+            // Stockfish search before publishing the current position's arrows.
+            return null
         }
         val mating = MoveQualityClassifier.findMatingPremove(pos) ?: return null
         if (reqGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) {

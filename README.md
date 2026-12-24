@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.2-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.3-blue?style=flat-square)
 
 </div>
 
@@ -26,6 +26,30 @@
 ### APK size
 
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
+
+---
+
+## New in v3.3
+
+- **Confidence-aware live confirmation:** Rust now permits two-frame confirmation for a clear ordinary transition that changes 2–4 squares, provided changed-square confidence is at least 0.93 and whole-board confidence is at least 0.90. Distinct-frame, monotonic timestamp, and 750 ms candidate-expiry protections remain active.
+- **Bounded engine-stop recovery:** Added a dedicated 2.5-second stop-acknowledgement watchdog for native Stockfish and the WASM engine. If a superseded search fails to return `bestmove`, the stuck engine instance is torn down so the newest trusted position can proceed through normal engine recovery.
+
+## Changes in v3.3
+
+- **Single-owner UCI execution:** Native Stockfish configuration, commands, stream reads, and searches are restricted to the dedicated single-thread engine worker. The synchronous engine entry point is private and rejects calls from outside that worker.
+- **Non-blocking forced-reply premoves:** The live service and in-app analyzer no longer launch a separate 150 ms Stockfish search to calculate an optional premove when the opponent has only one legal reply. The current board's primary analysis keeps priority.
+
+## Fixes in v3.3
+
+- **Stuck continuous searches:** A search that keeps streaming information but does not acknowledge `stop` can no longer hold the engine queue indefinitely. The watchdog terminates only the same still-active native process/search generation with an outstanding `bestmove`.
+- **Stale search recovery:** A superseded native request that fails during teardown is discarded instead of being treated as a fresh engine failure and starting unnecessary fallback/recovery work.
+- **WASM stop stalls:** The WASM worker now applies the same bounded stop-acknowledgement window and resets a non-responsive engine.
+
+## Improvements in v3.3
+
+- **Faster live analysis updates:** Native and WASM streamed snapshots can publish at 40 ms intervals instead of 60 ms, while generation and exact-FEN checks still reject stale updates.
+- **Conservative recognition behavior:** Single-square, low-confidence, and larger/ambiguous board changes retain three-frame confirmation. Existing recognition classification, legal reconciliation, orientation mapping, overlay capture masking, and motion-tracking behavior remain intact.
+- **Strength preserved:** Maximum and Ultra keep their existing native Full engine, Threads/Hash resource profile, and unrestricted continuous search. No new predictive piece-movement tracking was added.
 
 ---
 

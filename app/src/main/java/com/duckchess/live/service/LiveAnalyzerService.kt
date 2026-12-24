@@ -2369,7 +2369,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // separately validated premove (never painting the opponent's move as ours).
         val continuousSearch = cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra"
         val waitingPremove = if (continuousSearch && !isPlayerTurn) {
-            computeSmartPremove(pos, targetElo, myGen, expectedFen)
+            computeSmartPremove(pos, myGen, expectedFen)
         } else null
 
         fun publishAnalysis(rawSnap: AnalysisSnapshot, finalResult: Boolean) {
@@ -2438,7 +2438,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     suggestions = clipped
                 )
             } else {
-                val premove = waitingPremove ?: computeSmartPremove(pos, targetElo, myGen, expectedFen)
+                val premove = waitingPremove ?: computeSmartPremove(pos, myGen, expectedFen)
                 if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return
                 val premoveList = if (premove != null) {
                     listOf(MoveSuggestion(
@@ -2522,7 +2522,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun computeSmartPremove(
         pos: ChessPosition,
-        elo: Int?,
         reqGen: Long,
         expectedFen: String
     ): SmartPremove? {
@@ -2532,21 +2531,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val replies = pos.legalMoves()
         if (replies.isEmpty()) return null
         if (replies.size == 1) {
-            val only = replies[0]
-            val after = pos.applyMove(only)
-            if (after.isGameOver()) return null
-            val res = stockfish.analyzeSync(after, movetimeMs = 150, multipv = 1, elo = elo)
-            if (reqGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) {
-                return null
-            }
-            val bm = res.bestMove ?: return null
-            val mv = after.parseUciMove(bm) ?: return null
-            val san = after.toSan(mv)
-            return SmartPremove(
-                uci = bm,
-                san = san,
-                reason = "Premove $san · opponent has only ${pos.toSan(only)}"
-            )
+            // Do not launch an out-of-band Stockfish search for an optional premove.
+            // The live analysis worker owns UCI I/O; keep this path non-blocking.
+            return null
         }
         val mating = MoveQualityClassifier.findMatingPremove(pos) ?: return null
         if (reqGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) {

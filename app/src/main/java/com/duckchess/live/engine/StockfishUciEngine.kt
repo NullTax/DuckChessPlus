@@ -44,6 +44,12 @@ internal object NativeEngineRecoveryPolicy {
         (retryAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
 }
 
+internal object NativeEngineStopPolicy {
+    const val ACK_TIMEOUT_MS = 2_500L
+    fun shouldRestart(activeSearchGeneration: Long, currentGeneration: Long, pendingBestMoves: Int, searchActive: Boolean): Boolean =
+        searchActive && pendingBestMoves > 0 && activeSearchGeneration >= 0L && activeSearchGeneration != currentGeneration
+}
+
 /**
  * Stockfish native ARM64 Universal UCI executable launched from app-private storage or nativeLibraryDir.
  * If native execution is unavailable or fails, analysis falls back to the Stockfish.js WebView engine
@@ -75,7 +81,7 @@ class StockfishUciEngine(private val context: Context) {
         0L,
         TimeUnit.MILLISECONDS,
         ArrayBlockingQueue(1),
-        { r -> Thread(r, "duckchess-stockfish").apply { isDaemon = true } },
+        { r -> Thread(r, ENGINE_WORKER_THREAD_NAME).apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy()
     )
 
@@ -126,12 +132,14 @@ class StockfishUciEngine(private val context: Context) {
     private var configuredNativeHashMb: Int = -1
     private var configuredWasmSkill: Int = -1
     private var configuredWasmHashMb: Int = -1
-    private var pendingNativeBestMoves: Int = 0
+    @Volatile private var pendingNativeBestMoves: Int = 0
     private var pendingWasmBestMoves: Int = 0
     private var consecutiveWasmTimeouts: Int = 0
 
     @Volatile
     private var nativeSearchActive = false
+    @Volatile private var activeNativeSearchGeneration = -1L
+    @Volatile private var nativeStopAcknowledgementFuture: ScheduledFuture<*>? = null
 
     @Volatile
     private var wasmSearchActive = false
@@ -238,6 +246,11 @@ class StockfishUciEngine(private val context: Context) {
     private fun requestActiveSearchStop() {
         if (nativeSearchActive) {
             sendCommand("stop")
+            val activeProc = synchronized(processLock) { process }
+            val searchGeneration = activeNativeSearchGeneration
+            if (activeProc != null && searchGeneration >= 0L) {
+                armNativeStopAcknowledgementWatchdog(activeProc, searchGeneration)
+            }
         }
         if (wasmSearchActive) {
             wasmEngine.sendCommand("stop")
@@ -290,7 +303,7 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
-    fun analyzeSync(
+    private fun analyzeSync(
         pos: ChessPosition,
         movetimeMs: Int,
         multipv: Int,
@@ -299,6 +312,9 @@ class StockfishUciEngine(private val context: Context) {
         continuous: Boolean = false,
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null
     ): AnalysisSnapshot {
+        check(Thread.currentThread().name == ENGINE_WORKER_THREAD_NAME) {
+            "Stockfish UCI reads must remain on the single engine worker"
+        }
         val currentSettings = SettingsStore.get(context).settings
         val thinkingLevel = currentSettings.thinkingLevel
         // Maximum and Ultra are full-strength modes. They use the selected native Full build
@@ -343,6 +359,10 @@ class StockfishUciEngine(private val context: Context) {
                 clearNativeFailureState()
                 return snapshot
             } catch (e: Exception) {
+                if (reqGen != generation.get()) {
+                    activeBackendStatus = "Native search superseded"
+                    return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+                }
                 recordNativeFailure("native search failed", e)
                 activeBackendStatus = "Native Full failed · attempting stable native engine"
                 destroyProcess()
@@ -355,6 +375,10 @@ class StockfishUciEngine(private val context: Context) {
                         clearNativeFailureState()
                         return snapshot
                     } catch (e: Exception) {
+                        if (reqGen != generation.get()) {
+                            activeBackendStatus = "Native search superseded"
+                            return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+                        }
                         recordNativeFailure("stable native retry failed", e)
                         destroyProcess()
                     }
@@ -673,6 +697,26 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
+    private fun armNativeStopAcknowledgementWatchdog(expectedProcess: Process, expectedSearchGeneration: Long): ScheduledFuture<*>? {
+        nativeStopAcknowledgementFuture?.cancel(false)
+        return try {
+            watchdog.schedule({
+                val sameProcess = synchronized(processLock) { process === expectedProcess }
+                if (sameProcess && NativeEngineStopPolicy.shouldRestart(
+                        expectedSearchGeneration, generation.get(), pendingNativeBestMoves, nativeSearchActive
+                    )
+                ) {
+                    Log.w("DuckChessEngine", "Native Stockfish did not acknowledge stop within ${NativeEngineStopPolicy.ACK_TIMEOUT_MS}ms; terminating stuck process")
+                    destroyProcess(expectedProcess)
+                }
+            }, NativeEngineStopPolicy.ACK_TIMEOUT_MS, TimeUnit.MILLISECONDS).also {
+                nativeStopAcknowledgementFuture = it
+            }
+        } catch (_: RejectedExecutionException) {
+            null
+        }
+    }
+
     private fun readBoundedNativeLine(r: BufferedReader, deadlineMs: Long): String? {
         if (System.currentTimeMillis() >= deadlineMs) {
             throw IOException("Native Stockfish read deadline exceeded")
@@ -790,6 +834,7 @@ class StockfishUciEngine(private val context: Context) {
         sendCommandChecked("setoption name MultiPV value $searchPv")
         sendCommandChecked("position fen ${pos.toFen()}")
         val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
+        activeNativeSearchGeneration = reqGen
         nativeSearchActive = true
         var sentStop = false
         try {
@@ -800,6 +845,7 @@ class StockfishUciEngine(private val context: Context) {
             if (reqGen != generation.get()) {
                 sendCommand("stop")
                 sentStop = true
+                armNativeStopAcknowledgementWatchdog(proc, reqGen)
             }
 
             val pvMap = HashMap<Int, EngineLine>()
@@ -821,6 +867,7 @@ class StockfishUciEngine(private val context: Context) {
                         if (!sentStop && reqGen != generation.get()) {
                             sendCommand("stop")
                             sentStop = true
+                            armNativeStopAcknowledgementWatchdog(proc, reqGen)
                         }
                         val line = readBoundedNativeLine(r, timeoutAt) ?: break
                         if (continuous) {
@@ -862,6 +909,9 @@ class StockfishUciEngine(private val context: Context) {
             }
             return snapshot
         } finally {
+            nativeStopAcknowledgementFuture?.cancel(false)
+            nativeStopAcknowledgementFuture = null
+            activeNativeSearchGeneration = -1L
             nativeSearchActive = false
         }
     }
@@ -978,6 +1028,7 @@ class StockfishUciEngine(private val context: Context) {
         val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
         wasmSearchActive = true
         var sentStop = false
+        var stopRequestedAtMs = 0L
         try {
             pendingWasmBestMoves++
             wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
@@ -985,6 +1036,7 @@ class StockfishUciEngine(private val context: Context) {
             if (reqGen != generation.get()) {
                 wasmEngine.sendCommand("stop")
                 sentStop = true
+                stopRequestedAtMs = System.currentTimeMillis()
             }
 
             val pvMap = HashMap<Int, EngineLine>()
@@ -999,8 +1051,14 @@ class StockfishUciEngine(private val context: Context) {
                 if (!sentStop && reqGen != generation.get()) {
                     wasmEngine.sendCommand("stop")
                     sentStop = true
+                    stopRequestedAtMs = System.currentTimeMillis()
                 }
                 val ev = wasmEngine.pollEvent(100L)
+                if (sentStop && !gotBestMove && stopRequestedAtMs > 0L &&
+                    System.currentTimeMillis() - stopRequestedAtMs > NativeEngineStopPolicy.ACK_TIMEOUT_MS
+                ) {
+                    throw WasmEngineFatalException("WASM Stockfish did not acknowledge stop within ${NativeEngineStopPolicy.ACK_TIMEOUT_MS}ms")
+                }
                 if (ev == null) {
                     if (continuous && System.currentTimeMillis() - lastEngineActivityAt > CONTINUOUS_IDLE_TIMEOUT_MS) {
                         throw WasmEngineFatalException("WASM Stockfish stopped streaming analysis")
@@ -1207,6 +1265,8 @@ class StockfishUciEngine(private val context: Context) {
             configuredNativeHashMb = -1
             configuredElo = Int.MIN_VALUE
         }
+        nativeStopAcknowledgementFuture?.cancel(false)
+        nativeStopAcknowledgementFuture = null
         synchronized(writeLock) {
             try {
                 w?.write("quit\n")
@@ -1247,8 +1307,9 @@ class StockfishUciEngine(private val context: Context) {
 
     companion object {
         private val NEXT_NATIVE_RECOVERY_SESSION_ID = AtomicLong(1L)
+        private const val ENGINE_WORKER_THREAD_NAME = "duckchess-stockfish"
         private const val CONTINUOUS_IDLE_TIMEOUT_MS = 120_000L
-        private const val LIVE_UPDATE_INTERVAL_MS = 60L
+        private const val LIVE_UPDATE_INTERVAL_MS = 40L
         private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 256
         private const val MAX_UCI_LINE_LEN = 4096
