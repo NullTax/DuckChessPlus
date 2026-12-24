@@ -3,6 +3,7 @@ package com.duckchess.live.ui
 import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
+import android.content.ComponentName
 import android.content.res.ColorStateList
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -48,6 +49,7 @@ import com.duckchess.live.model.LiveStatusSnapshot
 import com.duckchess.live.security.UrlSecurityValidator
 import com.duckchess.live.security.WebSessionCleaner
 import com.duckchess.live.service.LiveAnalyzerService
+import com.duckchess.live.service.DuckChessAccessibilityService
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -129,7 +131,39 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         LiveStateRepository.setMainActivityVisible(true)
         syncControlsFromSettings()
         refreshBatteryOptimizationButton()
+        maybePromptAccessibilityService()
         onStateChanged(LiveStateRepository.current)
+    }
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        val expected = ComponentName(this, DuckChessAccessibilityService::class.java).flattenToString()
+        val enabled = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+    }
+
+    private fun maybePromptAccessibilityService() {
+        if (isAccessibilityServiceEnabled()) return
+        val prefs = getSharedPreferences("accessibility_prompt", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("shown", false)) return
+        prefs.edit().putBoolean("shown", true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Enable Window Awareness?")
+            .setMessage(
+                "DuckChess+ can use an optional Accessibility service to notice when you switch between apps. " +
+                    "It does not read screen text or control other apps. MediaProjection remains responsible for screen capture."
+            )
+            .setPositiveButton("Open Accessibility Settings") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Unable to open Accessibility Settings", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     private fun syncControlsFromSettings() {
