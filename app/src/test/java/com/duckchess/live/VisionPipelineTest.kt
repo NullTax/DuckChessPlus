@@ -174,6 +174,51 @@ class VisionPipelineTest {
     }
 
     @Test
+    fun overlayExclusionMaskCoversPaintedArrowAndBadgeWithoutBlanketingBoard() {
+        val mask = GeometricArrowMask.buildMask(
+            DuckVisionEngine.BOARD_SIZE,
+            "white",
+            listOf(MoveSuggestion("f3e5", "Ne5", MoveCategory.BEST)),
+            showArrows = true
+        )
+        assertNotNull(mask)
+        val actual = mask!!
+        assertTrue(actual.any { it })
+        assertTrue("The exclusion mask must not blank a large fraction of the board",
+            actual.count { it } < actual.size / 4)
+
+        val cell = DuckVisionEngine.BOARD_SIZE / 8f
+        val destination = ChessPosition.squareToVisualIndex(ChessPosition.parseSquare("e5"), "white")
+        val badgeX = (((destination % 8) + 0.5f + 0.21f) * cell).toInt().coerceIn(0, DuckVisionEngine.BOARD_SIZE - 1)
+        val badgeY = (((destination / 8) + 0.5f - 0.21f) * cell).toInt().coerceIn(0, DuckVisionEngine.BOARD_SIZE - 1)
+        assertTrue("Rendered marker badge must be excluded from recognition", actual[badgeY * DuckVisionEngine.BOARD_SIZE + badgeX])
+    }
+
+    @Test
+    fun premoveOverlayMaskLeavesPieceInteriorVisible() {
+        val mask = GeometricArrowMask.buildMask(
+            DuckVisionEngine.BOARD_SIZE,
+            "white",
+            listOf(MoveSuggestion("e2e4", "e4", MoveCategory.PREMOVE)),
+            showArrows = true
+        )
+        assertNotNull(mask)
+        val actual = mask!!
+        val cell = DuckVisionEngine.BOARD_SIZE / 8
+        val fromVisual = ChessPosition.squareToVisualIndex(ChessPosition.parseSquare("e2"), "white")
+        val x0 = (fromVisual % 8) * cell
+        val y0 = (fromVisual / 8) * cell
+        assertTrue("Premove border pixels must be excluded", actual[(y0 + 2) * DuckVisionEngine.BOARD_SIZE + x0 + 2])
+        assertFalse("Premove highlighting must not erase the piece interior",
+            actual[(y0 + 12) * DuckVisionEngine.BOARD_SIZE + x0 + 12])
+        assertNull(GeometricArrowMask.buildMask(DuckVisionEngine.BOARD_SIZE, "white", emptyList(), true))
+        assertNull(GeometricArrowMask.buildMask(
+            DuckVisionEngine.BOARD_SIZE, "white",
+            listOf(MoveSuggestion("e2e4", "e4", MoveCategory.PREMOVE)), false
+        ))
+    }
+
+    @Test
     fun gameStateTrackerGuardsMidDragFingerHold() {
         val tracker = GameStateTracker()
         // White lifts e2 pawn (1 white square empty, 0 squares gained)

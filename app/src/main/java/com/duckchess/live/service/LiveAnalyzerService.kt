@@ -173,6 +173,47 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile
     private var currentArrowMask: BooleanArray? = null
 
+    // A compositor frame can briefly contain the previous overlay after a redraw. Keep
+    // the union of old and new masks for three fresh captures, then narrow to the new mask.
+    private var pendingStableArrowMask: BooleanArray? = null
+    private var arrowMaskTransitionFramesRemaining = 0
+
+    @Synchronized
+    private fun stageArrowCaptureMask(nextMask: BooleanArray?) {
+        val previous = currentArrowMask
+        if (previous == null && nextMask == null) {
+            pendingStableArrowMask = null
+            arrowMaskTransitionFramesRemaining = 0
+            currentArrowMask = null
+            return
+        }
+        currentArrowMask = when {
+            previous == null -> nextMask?.copyOf()
+            nextMask == null -> previous.copyOf()
+            previous.size != nextMask.size -> nextMask.copyOf()
+            else -> BooleanArray(previous.size) { previous[it] || nextMask[it] }
+        }
+        pendingStableArrowMask = nextMask?.copyOf()
+        arrowMaskTransitionFramesRemaining = 3
+    }
+
+    @Synchronized
+    private fun clearArrowCaptureMaskForHiddenOverlay() {
+        currentArrowMask = null
+        pendingStableArrowMask = null
+        arrowMaskTransitionFramesRemaining = 0
+    }
+
+    @Synchronized
+    private fun advanceArrowCaptureMaskAfterFreshFrame() {
+        if (arrowMaskTransitionFramesRemaining <= 0) return
+        arrowMaskTransitionFramesRemaining--
+        if (arrowMaskTransitionFramesRemaining == 0) {
+            currentArrowMask = pendingStableArrowMask
+            pendingStableArrowMask = null
+        }
+    }
+
     @Volatile
     private var overlayViewportW = 0
 
@@ -415,12 +456,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         if (!needReanalysis && prev?.showOverlayArrows != settings.showOverlayArrows) {
             captureHandler?.post {
-                currentArrowMask = GeometricArrowMask.buildMask(
+                stageArrowCaptureMask(GeometricArrowMask.buildMask(
                     DuckVisionEngine.BOARD_SIZE,
                     vision.orientation,
                     currentSuggestions,
                     settings.showOverlayArrows
-                )
+                ))
                 overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
             }
         }
@@ -807,7 +848,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             engineReqGen.incrementAndGet()
             stockfish.stopCurrentSearch()
             currentSuggestions = emptyList()
-            currentArrowMask = null
+            // The overlay is about to be hidden for a clean sync frame; no old-arrow
+            // mask should be carried into the newly exposed board capture.
+            clearArrowCaptureMaskForHiddenOverlay()
             LiveStateRepository.update {
                 it.copy(analysis = null, statusMessage = "Force sync: scanning the full chessboard…")
             }
@@ -855,6 +898,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (!serviceAlive) return
         var nextDelay = 35L
         var img: Image? = null
+        var consumedFreshImageFrame = false
         try {
             val pm = getSystemService(PowerManager::class.java)
             val km = getSystemService(KeyguardManager::class.java)
@@ -909,6 +953,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         oldBmp.recycle()
                     }
                     gotFreshImage = true
+                    consumedFreshImageFrame = true
                 }
             }
 
@@ -1129,6 +1174,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 img?.close()
             } catch (_: Exception) {
             }
+            if (consumedFreshImageFrame) advanceArrowCaptureMaskAfterFreshFrame()
             scheduleNextFrame(nextDelay)
         }
     }
@@ -1240,7 +1286,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         engineReqGen.incrementAndGet()
         stockfish.stopCurrentSearch()
         currentSuggestions = emptyList()
-        currentArrowMask = null
+        stageArrowCaptureMask(null)
         pendingConfirmFen = null
         needsFollowUpCheck = false
         holdingPieceSinceMs = 0L
@@ -1487,7 +1533,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 engineReqGen.incrementAndGet()
                 stockfish.stopCurrentSearch()
                 currentSuggestions = emptyList()
-                currentArrowMask = null
+                stageArrowCaptureMask(null)
                 lastFailedProbeThumb = extractFullFrameThumb48(bmp)
                 val blocked = frameBlack || LiveStateRepository.current.isProtectedBlackFrame
                 mainHandler.post {
@@ -1666,7 +1712,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     engineReqGen.incrementAndGet()
                     stockfish.stopCurrentSearch()
                     currentSuggestions = emptyList()
-                    currentArrowMask = null
+                    stageArrowCaptureMask(null)
                     lastFailedProbeThumb = extractFullFrameThumb48(bmp)
                     mainHandler.post {
                         restoreOverlaysAfterSync()
@@ -2082,8 +2128,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val frameAgeMs = if (frameTimestampNs > 0L) {
                     ((System.nanoTime() - frameTimestampNs).coerceAtLeast(0L) / 1_000_000L)
                 } else -1L
+                val maskedPixels = activeMask?.count { it } ?: 0
+                val maskPercent = if (activeMask == null || activeMask.isEmpty()) 0 else
+                    (maskedPixels * 100 / activeMask.size).coerceIn(0, 100)
                 latestCaptureDiagnostics =
-                    "Capture ${frameAgeMs}ms · Copy ${latestFrameCopyElapsedMs}ms · Vision ${recognitionElapsedMs}ms · Skipped $skippedFramesBeforeRecognition"
+                    "Capture ${frameAgeMs}ms · Copy ${latestFrameCopyElapsedMs}ms · Vision ${recognitionElapsedMs}ms · Mask ${maskPercent}% · Skipped $skippedFramesBeforeRecognition"
                 Log.i(
                     "DuckChessLive",
                     "Committed board update: frame=$frameSequence skipped=$skippedFramesBeforeRecognition frameAgeMs=$frameAgeMs copyMs=$latestFrameCopyElapsedMs recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
@@ -2106,7 +2155,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     detectedNormRect = null
                     cachedDetectedRegion = null
                     currentSuggestions = emptyList()
-                    currentArrowMask = null
+                    stageArrowCaptureMask(null)
                     mainHandler.post {
                         boardOverlayView?.setBoardNormRect(null)
                     }
@@ -2204,7 +2253,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         } else null
 
         currentSuggestions = emptyList()
-        currentArrowMask = null
+        stageArrowCaptureMask(null)
 
         mainHandler.post {
             boardOverlayView?.setBoardNormRect(norm)
@@ -2265,7 +2314,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 suggestions = emptyList()
             )
             currentSuggestions = emptyList()
-            currentArrowMask = null
+            stageArrowCaptureMask(null)
             mainHandler.post {
                 if (gameTracker.position.toFen() != expectedFen) return@post
                 boardOverlayView?.updateDisplay(
@@ -2343,12 +2392,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     isPremove = waitingPremove != null
                 )
                 currentSuggestions = liveSnap.suggestions
-                currentArrowMask = GeometricArrowMask.buildMask(
+                stageArrowCaptureMask(GeometricArrowMask.buildMask(
                     DuckVisionEngine.BOARD_SIZE,
                     vision.orientation,
                     liveSnap.suggestions,
                     cfg.showOverlayArrows
-                )
+                ))
                 mainHandler.post {
                     if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
                     boardOverlayView?.updateDisplay(
@@ -2408,12 +2457,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
 
             currentSuggestions = finalSnap.suggestions
-            currentArrowMask = GeometricArrowMask.buildMask(
+            stageArrowCaptureMask(GeometricArrowMask.buildMask(
                 DuckVisionEngine.BOARD_SIZE,
                 vision.orientation,
                 finalSnap.suggestions,
                 cfg.showOverlayArrows
-            )
+            ))
 
             mainHandler.post {
                 if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post

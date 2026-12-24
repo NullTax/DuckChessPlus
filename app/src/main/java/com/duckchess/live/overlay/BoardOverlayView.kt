@@ -58,6 +58,11 @@ class BoardOverlayView(context: Context) : View(context) {
         textSize = dp(9.5f)
         isFakeBoldText = true
     }
+    private val premoveTintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.SQUARE
+    }
+    private val arrowHeadPath = Path()
     private val nudgePaint = Paint()
 
     private var boardNormRect: NormalizedRect? = null
@@ -210,17 +215,28 @@ class BoardOverlayView(context: Context) : View(context) {
             val fromTo = s.move.substring(0, 4)
             val coordOffset = idx * 4
             val cached = nativeArrowCoordinates
-            val p1: FloatArray
-            val p2: FloatArray
+            val x1: Float
+            val y1: Float
+            val x2: Float
+            val y2: Float
             if (coordOffset + 3 < cached.size &&
                 cached[coordOffset].isFinite() && cached[coordOffset + 1].isFinite() &&
                 cached[coordOffset + 2].isFinite() && cached[coordOffset + 3].isFinite()
             ) {
-                p1 = floatArrayOf(left + cached[coordOffset] * bw, top + cached[coordOffset + 1] * bh)
-                p2 = floatArrayOf(left + cached[coordOffset + 2] * bw, top + cached[coordOffset + 3] * bh)
+                x1 = left + cached[coordOffset] * bw
+                y1 = top + cached[coordOffset + 1] * bh
+                x2 = left + cached[coordOffset + 2] * bw
+                y2 = top + cached[coordOffset + 3] * bh
             } else {
-                p1 = squareCenter(s.move.substring(0, 2), left, top, bw, bh) ?: continue
-                p2 = squareCenter(s.move.substring(2, 4), left, top, bw, bh) ?: continue
+                val fromSquare = ChessPosition.parseSquare(s.move.substring(0, 2))
+                val toSquare = ChessPosition.parseSquare(s.move.substring(2, 4))
+                if (fromSquare !in 0..63 || toSquare !in 0..63) continue
+                val fromVisual = ChessPosition.squareToVisualIndex(fromSquare, orientation)
+                val toVisual = ChessPosition.squareToVisualIndex(toSquare, orientation)
+                x1 = left + (fromVisual % 8 + 0.5f) * (bw / 8f)
+                y1 = top + (fromVisual / 8 + 0.5f) * (bh / 8f)
+                x2 = left + (toVisual % 8 + 0.5f) * (bw / 8f)
+                y2 = top + (toVisual / 8 + 0.5f) * (bh / 8f)
             }
             val promoBadge = s.promotionBadgeLabel()
             val dupRank = if (promoBadge != null) {
@@ -241,8 +257,8 @@ class BoardOverlayView(context: Context) : View(context) {
                 drawSquareTint(canvas, s.move.substring(2, 4), left, top, bw, bh, Color.argb(effectiveAlpha(105), 246, 68, 78))
             }
 
-            val dx = p2[0] - p1[0]
-            val dy = p2[1] - p1[1]
+            val dx = x2 - x1
+            val dy = y2 - y1
             val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
             if (len < 1f) continue
             val ux = dx / len
@@ -251,10 +267,10 @@ class BoardOverlayView(context: Context) : View(context) {
             val perpShift = if (dupRank > 0) {
                 (if (dupRank % 2 == 1) 1f else -1f) * ((dupRank + 1) / 2) * (cell * 0.055f)
             } else 0f
-            val sx1 = p1[0] - uy * perpShift
-            val sy1 = p1[1] + ux * perpShift
-            val sx2 = p2[0] - uy * perpShift
-            val sy2 = p2[1] + ux * perpShift
+            val sx1 = x1 - uy * perpShift
+            val sy1 = y1 + ux * perpShift
+            val sx2 = x2 - uy * perpShift
+            val sy2 = y2 + ux * perpShift
 
             val tipBack = cell * (0.13f + 0.04f * min(2, dupRank))
             val tipX = sx2 - ux * tipBack
@@ -276,18 +292,17 @@ class BoardOverlayView(context: Context) : View(context) {
 
             val nx = -uy * (cell * 0.20f)
             val ny = ux * (cell * 0.20f)
-            val head = Path().apply {
-                moveTo(tipX, tipY)
-                lineTo(lineEndX + nx, lineEndY + ny)
-                lineTo(lineEndX - nx, lineEndY - ny)
-                close()
-            }
+            arrowHeadPath.reset()
+            arrowHeadPath.moveTo(tipX, tipY)
+            arrowHeadPath.lineTo(lineEndX + nx, lineEndY + ny)
+            arrowHeadPath.lineTo(lineEndX - nx, lineEndY - ny)
+            arrowHeadPath.close()
             fillPaint.color = baseColor
             fillPaint.alpha = drawArrowAlpha
-            canvas.drawPath(head, fillPaint)
+            canvas.drawPath(arrowHeadPath, fillPaint)
 
             if (promoBadge != null) {
-                drawPromotionBadge(canvas, p2[0], p2[1], cell, promoBadge, s.promotionPieceChar(), dupRank)
+                drawPromotionBadge(canvas, x2, y2, cell, promoBadge, s.promotionPieceChar(), dupRank)
             } else {
                 // Marker badge
                 val marker = when {
@@ -297,7 +312,7 @@ class BoardOverlayView(context: Context) : View(context) {
                     else -> ""
                 }
                 if (marker.isNotEmpty()) {
-                    drawMarkerBadge(canvas, p2[0], p2[1], cell, marker, baseColor)
+                    drawMarkerBadge(canvas, x2, y2, cell, marker, baseColor)
                 }
             }
         }
@@ -475,8 +490,18 @@ class BoardOverlayView(context: Context) : View(context) {
         val row = vis / 8
         val cw = bw / 8f
         val ch = bh / 8f
-        fillPaint.color = color
-        canvas.drawRect(left + col * cw, top + row * ch, left + (col + 1) * cw, top + (row + 1) * ch, fillPaint)
+        // Keep premove indicators on the square perimeter so the piece silhouette remains visible.
+        val stroke = max(dp(2f), min(cw, ch) * 0.04f)
+        premoveTintPaint.color = color
+        premoveTintPaint.strokeWidth = stroke
+        val inset = stroke * 0.5f
+        canvas.drawRect(
+            left + col * cw + inset,
+            top + row * ch + inset,
+            left + (col + 1) * cw - inset,
+            top + (row + 1) * ch - inset,
+            premoveTintPaint
+        )
     }
 
     private fun squareCenter(sqName: String, left: Float, top: Float, bw: Float, bh: Float): FloatArray? {

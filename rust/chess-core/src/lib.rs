@@ -1,5 +1,5 @@
 use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
-use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, jbooleanArray, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -3448,5 +3448,204 @@ mod overlay_geometry_tests {
         assert!(overlay_arrow_coordinates(&[0], false).is_none());
         assert!(overlay_arrow_coordinates(&[0, 64], false).is_none());
         assert!(overlay_arrow_coordinates(&[4, 4], false).is_none());
+    }
+}
+
+fn overlay_mask_square_center(square: usize, board_size: usize, black_orientation: bool) -> (f32, f32) {
+    let file = square % 8;
+    let rank = square / 8;
+    let (col, row) = if black_orientation { (7 - file, rank) } else { (file, 7 - rank) };
+    let cell = board_size as f32 / 8.0;
+    ((col as f32 + 0.5) * cell, (row as f32 + 0.5) * cell)
+}
+fn overlay_mask_circle(mask: &mut [u8], size: usize, cx: f32, cy: f32, radius: f32) {
+    let r2 = radius * radius;
+    let min_x = 0.max((cx - radius).floor() as i32) as usize;
+    let max_x = (size as i32 - 1).min((cx + radius).ceil() as i32) as usize;
+    let min_y = 0.max((cy - radius).floor() as i32) as usize;
+    let max_y = (size as i32 - 1).min((cy + radius).ceil() as i32) as usize;
+    if min_x >= size || min_y >= size { return; }
+    for y in min_y..=max_y {
+        let dy = y as f32 + 0.5 - cy;
+        for x in min_x..=max_x {
+            let dx = x as f32 + 0.5 - cx;
+            if dx * dx + dy * dy <= r2 { mask[y * size + x] = 1; }
+        }
+    }
+}
+fn overlay_mask_capsule(mask: &mut [u8], size: usize, x1: f32, y1: f32, x2: f32, y2: f32, radius: f32) {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let length_sq = dx * dx + dy * dy;
+    if length_sq < 1.0 { overlay_mask_circle(mask, size, x1, y1, radius); return; }
+    let r2 = radius * radius;
+    let min_x = 0.max((x1.min(x2) - radius).floor() as i32) as usize;
+    let max_x = (size as i32 - 1).min((x1.max(x2) + radius).ceil() as i32) as usize;
+    let min_y = 0.max((y1.min(y2) - radius).floor() as i32) as usize;
+    let max_y = (size as i32 - 1).min((y1.max(y2) + radius).ceil() as i32) as usize;
+    if min_x >= size || min_y >= size { return; }
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let t = (((px - x1) * dx + (py - y1) * dy) / length_sq).clamp(0.0, 1.0);
+            let ox = px - (x1 + t * dx);
+            let oy = py - (y1 + t * dy);
+            if ox * ox + oy * oy <= r2 { mask[y * size + x] = 1; }
+        }
+    }
+}
+fn overlay_mask_triangle(mask: &mut [u8], size: usize, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) {
+    let min_x = 0.max(ax.min(bx).min(cx).floor() as i32 - 1) as usize;
+    let max_x = (size as i32 - 1).min(ax.max(bx).max(cx).ceil() as i32 + 1) as usize;
+    let min_y = 0.max(ay.min(by).min(cy).floor() as i32 - 1) as usize;
+    let max_y = (size as i32 - 1).min(ay.max(by).max(cy).ceil() as i32 + 1) as usize;
+    if min_x >= size || min_y >= size { return; }
+    let edge = |x1: f32, y1: f32, x2: f32, y2: f32, px: f32, py: f32| (px-x1)*(y2-y1)-(py-y1)*(x2-x1);
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let e1 = edge(ax,ay,bx,by,px,py);
+            let e2 = edge(bx,by,cx,cy,px,py);
+            let e3 = edge(cx,cy,ax,ay,px,py);
+            if !((e1 < 0.0 || e2 < 0.0 || e3 < 0.0) && (e1 > 0.0 || e2 > 0.0 || e3 > 0.0)) {
+                mask[y * size + x] = 1;
+            }
+        }
+    }
+}
+fn overlay_mask_square_border(mask: &mut [u8], size: usize, visual: usize, cell: f32) {
+    let col = visual % 8;
+    let row = visual / 8;
+    let x0 = ((col as f32 * cell).round() as usize).min(size - 1);
+    let x1 = (((col + 1) as f32 * cell).round() as usize).clamp(x0 + 1, size);
+    let y0 = ((row as f32 * cell).round() as usize).min(size - 1);
+    let y1 = (((row + 1) as f32 * cell).round() as usize).clamp(y0 + 1, size);
+    let border = 2usize.max((cell * 0.04).round() as usize + 2);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if x-x0 < border || x1-1-x < border || y-y0 < border || y1-1-y < border {
+                mask[y * size + x] = 1;
+            }
+        }
+    }
+}
+fn build_overlay_arrow_mask_rust(
+    board_size: usize, from: &[i32], to: &[i32], categories: &[i32], promotions: &[u8], black: bool
+) -> Option<Vec<u8>> {
+    let count = from.len();
+    if !(64..=768).contains(&board_size) || board_size % 8 != 0 || count == 0 || count > 24 ||
+        to.len()!=count || categories.len()!=count || promotions.len()!=count ||
+        from.iter().any(|v| !(0..64).contains(v)) || to.iter().any(|v| !(0..64).contains(v)) ||
+        (0..count).any(|i| from[i]==to[i] || !(0..=3).contains(&categories[i])) { return None; }
+    let mut mask=vec![0u8;board_size*board_size];
+    let cell=board_size as f32/8.0;
+    for i in 0..count {
+        let f=from[i] as usize;
+        let t=to[i] as usize;
+        let category=categories[i];
+        let promotion=promotions[i]!=0;
+        let (x1,y1)=overlay_mask_square_center(f,board_size,black);
+        let (x2,y2)=overlay_mask_square_center(t,board_size,black);
+        let fv=if black {(f/8)*8+7-f%8}else{(7-f/8)*8+f%8};
+        let tv=if black {(t/8)*8+7-t%8}else{(7-t/8)*8+t%8};
+        let dup=if promotion {(0..i).filter(|&j|from[j]==from[i]&&to[j]==to[i]).count()}else{0};
+        if category==3 {
+            overlay_mask_square_border(&mut mask,board_size,fv,cell);
+            overlay_mask_square_border(&mut mask,board_size,tv,cell);
+        }
+        let dx=x2-x1;
+        let dy=y2-y1;
+        let len=(dx*dx+dy*dy).sqrt();
+        if len<1.0 {continue;}
+        let ux=dx/len;
+        let uy=dy/len;
+        let shift=if dup>0 {(if dup%2==1{1.0}else{-1.0})*(((dup+1)/2) as f32)*cell*0.055}else{0.0};
+        let sx1=x1-uy*shift;
+        let sy1=y1+ux*shift;
+        let sx2=x2-uy*shift;
+        let sy2=y2+ux*shift;
+        let width=match category {0=>0.125,1=>if i==0{0.12}else{0.105},2=>0.10,_=>0.12};
+        let back=cell*(0.13+0.04*(dup.min(2) as f32));
+        let tipx=sx2-ux*back;
+        let tipy=sy2-uy*back;
+        let endx=tipx-ux*cell*0.23;
+        let endy=tipy-uy*cell*0.23;
+        if category==0 {
+            let glow=3.5f32.max(cell*width*2.1*0.5)+2.0;
+            overlay_mask_capsule(&mut mask,board_size,sx1,sy1,endx,endy,glow);
+        }
+        let shaft=1.75f32.max(cell*width*0.5)+2.0;
+        overlay_mask_capsule(&mut mask,board_size,sx1,sy1,endx,endy,shaft);
+        let nx=-uy*cell*0.20;
+        let ny=ux*cell*0.20;
+        overlay_mask_triangle(&mut mask,board_size,tipx,tipy,endx+nx,endy+ny,endx-nx,endy-ny);
+        if promotion {
+            let badge_shift=if dup>0 {(if dup%2==1{-1.0}else{1.0})*cell*0.045}else{0.0};
+            let radius=if dup>0{cell*0.16}else{cell*0.195};
+            overlay_mask_circle(&mut mask,board_size,x2+cell*0.21+badge_shift,y2-cell*0.21,radius+2.5);
+        } else if category!=3 {
+            overlay_mask_circle(&mut mask,board_size,x2+cell*0.21,y2-cell*0.21,7.0f32.max(cell*0.17)+3.0);
+        }
+    }
+    Some(mask)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBuildOverlayArrowMask(
+    mut env: JNIEnv<'_>, _class: JClass, board_size: jint,
+    from_squares: JIntArray, to_squares: JIntArray, categories: JIntArray,
+    promotions: JBooleanArray, black_orientation: jboolean,
+) -> jbooleanArray {
+    let n=env.get_array_length(&from_squares).unwrap_or(-1);
+    if n<=0||n>24||env.get_array_length(&to_squares).unwrap_or(-1)!=n||
+        env.get_array_length(&categories).unwrap_or(-1)!=n||env.get_array_length(&promotions).unwrap_or(-1)!=n {
+        return std::ptr::null_mut();
+    }
+    let mut from=vec![0i32;n as usize];
+    let mut to=vec![0i32;n as usize];
+    let mut cats=vec![0i32;n as usize];
+    let mut promo=vec![0u8;n as usize];
+    if env.get_int_array_region(&from_squares,0,&mut from).is_err()||
+        env.get_int_array_region(&to_squares,0,&mut to).is_err()||
+        env.get_int_array_region(&categories,0,&mut cats).is_err()||
+        env.get_boolean_array_region(&promotions,0,&mut promo).is_err() { return std::ptr::null_mut(); }
+    let Some(mask)=build_overlay_arrow_mask_rust(board_size.max(0) as usize,&from,&to,&cats,&promo,black_orientation==JNI_TRUE) else {
+        return std::ptr::null_mut();
+    };
+    let values:Vec<jboolean>=mask.into_iter().map(|v|if v!=0{JNI_TRUE}else{JNI_FALSE}).collect();
+    let output=match env.new_boolean_array(values.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_boolean_array_region(&output,0,&values).is_err(){return std::ptr::null_mut();}
+    output.into_raw()
+}
+#[cfg(test)]
+mod overlay_mask_tests {
+    use super::*;
+    #[test]
+    fn premove_mask_preserves_piece_interior_but_excludes_outline() {
+        let mask=build_overlay_arrow_mask_rust(384,&[12],&[28],&[3],&[0],false).unwrap();
+        let cell=48usize;
+        let e2=6*8+4;
+        let x0=(e2%8)*cell;
+        let y0=(e2/8)*cell;
+        assert_eq!(mask[(y0+2)*384+x0+2],1);
+        assert_eq!(mask[(y0+12)*384+x0+12],0);
+        assert!(mask.iter().filter(|&&v|v!=0).count()<384*384/5);
+    }
+    #[test]
+    fn overlay_mask_covers_arrow_and_marker_without_masking_the_whole_board() {
+        let mask=build_overlay_arrow_mask_rust(384,&[21],&[36],&[1],&[0],false).unwrap();
+        assert!(mask.iter().any(|&v|v!=0));
+        assert!(mask.iter().filter(|&&v|v!=0).count()<384*384/4);
+        let (cx,cy)=overlay_mask_square_center(36,384,false);
+        let bx=(cx+48.0*0.21) as usize;
+        let by=(cy-48.0*0.21) as usize;
+        assert_eq!(mask[by*384+bx],1);
+    }
+    #[test]
+    fn overlay_mask_rejects_malformed_move_arrays() {
+        assert!(build_overlay_arrow_mask_rust(384,&[1],&[1],&[0],&[0],false).is_none());
+        assert!(build_overlay_arrow_mask_rust(384,&[1],&[64],&[0],&[0],false).is_none());
+        assert!(build_overlay_arrow_mask_rust(384,&[1],&[2],&[9],&[0],false).is_none());
     }
 }

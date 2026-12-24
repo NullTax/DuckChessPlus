@@ -1,6 +1,7 @@
 package com.duckchess.live.vision
 
 import com.duckchess.live.chess.ChessPosition
+import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.model.MoveCategory
 import com.duckchess.live.model.MoveSuggestion
 import kotlin.math.hypot
@@ -9,9 +10,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Rasterizes active overlay arrows, wide triangle heads, glows, premove square tint borders,
- * and corner badges (★ / ✓ / !! / =Q / =N) into a canonical 384x384 boolean mask so
- * MediaProjection frames containing our own overlay never pollute piece or highlight recognition.
+ * Canonical-board exclusion mask for DuckChess+'s own overlay.
+ * Rust performs the normal rasterization path; this matching Kotlin path is retained
+ * for JVM tests and devices where the native library cannot be loaded.
  */
 object GeometricArrowMask {
     fun buildMask(
@@ -20,189 +21,203 @@ object GeometricArrowMask {
         suggestions: List<MoveSuggestion>,
         showArrows: Boolean
     ): BooleanArray? {
-        if (!showArrows || suggestions.isEmpty()) return null
+        if (!showArrows || suggestions.isEmpty() || boardSize < 64 || boardSize % 8 != 0) return null
+        val fromSquares = IntArray(suggestions.size)
+        val toSquares = IntArray(suggestions.size)
+        val categories = IntArray(suggestions.size)
+        val promotions = BooleanArray(suggestions.size)
+        for ((index, suggestion) in suggestions.withIndex()) {
+            if (suggestion.move.length < 4) return buildFallbackMask(boardSize, orientation, suggestions)
+            val from = ChessPosition.parseSquare(suggestion.move.substring(0, 2))
+            val to = ChessPosition.parseSquare(suggestion.move.substring(2, 4))
+            if (from !in 0..63 || to !in 0..63 || from == to) {
+                return buildFallbackMask(boardSize, orientation, suggestions)
+            }
+            fromSquares[index] = from
+            toSquares[index] = to
+            categories[index] = when (suggestion.category) {
+                MoveCategory.BRILLIANT -> 0
+                MoveCategory.BEST -> 1
+                MoveCategory.GOOD -> 2
+                MoveCategory.PREMOVE -> 3
+            }
+            promotions[index] = suggestion.promotionBadgeLabel() != null
+        }
+        RustChessCore.buildOverlayArrowMask(
+            boardSize, fromSquares, toSquares, categories, promotions, orientation == "black"
+        )?.let { return it }
+        return buildFallbackMask(boardSize, orientation, suggestions)
+    }
+
+    private fun buildFallbackMask(
+        boardSize: Int,
+        orientation: String,
+        suggestions: List<MoveSuggestion>
+    ): BooleanArray {
         val mask = BooleanArray(boardSize * boardSize)
         val cell = boardSize / 8f
-        val badgeRadius = max(7f, cell * 0.23f) + 3.5f
-
-        for (s in suggestions) {
-            if (s.move.length < 4) continue
-            val fromSq = ChessPosition.parseSquare(s.move.substring(0, 2))
-            val toSq = ChessPosition.parseSquare(s.move.substring(2, 4))
-            if (fromSq < 0 || toSq < 0) continue
-
-            val fromVis = ChessPosition.squareToVisualIndex(fromSq, orientation)
-            val toVis = ChessPosition.squareToVisualIndex(toSq, orientation)
-            val x1 = ((fromVis % 8) + 0.5f) * cell
-            val y1 = ((fromVis / 8) + 0.5f) * cell
-            val x2 = ((toVis % 8) + 0.5f) * cell
-            val y2 = ((toVis / 8) + 0.5f) * cell
-
-            if (s.category == MoveCategory.PREMOVE) {
-                // BoardOverlayView tints origin and destination squares; mask their background border
-                // sampling region + arrow shaft + head while preserving interior piece silhouettes.
-                paintSquareTintBorder(mask, boardSize, fromVis, cell)
-                paintSquareTintBorder(mask, boardSize, toVis, cell)
-                paintCapsule(mask, boardSize, x1, y1, x2, y2, max(4.5f, cell * 0.08f) + 2.5f)
-            } else {
-                val shaftHalfW = if (s.category == MoveCategory.BRILLIANT) {
-                    max(5.5f, cell * 0.11f) + 2.5f
-                } else {
-                    max(3.6f, cell * 0.065f) + 2.0f
+        for ((index, suggestion) in suggestions.withIndex()) {
+            if (suggestion.move.length < 4) continue
+            val from = ChessPosition.parseSquare(suggestion.move.substring(0, 2))
+            val to = ChessPosition.parseSquare(suggestion.move.substring(2, 4))
+            if (from !in 0..63 || to !in 0..63 || from == to) continue
+            val fromVisual = ChessPosition.squareToVisualIndex(from, orientation)
+            val toVisual = ChessPosition.squareToVisualIndex(to, orientation)
+            val x1 = ((fromVisual % 8) + 0.5f) * cell
+            val y1 = ((fromVisual / 8) + 0.5f) * cell
+            val x2 = ((toVisual % 8) + 0.5f) * cell
+            val y2 = ((toVisual / 8) + 0.5f) * cell
+            val promotion = suggestion.promotionBadgeLabel() != null
+            val duplicateRank = if (promotion) {
+                (0 until index).count {
+                    suggestions[it].move.length >= 4 &&
+                        suggestions[it].move.substring(0, 4) == suggestion.move.substring(0, 4)
                 }
-                paintCapsule(mask, boardSize, x1, y1, x2, y2, shaftHalfW)
+            } else 0
+
+            if (suggestion.category == MoveCategory.PREMOVE) {
+                // Premove indicators are perimeter strokes, so leave the piece interior untouched.
+                paintSquareTintBorder(mask, boardSize, fromVisual, cell)
+                paintSquareTintBorder(mask, boardSize, toVisual, cell)
             }
 
-            // Full arrowhead triangle (matches BoardOverlayView tip=0.13*cell, base=0.36*cell, wing=0.20*cell)
             val dx = x2 - x1
             val dy = y2 - y1
-            val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-            if (len >= 1f) {
-                val ux = dx / len
-                val uy = dy / len
-                val tipX = x2 - ux * (cell * 0.08f)
-                val tipY = y2 - uy * (cell * 0.08f)
-                val baseX = x2 - ux * (cell * 0.40f)
-                val baseY = y2 - uy * (cell * 0.40f)
-                val wing = cell * 0.25f + 4f
-                val nx = -uy * wing
-                val ny = ux * wing
-                paintTriangle(
-                    mask,
-                    boardSize,
-                    tipX, tipY,
-                    baseX + nx, baseY + ny,
-                    baseX - nx, baseY - ny
-                )
+            val length = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            if (length < 1f) continue
+            val ux = dx / length
+            val uy = dy / length
+            val shift = if (duplicateRank > 0) {
+                (if (duplicateRank % 2 == 1) 1f else -1f) *
+                    ((duplicateRank + 1) / 2) * (cell * 0.055f)
+            } else 0f
+            val sx1 = x1 - uy * shift
+            val sy1 = y1 + ux * shift
+            val sx2 = x2 - uy * shift
+            val sy2 = y2 + ux * shift
+            val widthScale = when (suggestion.category) {
+                MoveCategory.BRILLIANT -> 0.125f
+                MoveCategory.BEST -> if (index == 0) 0.12f else 0.105f
+                MoveCategory.GOOD -> 0.10f
+                MoveCategory.PREMOVE -> 0.12f
             }
+            val tipBack = cell * (0.13f + 0.04f * min(2, duplicateRank))
+            val tipX = sx2 - ux * tipBack
+            val tipY = sy2 - uy * tipBack
+            val lineEndX = tipX - ux * (cell * 0.23f)
+            val lineEndY = tipY - uy * (cell * 0.23f)
+            if (suggestion.category == MoveCategory.BRILLIANT) {
+                val glowRadius = max(3.5f, cell * widthScale * 2.1f * 0.5f) + 2f
+                paintCapsule(mask, boardSize, sx1, sy1, lineEndX, lineEndY, glowRadius)
+            }
+            val shaftRadius = max(1.75f, cell * widthScale * 0.5f) + 2f
+            paintCapsule(mask, boardSize, sx1, sy1, lineEndX, lineEndY, shaftRadius)
+            val nx = -uy * (cell * 0.20f)
+            val ny = ux * (cell * 0.20f)
+            paintTriangle(
+                mask, boardSize,
+                tipX, tipY,
+                lineEndX + nx, lineEndY + ny,
+                lineEndX - nx, lineEndY - ny
+            )
 
-            // Corner marker badge (★ / ✓ / !! / =Q / =N / =R / =B)
-            if (s.category != MoveCategory.PREMOVE || s.promotionPieceChar() != null) {
-                val badgeX = x2 + cell * 0.21f
-                val badgeY = y2 - cell * 0.21f
-                paintCircle(mask, boardSize, badgeX, badgeY, max(badgeRadius, cell * 0.23f))
+            if (promotion) {
+                val badgeShift = if (duplicateRank > 0) {
+                    (if (duplicateRank % 2 == 1) -1f else 1f) * cell * 0.045f
+                } else 0f
+                val radius = if (duplicateRank > 0) cell * 0.16f else cell * 0.195f
+                paintCircle(mask, boardSize, x2 + cell * 0.21f + badgeShift, y2 - cell * 0.21f, radius + 2.5f)
+            } else if (suggestion.category != MoveCategory.PREMOVE) {
+                paintCircle(mask, boardSize, x2 + cell * 0.21f, y2 - cell * 0.21f, max(7f, cell * 0.17f) + 3f)
             }
         }
         return mask
     }
 
-    private fun paintSquareTintBorder(
-        mask: BooleanArray,
-        boardSize: Int,
-        visIdx: Int,
-        cell: Float
-    ) {
-        val col = visIdx % 8
-        val row = visIdx / 8
-        val x0 = (col * cell).roundToInt().coerceIn(0, boardSize - 1)
-        val x1 = ((col + 1) * cell).roundToInt().coerceIn(x0 + 1, boardSize)
-        val y0 = (row * cell).roundToInt().coerceIn(0, boardSize - 1)
-        val y1 = ((row + 1) * cell).roundToInt().coerceIn(y0 + 1, boardSize)
-        val border = max(7, (cell * 0.165f).roundToInt())
-
+    private fun paintSquareTintBorder(mask: BooleanArray, size: Int, visualIndex: Int, cell: Float) {
+        val col = visualIndex % 8
+        val row = visualIndex / 8
+        val x0 = (col * cell).roundToInt().coerceIn(0, size - 1)
+        val x1 = ((col + 1) * cell).roundToInt().coerceIn(x0 + 1, size)
+        val y0 = (row * cell).roundToInt().coerceIn(0, size - 1)
+        val y1 = ((row + 1) * cell).roundToInt().coerceIn(y0 + 1, size)
+        val border = max(2, (cell * 0.04f).roundToInt() + 2)
         for (y in y0 until y1) {
-            val rowOff = y * boardSize
-            val onTopOrBot = (y - y0) < border || (y1 - 1 - y) < border
-            if (onTopOrBot) {
-                for (x in x0 until x1) {
-                    mask[rowOff + x] = true
-                }
-            } else {
-                val leftEnd = min(x1, x0 + border)
-                for (x in x0 until leftEnd) {
-                    mask[rowOff + x] = true
-                }
-                val rightStart = max(x0, x1 - border)
-                for (x in rightStart until x1) {
-                    mask[rowOff + x] = true
-                }
+            val rowOffset = y * size
+            for (x in x0 until x1) {
+                if (x - x0 < border || x1 - 1 - x < border ||
+                    y - y0 < border || y1 - 1 - y < border
+                ) mask[rowOffset + x] = true
             }
         }
     }
 
     private fun paintTriangle(
-        mask: BooleanArray,
-        size: Int,
-        ax: Float, ay: Float,
-        bx: Float, by: Float,
-        cx: Float, cy: Float
+        mask: BooleanArray, size: Int,
+        ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float
     ) {
         val minX = max(0, min(ax, min(bx, cx)).toInt() - 1)
         val maxX = min(size - 1, max(ax, max(bx, cx)).toInt() + 1)
         val minY = max(0, min(ay, min(by, cy)).toInt() - 1)
         val maxY = min(size - 1, max(ay, max(by, cy)).toInt() + 1)
-
-        fun edge(x1: Float, y1: Float, x2: Float, y2: Float, px: Float, py: Float): Float {
-            return (px - x1) * (y2 - y1) - (py - y1) * (x2 - x1)
-        }
-
+        fun edge(x1: Float, y1: Float, x2: Float, y2: Float, px: Float, py: Float) =
+            (px - x1) * (y2 - y1) - (py - y1) * (x2 - x1)
         for (y in minY..maxY) {
             val py = y + 0.5f
-            val rowOff = y * size
+            val rowOffset = y * size
             for (x in minX..maxX) {
                 val px = x + 0.5f
                 val e1 = edge(ax, ay, bx, by, px, py)
                 val e2 = edge(bx, by, cx, cy, px, py)
                 val e3 = edge(cx, cy, ax, ay, px, py)
-                val hasNeg = (e1 < 0f) || (e2 < 0f) || (e3 < 0f)
-                val hasPos = (e1 > 0f) || (e2 > 0f) || (e3 > 0f)
-                if (!(hasNeg && hasPos)) {
-                    mask[rowOff + x] = true
-                }
+                val hasNegative = e1 < 0f || e2 < 0f || e3 < 0f
+                val hasPositive = e1 > 0f || e2 > 0f || e3 > 0f
+                if (!(hasNegative && hasPositive)) mask[rowOffset + x] = true
             }
         }
     }
 
-    private fun paintCircle(mask: BooleanArray, size: Int, cx: Float, cy: Float, r: Float) {
-        val r2 = r * r
-        val minX = max(0, (cx - r).toInt())
-        val maxX = min(size - 1, (cx + r).toInt() + 1)
-        val minY = max(0, (cy - r).toInt())
-        val maxY = min(size - 1, (cy + r).toInt() + 1)
+    private fun paintCircle(mask: BooleanArray, size: Int, cx: Float, cy: Float, radius: Float) {
+        val radiusSquared = radius * radius
+        val minX = max(0, (cx - radius).toInt())
+        val maxX = min(size - 1, (cx + radius).toInt() + 1)
+        val minY = max(0, (cy - radius).toInt())
+        val maxY = min(size - 1, (cy + radius).toInt() + 1)
         for (y in minY..maxY) {
-            val dy = y - cy
-            val rowOff = y * size
+            val dy = y + 0.5f - cy
+            val rowOffset = y * size
             for (x in minX..maxX) {
-                val dx = x - cx
-                if (dx * dx + dy * dy <= r2) {
-                    mask[rowOff + x] = true
-                }
+                val dx = x + 0.5f - cx
+                if (dx * dx + dy * dy <= radiusSquared) mask[rowOffset + x] = true
             }
         }
     }
 
     private fun paintCapsule(
-        mask: BooleanArray,
-        size: Int,
-        x1: Float,
-        y1: Float,
-        x2: Float,
-        y2: Float,
-        r: Float
+        mask: BooleanArray, size: Int,
+        x1: Float, y1: Float, x2: Float, y2: Float, radius: Float
     ) {
         val dx = x2 - x1
         val dy = y2 - y1
-        val lenSq = dx * dx + dy * dy
-        if (lenSq < 1f) {
-            paintCircle(mask, size, x1, y1, r)
+        val lengthSquared = dx * dx + dy * dy
+        if (lengthSquared < 1f) {
+            paintCircle(mask, size, x1, y1, radius)
             return
         }
-        val r2 = r * r
-        val minX = max(0, (min(x1, x2) - r).roundToInt())
-        val maxX = min(size - 1, (max(x1, x2) + r).roundToInt())
-        val minY = max(0, (min(y1, y2) - r).roundToInt())
-        val maxY = min(size - 1, (max(y1, y2) + r).roundToInt())
+        val radiusSquared = radius * radius
+        val minX = max(0, (min(x1, x2) - radius).roundToInt())
+        val maxX = min(size - 1, (max(x1, x2) + radius).roundToInt())
+        val minY = max(0, (min(y1, y2) - radius).roundToInt())
+        val maxY = min(size - 1, (max(y1, y2) + radius).roundToInt())
         for (y in minY..maxY) {
-            val rowOff = y * size
+            val rowOffset = y * size
             for (x in minX..maxX) {
-                val t = (((x - x1) * dx + (y - y1) * dy) / lenSq).coerceIn(0f, 1f)
-                val px = x1 + t * dx
-                val py = y1 + t * dy
-                val ddx = x - px
-                val ddy = y - py
-                if (ddx * ddx + ddy * ddy <= r2) {
-                    mask[rowOff + x] = true
-                }
+                val px = x + 0.5f
+                val py = y + 0.5f
+                val t = (((px - x1) * dx + (py - y1) * dy) / lengthSquared).coerceIn(0f, 1f)
+                val ox = px - (x1 + t * dx)
+                val oy = py - (y1 + t * dy)
+                if (ox * ox + oy * oy <= radiusSquared) mask[rowOffset + x] = true
             }
         }
     }

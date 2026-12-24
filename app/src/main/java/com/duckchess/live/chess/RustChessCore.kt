@@ -40,6 +40,32 @@ internal object RustChessCore {
     }
 
 
+    /** Rust rasterizes the canonical-board exclusion mask for DuckChess+'s own overlay. */
+    fun buildOverlayArrowMask(
+        boardSize: Int,
+        fromSquares: IntArray,
+        toSquares: IntArray,
+        categories: IntArray,
+        promotions: BooleanArray,
+        blackOrientation: Boolean
+    ): BooleanArray? {
+        val count = fromSquares.size
+        if (!available || boardSize !in 64..768 || boardSize % 8 != 0 ||
+            count == 0 || count > 24 || toSquares.size != count ||
+            categories.size != count || promotions.size != count ||
+            fromSquares.any { it !in 0..63 } || toSquares.any { it !in 0..63 } ||
+            fromSquares.indices.any { fromSquares[it] == toSquares[it] } ||
+            categories.any { it !in 0..3 }
+        ) return null
+        return try {
+            nativeBuildOverlayArrowMask(
+                boardSize, fromSquares, toSquares, categories, promotions, blackOrientation
+            ).takeIf { it.size == boardSize * boardSize }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     /** Batch-convert [from, to, ...] square indices (a1=0) into normalized arrow endpoints. */
     fun overlayArrowCoordinates(squarePairs: IntArray, blackOrientation: Boolean): FloatArray? {
         if (!available || squarePairs.isEmpty() || squarePairs.size > 96 || squarePairs.size % 2 != 0 ||
@@ -718,6 +744,16 @@ internal object RustChessCore {
         powerSave: Boolean,
         thermalStatus: Int
     ): IntArray?
+
+    @JvmStatic
+    private external fun nativeBuildOverlayArrowMask(
+        boardSize: Int,
+        fromSquares: IntArray,
+        toSquares: IntArray,
+        categories: IntArray,
+        promotions: BooleanArray,
+        blackOrientation: Boolean
+    ): BooleanArray
 
     @JvmStatic
     private external fun nativeOverlayArrowCoordinates(squarePairs: IntArray, blackOrientation: Boolean): FloatArray
