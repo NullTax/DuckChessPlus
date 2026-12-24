@@ -35,6 +35,14 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun periodicFullFrameRelocationDetectsBoardMovementAndResizeBeyondTolerance() {
+        assertFalse(LiveFramePacing.hasBoardGeometryChanged(100, 200, 400, 103, 202, 402, 4))
+        assertTrue(LiveFramePacing.hasBoardGeometryChanged(100, 200, 400, 110, 202, 400, 4))
+        assertTrue(LiveFramePacing.hasBoardGeometryChanged(100, 200, 400, 100, 200, 410, 4))
+        assertFalse(LiveFramePacing.hasBoardGeometryChanged(100, 200, 400, 100, 200, 400, -1))
+    }
+
+    @Test
     fun temporaryBoardOcclusionUsesBoundedProbesBeforeDeepIdle() {
         assertTrue(LiveFramePacing.isBoardOcclusionProbeDue(1_000L, 0L))
         assertFalse(LiveFramePacing.isBoardOcclusionProbeDue(1_249L, 1_000L))
