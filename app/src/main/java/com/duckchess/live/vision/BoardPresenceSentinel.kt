@@ -149,6 +149,6 @@ internal object BoardPresenceSentinel {
             }
         }
         val averageError = error / 64L
-        return averageError < separation * MAX_CLASS_ERROR_RATIO
+        return averageError.toFloat() < separation * MAX_CLASS_ERROR_RATIO
     }
 }
