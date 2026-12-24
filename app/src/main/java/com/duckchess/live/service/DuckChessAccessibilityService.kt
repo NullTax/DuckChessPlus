@@ -22,11 +22,11 @@ class DuckChessAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         when (event?.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                foregroundPackage = event.packageName?.toString()
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                event.packageName?.toString()?.let { foregroundPackage = it }
                 AccessibilityWindowSignals.recordWindowChange()
             }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> AccessibilityWindowSignals.recordWindowChange()
         }
         WirelessDebuggingPairingCoordinator.inspectSettingsPairingScreen(this, event?.packageName?.toString())
     }
@@ -60,7 +60,7 @@ class DuckChessAccessibilityService : AccessibilityService() {
     }
 
     private fun dispatchTap(x: Float, y: Float, callback: (Boolean) -> Unit) {
-        val path = Path().apply { moveTo(x, y) }
+        val path = Path().apply { moveTo(x, y); lineTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 70L)).build()
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
@@ -72,7 +72,7 @@ class DuckChessAccessibilityService : AccessibilityService() {
 
     private fun isBlockedTarget(pkg: String): Boolean {
         if (pkg == "com.duckchess.plus" || pkg == "com.chess" || pkg == "org.lichess.mobileapp") return true
-        return listOf("chrome", "firefox", "browser", "opera", "edge", "duckduckgo", "webview").any(pkg::contains)
+        return listOf("chrome", "firefox", "browser", "opera", "edge", "duckduckgo", "webview").any { blocked -> pkg.contains(blocked) }
     }
 
     companion object {
