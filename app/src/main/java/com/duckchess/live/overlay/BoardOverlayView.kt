@@ -87,6 +87,20 @@ class BoardOverlayView(context: Context) : View(context) {
         realScreenH = max(1, h)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // A visible overlay may be reattached after its service/window lifecycle changes.
+        // Force the retained latest arrow snapshot to be painted on the first frame.
+        postInvalidateOnAnimation()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (changedView === this && visibility == View.VISIBLE) {
+            postInvalidateOnAnimation()
+        }
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w >= 360 && h >= 360 && (w != oldw || h != oldh)) {
@@ -95,9 +109,12 @@ class BoardOverlayView(context: Context) : View(context) {
     }
 
     fun setBoardNormRect(rect: NormalizedRect?) {
-        if (boardNormRect == rect) return
+        if (boardNormRect == rect) {
+            postInvalidateOnAnimation()
+            return
+        }
         boardNormRect = rect
-        invalidate()
+        postInvalidateOnAnimation()
     }
 
     fun getBoardNormRect(): NormalizedRect? = boardNormRect
@@ -131,7 +148,12 @@ class BoardOverlayView(context: Context) : View(context) {
         if (this.suggestions == suggestions && this.evaluation == evaluation &&
             this.orientation == nextOrientation && this.showArrows == showArrows &&
             this.showEvalBar == showEvalBar && this.arrowAlpha == nextAlpha
-        ) return
+        ) {
+            // Even identical state can need repainting after a window visibility/attachment
+            // transition; do not let equality short-circuit a missed compositor frame.
+            postInvalidateOnAnimation()
+            return
+        }
         val nextSuggestions = suggestions.toList()
         val validIndices = ArrayList<Int>(nextSuggestions.size)
         val squarePairs = ArrayList<Int>(nextSuggestions.size * 2)
@@ -171,7 +193,7 @@ class BoardOverlayView(context: Context) : View(context) {
         this.showArrows = showArrows
         this.showEvalBar = showEvalBar
         this.arrowAlpha = nextAlpha
-        invalidate()
+        postInvalidateOnAnimation()
     }
 
     private fun effectiveAlpha(baseAlpha: Int): Int {
