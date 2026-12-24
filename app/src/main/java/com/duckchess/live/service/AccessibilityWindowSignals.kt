@@ -13,7 +13,15 @@ internal object AccessibilityWindowSignals {
     val revision: Long
         get() = revisionCounter.get()
 
+    @Volatile
+    var onWindowChange: (() -> Unit)? = null
+
     fun recordWindowChange() {
         revisionCounter.incrementAndGet()
+        try {
+            onWindowChange?.invoke()
+        } catch (_: RuntimeException) {
+            // Accessibility must never take down the system-bound service.
+        }
     }
 }
