@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 mod chesstal_bridge;
+mod deep_idle;
 
 mod live_intelligence {
 //! Focused live-operation policies for DuckChess+.
