@@ -1127,7 +1127,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 handleSyncFrame(bmp, isManualUserSync = isManual)
                 lastProcessedLiveFrameSequence = latestFrameSequence
                 if (!hasValidBoardSync) {
-                    if (framePixelsBuffer.isNotEmpty()) framePixelsBuffer.fill(0)
+                    if (framePixelsBuffer.isNotEmpty()) {
+                        framePixelsBuffer.fill(0)
+                        // The full-display pixel array is several megabytes on common devices.
+                        // Deep idle releases it rather than retaining it between one-second probes.
+                        framePixelsBuffer = IntArray(0)
+                    }
+                    prevFrameThumb?.fill(0)
+                    prevFrameThumb = null
+                    lastEvaluatedThumb?.fill(0)
+                    lastEvaluatedThumb = null
+                    lastEvaluatedArrowMask?.fill(false)
+                    lastEvaluatedArrowMask = null
                     releaseLatestFrameBitmap()
                 }
                 staticSinceMs = now
@@ -1764,7 +1775,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 engineReqGen.incrementAndGet()
                 stockfish.stopCurrentSearch()
                 currentSuggestions = emptyList()
-                stageArrowCaptureMask(null)
+                clearArrowCaptureMaskForHiddenOverlay()
+                lastEvaluatedArrowMask?.fill(false)
+                lastEvaluatedArrowMask = null
                 lastFailedProbeThumb = extractFullFrameThumb48(bmp)
                 val blocked = frameBlack || LiveStateRepository.current.isProtectedBlackFrame
                 mainHandler.post {
