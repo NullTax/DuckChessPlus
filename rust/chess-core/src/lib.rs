@@ -4,6 +4,8 @@ use jni::JNIEnv;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+mod chesstal_bridge;
+
 mod live_intelligence {
 //! Focused live-operation policies for DuckChess+.
 //!
