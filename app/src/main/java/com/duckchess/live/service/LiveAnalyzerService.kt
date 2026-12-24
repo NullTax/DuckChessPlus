@@ -1460,17 +1460,23 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (lastAppliedSettings?.unclearProtectionEnabled == true) {
             val protection = RustChessCore.startUnclearProtection(System.nanoTime() / 1_000_000L)
             when (protection) {
-                RustChessCore.UNCLEAR_ACTIVE, RustChessCore.UNCLEAR_WAITING_FOR_CLEAR -> {
-                    unclearProtectionActive = protection == RustChessCore.UNCLEAR_ACTIVE
+                RustChessCore.UNCLEAR_ACTIVE -> {
+                    unclearProtectionActive = true
                     liveReconciliationWatchdog.reset()
-                    if (unclearProtectionActive) {
-                        Log.i("DuckChessLive", "Unclear Protection activated: full-frame board scan and dual-orientation verification")
-                        mainHandler.post {
-                            LiveStateRepository.update { it.copy(statusMessage = "Unclear Protection · verifying complete board") }
-                            floatingHudView?.render(LiveStateRepository.current)
-                        }
+                    Log.i("DuckChessLive", "Unclear Protection activated: full-frame board scan and dual-orientation verification")
+                    mainHandler.post {
+                        LiveStateRepository.update { it.copy(statusMessage = "Unclear Protection · verifying complete board") }
+                        floatingHudView?.render(LiveStateRepository.current)
                     }
                     requestCompositorNudge()
+                    return false
+                }
+                RustChessCore.UNCLEAR_WAITING_FOR_CLEAR -> {
+                    // Timed-out protection stays dormant until a normal fresh frame matches
+                    // the last trusted board. Do not keep forcing captures during this pause.
+                    unclearProtectionActive = false
+                    needsFollowUpCheck = false
+                    liveReconciliationWatchdog.reset()
                     return false
                 }
                 RustChessCore.UNCLEAR_TIMED_OUT -> {
