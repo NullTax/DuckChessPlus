@@ -1924,12 +1924,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
         squareConfidences: FloatArray,
         overallConfidence: Float,
         trustedBoard: CharArray,
-        requireSecondary: Boolean = false
+        requireSecondary: Boolean = false,
+        orientation: String = vision.orientation
     ): CharArray? {
         if (primaryBoard.size != 64 || squareConfidences.size != 64) return null
         val secondaryScan = RustChessCore.chessTalScan(
             canonical, DuckVisionEngine.BOARD_SIZE, DuckVisionEngine.BOARD_SIZE,
-            vision.orientation == "black"
+            orientation == "black"
         )
         val secondaryPosition = secondaryScan?.takeIf { it.second >= 1.0f }?.let {
             ChessPosition.fromFen("${it.first} w - - 0 1")
@@ -1942,7 +1943,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             squareConfidences = squareConfidences,
             overallConfidence = overallConfidence,
             secondaryScore = secondaryScan?.second ?: 0f,
-            blackOrientation = vision.orientation == "black"
+            blackOrientation = orientation == "black"
         )?.takeIf { it.contentEquals(primaryBoard) }
     }
 
@@ -2120,7 +2121,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val fused = pos?.let {
                     fuseRecognitionBoard(
                         canonical, it.board, FloatArray(64) { 1f },
-                        opening.confidence, fusionTrusted, requireSecondary = true
+                        opening.confidence, fusionTrusted, requireSecondary = true,
+                        orientation = opening.orientation
                     )
                 }
                 if (pos != null && fused != null) {
