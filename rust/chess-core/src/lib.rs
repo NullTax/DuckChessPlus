@@ -219,18 +219,17 @@ fn compute_native_engine_resource_profile(
     let cores = available_cores.clamp(1, 16);
 
     // Preserve headroom for Android capture, Rust vision, and the overlay.
-    let mut threads = cores.min(4);
-    if low_memory || power_save { threads = threads.min(2); }
-    if thermal_status >= 2 { threads = threads.min(3); }
-    if thermal_status >= 3 { threads = threads.min(2); }
+    let mut threads = cores.min(8);
+    if low_memory || power_save { threads = threads.min((cores / 2).max(1)); }
+    if thermal_status >= 2 { threads = threads.min(((cores * 3) / 4).max(1)); }
+    if thermal_status >= 3 { threads = threads.min(3); }
     if thermal_status >= 4 { threads = 1; }
 
-    let mut max_hash_mb = if total <= 4_096 { 384 }
-        else if total <= 6_144 { 512 }
-        else if total <= 8_192 { 768 }
+    let mut max_hash_mb = if total <= 4_096 { 512 }
+        else if total <= 6_144 { 768 }
         else { 1_024 };
     if low_memory { max_hash_mb = max_hash_mb.min(256); }
-    if power_save { max_hash_mb = max_hash_mb.min(384); }
+    if power_save { max_hash_mb = max_hash_mb.min(512); }
     if thermal_status >= 3 { max_hash_mb = max_hash_mb.min(512); }
     if thermal_status >= 4 { max_hash_mb = max_hash_mb.min(384); }
 
@@ -239,12 +238,12 @@ fn compute_native_engine_resource_profile(
     let physical_ceiling = (total - total_reserve_mb)
         .min(available - free_reserve_mb).max(32).min(max_hash_mb);
 
-    let mut ram_fraction = 0.30f32;
+    let mut ram_fraction = 0.40f32;
     if low_memory { ram_fraction = ram_fraction.min(0.16); }
-    if power_save { ram_fraction = ram_fraction.min(0.22); }
-    if thermal_status >= 2 { ram_fraction = ram_fraction.min(0.24); }
-    if thermal_status >= 3 { ram_fraction = ram_fraction.min(0.18); }
-    if thermal_status >= 4 { ram_fraction = ram_fraction.min(0.12); }
+    if power_save { ram_fraction = ram_fraction.min(0.28); }
+    if thermal_status >= 2 { ram_fraction = ram_fraction.min(0.32); }
+    if thermal_status >= 3 { ram_fraction = ram_fraction.min(0.24); }
+    if thermal_status >= 4 { ram_fraction = ram_fraction.min(0.16); }
     let target_hash_mb = (total as f32 * ram_fraction) as i32;
     let hash_mb = ((target_hash_mb / 64) * 64).max(32).min(physical_ceiling);
     (threads, hash_mb)
@@ -3354,14 +3353,14 @@ mod tests {
     #[test]
     fn native_engine_resource_profile_respects_device_pressure() {
         let normal = compute_native_engine_resource_profile(4_096, 3_000, 8, false, false, 0);
-        assert_eq!(normal.0, 4);
-        assert!(normal.1 <= 384 && normal.1 >= 32);
+        assert_eq!(normal.0, 8);
+        assert!(normal.1 <= 512 && normal.1 >= 32);
         let low = compute_native_engine_resource_profile(4_096, 900, 8, true, false, 0);
-        assert!(low.0 <= 2 && low.1 <= 256);
+        assert!(low.0 <= 4 && low.1 <= 256);
         let saver = compute_native_engine_resource_profile(8_192, 6_000, 8, false, true, 0);
-        assert!(saver.0 <= 2 && saver.1 <= 384);
+        assert!(saver.0 <= 4 && saver.1 <= 512);
         let severe = compute_native_engine_resource_profile(8_192, 6_000, 8, false, false, 3);
-        assert!(severe.0 <= 2 && severe.1 <= 512);
+        assert!(severe.0 <= 3 && severe.1 <= 512);
         let critical = compute_native_engine_resource_profile(8_192, 6_000, 8, false, false, 4);
         assert_eq!(critical.0, 1);
         assert!(critical.1 <= 384);
