@@ -208,7 +208,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
         pendingStableArrowMask = nextMask?.copyOf()
         arrowMaskTransitionFramesRemaining = 3
-        overlayBaselineRefreshSawMotion = false
+        if (overlayBaselineRefreshAtMs <= 0L) {
+            overlayBaselineRefreshSawMotion = false
+        }
         overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
     }
 
@@ -2249,8 +2251,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 consecutiveRejectedLiveFrames = 0
                 recordBlackFrameObservation(false)
                 setLastEvaluatedThumb(curThumb)
-                overlayBaselineRefreshAtMs = 0L
-                overlayBaselineRefreshSawMotion = false
+                // Keep any in-progress mask redraw refresh alive; it must finish only
+                // after the three fresh compositor frames have settled.
                 if (arrowsTemporarilySuppressed) {
                     restoreSuppressedArrowsIfUnchanged()
                     overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
