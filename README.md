@@ -29,7 +29,7 @@
 - The same DuckFusion gate now protects both the floating Live Analyzer and the in-app Web Chess pipeline: opening sync, mid-game sync, alternate-orientation resync, force-sync samples, live observations, and automatic new-game resets all require trusted same-frame evidence before Stockfish can receive a new position.
 - Overlay arrow-mask pixels are mapped to board squares before fusion. Arrow-obscured squares cannot count as ChessTal agreement; they need very high direct Vision confidence, otherwise the board remains UNKNOWN until a clean frame arrives.
 - Changed-square confidence is checked against the currently trusted board. When ChessTal-RS is unavailable or its scan score is insufficient, DuckFusion uses a stricter primary-only confidence threshold.
-- The normal live-observation gate now requires three independent fresh frames for every changed position; the former two-frame fast path is removed.
+- Every sync path—including first-board detection, automatic sync, force sync, alternate-orientation resync, and live moves—uses three distinct fresh captures with per-frame fusion before a changed position can reach Stockfish; the former two-frame fast path is removed.
 
 ### Fixes
 - **Phantom-position containment:** recognizer disagreement, weak per-square class probability, ambiguous top-two margin, or a legal-continuation-only identity change is rejected as UNKNOWN. The last trusted position is retained and the rejected observation is not handed to Stockfish.
