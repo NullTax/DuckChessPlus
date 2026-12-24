@@ -34,7 +34,16 @@ internal data class RustMotionTrack(
     val confidence: Float
 )
 
-internal object RustChessCore {
+internal data class ChessTalScanResult(
+    val fen: String,
+    val score: Float,
+    /** CNN top-class probabilities in FEN a8..h1 order. */
+    val squareConfidences: FloatArray,
+    /** CNN top-two probability margins in FEN a8..h1 order. */
+    val squareMargins: FloatArray
+)
+
+object RustChessCore {
     const val OBSERVATION_PENDING = 0
     const val OBSERVATION_CONFIRMED = 1
     const val OBSERVATION_UNCHANGED = 2
@@ -404,6 +413,8 @@ internal object RustChessCore {
         trustedBoard: CharArray,
         primaryBoard: CharArray,
         secondaryBoard: CharArray?,
+        secondarySquareConfidences: FloatArray?,
+        secondarySquareMargins: FloatArray?,
         squareConfidences: FloatArray,
         overallConfidence: Float,
         secondaryScore: Float,
@@ -411,34 +422,45 @@ internal object RustChessCore {
     ): CharArray? {
         if (!available || trustedBoard.size != 64 || primaryBoard.size != 64 ||
             (secondaryBoard != null && secondaryBoard.size != 64) ||
+            (secondaryBoard != null && (secondarySquareConfidences?.size != 64 || secondarySquareMargins?.size != 64)) ||
             squareConfidences.size != 64 || !overallConfidence.isFinite() ||
             (secondaryBoard != null && (!secondaryScore.isFinite() || secondaryScore < 1.0f))
         ) return null
         return try {
             nativeFuseBoardEvidence(
-                trustedBoard.concatToString(),
-                primaryBoard.concatToString(),
+                trustedBoard.concatToString(), primaryBoard.concatToString(),
                 secondaryBoard?.concatToString() ?: "",
-                squareConfidences,
-                overallConfidence,
-                secondaryScore,
-                blackOrientation
+                secondarySquareConfidences ?: FloatArray(0),
+                secondarySquareMargins ?: FloatArray(0),
+                squareConfidences, overallConfidence, secondaryScore, blackOrientation
             ).takeIf { it.length == 64 && it.all { ch -> ch in ".PNBRQKpnbrqk" } }?.toCharArray()
         } catch (_: NullPointerException) { null }
           catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
     }
 
-    fun chessTalScan(argb: IntArray, width: Int, height: Int, rotateForWhiteBottom: Boolean): Pair<String, Float>? {
+    fun chessTalScan(argb: IntArray, width: Int, height: Int, rotateForWhiteBottom: Boolean): ChessTalScanResult? {
         if (!available || width < 160 || height < 160 ||
             width.toLong() * height.toLong() != argb.size.toLong()) return null
         return try {
             val result = nativeChessTalScan(argb, width, height, rotateForWhiteBottom) ?: return null
-            val parts = result.split('|', limit = 2)
-            if (parts.size != 2 || parts[0].count { it == '/' } != 7 ||
+            val parts = result.split('|', limit = 4)
+            if (parts.size != 4 || parts[0].count { it == '/' } != 7 ||
                 !parts[0].all { it in "prnbqkPRNBQK12345678/" }) return null
             val score = parts[1].toFloatOrNull()?.takeIf { it.isFinite() } ?: return null
-            parts[0] to score
+            fun parseScores(raw: String): FloatArray? {
+                val values = raw.split(',')
+                if (values.size != 64) return null
+                val parsed = FloatArray(64)
+                for (index in values.indices) {
+                    val value = values[index].toFloatOrNull()?.takeIf { it.isFinite() && it in 0f..1f } ?: return null
+                    parsed[index] = value
+                }
+                return parsed
+            }
+            val confidences = parseScores(parts[2]) ?: return null
+            val margins = parseScores(parts[3]) ?: return null
+            ChessTalScanResult(parts[0], score, confidences, margins)
         } catch (_: NullPointerException) {
             null
         } catch (_: UnsatisfiedLinkError) {
@@ -1125,6 +1147,8 @@ internal object RustChessCore {
         trustedBoard: String,
         primaryBoard: String,
         secondaryBoard: String,
+        secondaryConfidences: FloatArray,
+        secondaryMargins: FloatArray,
         squareConfidences: FloatArray,
         overallConfidence: Float,
         secondaryScore: Float,

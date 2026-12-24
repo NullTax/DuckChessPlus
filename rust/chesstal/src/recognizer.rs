@@ -99,58 +99,67 @@ impl PieceRecognizer {
         out.extend(resized.data.iter().map(|&v| f32::from(v) / 255.0));
     }
 
-    /// Classifies grayscale squares and returns the class index of each one.
-    pub fn classify_indices(&self, squares: &[Image]) -> Result<Vec<usize>, RecognizerError> {
+    /// Classifies squares and preserves the CNN's per-square top-class probability and margin.
+    pub fn classify_indices_with_confidence(
+        &self, squares: &[Image]
+    ) -> Result<Vec<(usize, f32, f32)>, RecognizerError> {
         let chunks: Vec<&[Image]> = squares.chunks(BATCH).collect();
         if self.threads == 1 || chunks.len() == 1 {
             let mut result = Vec::with_capacity(squares.len());
             for chunk in chunks {
-                result.extend(self.run_batch(chunk)?);
+                result.extend(self.run_batch_with_confidence(chunk)?);
             }
             return Ok(result);
         }
-        // Each thread takes consecutive whole batches; results come back in the original order.
         let per_thread = chunks.len().div_ceil(self.threads);
-        let parts: Vec<Result<Vec<usize>, RecognizerError>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = chunks
-                .chunks(per_thread)
-                .map(|group| {
-                    scope.spawn(move || {
-                        let mut out = Vec::new();
-                        for chunk in group {
-                            out.extend(self.run_batch(chunk)?);
-                        }
-                        Ok(out)
-                    })
+        let parts: Vec<Result<Vec<(usize, f32, f32)>, RecognizerError>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = chunks.chunks(per_thread).map(|group| {
+                scope.spawn(move || {
+                    let mut out = Vec::new();
+                    for chunk in group { out.extend(self.run_batch_with_confidence(chunk)?); }
+                    Ok(out)
                 })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| Err(RecognizerError("inference thread panicked".into()))))
-                .collect()
+            }).collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| {
+                Err(RecognizerError("inference thread panicked".into()))
+            })).collect()
         });
         let mut result = Vec::with_capacity(squares.len());
-        for part in parts {
-            result.extend(part?);
-        }
+        for part in parts { result.extend(part?); }
         Ok(result)
     }
 
-    /// Runs a batch of up to [`BATCH`] squares (padded with zeros) and returns the argmax of each one.
-    fn run_batch(&self, squares: &[Image]) -> Result<Vec<usize>, RecognizerError> {
+    /// Compatibility API for callers that only need class indices.
+    pub fn classify_indices(&self, squares: &[Image]) -> Result<Vec<usize>, RecognizerError> {
+        Ok(self.classify_indices_with_confidence(squares)?.into_iter()
+            .map(|(index, _, _)| index).collect())
+    }
+
+    /// Runs one fixed batch and returns (class index, top probability, top-two margin).
+    fn run_batch_with_confidence(
+        &self, squares: &[Image]
+    ) -> Result<Vec<(usize, f32, f32)>, RecognizerError> {
         let mut data = Vec::with_capacity(BATCH * IMG_SIZE * IMG_SIZE);
-        for sq in squares {
-            Self::preprocess(sq, &mut data);
-        }
+        for sq in squares { Self::preprocess(sq, &mut data); }
         data.resize(BATCH * IMG_SIZE * IMG_SIZE, 0.0);
         let input = Tensor::from_shape(&[BATCH, IMG_SIZE, IMG_SIZE, 1], &data)?;
         let out = self.plan.run(tvec!(input.into_tvalue()))?;
         let probs = out[0].to_plain_array_view::<f32>()?;
-        Ok(probs
-            .outer_iter()
-            .take(squares.len())
-            .map(|row| row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i))
-            .collect())
+        let mut result = Vec::with_capacity(squares.len());
+        for row in probs.outer_iter().take(squares.len()) {
+            let mut ranked: Vec<(usize, f32)> = row.iter().copied().enumerate()
+                .filter(|(_, value)| value.is_finite()).collect();
+            ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+            if ranked.len() < 2 {
+                return Err(RecognizerError("CNN returned fewer than two finite class scores".into()));
+            }
+            result.push((
+                ranked[0].0,
+                ranked[0].1.clamp(0.0, 1.0),
+                (ranked[0].1 - ranked[1].1).clamp(0.0, 1.0),
+            ));
+        }
+        Ok(result)
     }
 
     /// Classifies squares and returns the class name of each one (e.g. `"wq"`, `"empty"`).
@@ -158,9 +167,21 @@ impl PieceRecognizer {
         Ok(self.classify_indices(squares)?.into_iter().map(|i| self.classes[i].as_str()).collect())
     }
 
-    /// Classifies the 64 squares (a8..h1) and returns the FEN character of each one.
+    /// Classifies the 64 squares (a8..h1), retaining CNN confidence and class margin.
+    pub fn classify_board_with_confidence(
+        &self, squares: &[Image]
+    ) -> Result<Vec<(Option<char>, f32, f32)>, RecognizerError> {
+        Ok(self.classify_indices_with_confidence(squares)?.into_iter()
+            .map(|(index, confidence, margin)| {
+                let class = self.classes.get(index).map(String::as_str).unwrap_or("empty");
+                (class_to_fen(class), confidence, margin)
+            }).collect())
+    }
+
+    /// Compatibility API for callers that only need FEN square classes.
     pub fn classify_board(&self, squares: &[Image]) -> Result<Vec<Option<char>>, RecognizerError> {
-        Ok(self.classify_names(squares)?.into_iter().map(class_to_fen).collect())
+        Ok(self.classify_board_with_confidence(squares)?.into_iter()
+            .map(|(piece, _, _)| piece).collect())
     }
 }
 
@@ -180,6 +201,10 @@ mod tests {
         let rec = PieceRecognizer::new().expect("embedded model");
         assert_eq!(rec.classes().len(), 13);
         let blank = Image { width: 64, height: 64, channels: 1, data: vec![235; 64 * 64] };
-        assert_eq!(rec.classify_names(&[blank]).unwrap(), vec!["empty"]);
+        assert_eq!(rec.classify_names(&[blank.clone()]).unwrap(), vec!["empty"]);
+        let classified = rec.classify_board_with_confidence(&[blank]).unwrap();
+        assert_eq!(classified[0].0, None);
+        assert!(classified[0].1.is_finite() && (0.0..=1.0).contains(&classified[0].1));
+        assert!(classified[0].2.is_finite() && (0.0..=1.0).contains(&classified[0].2));
     }
 }

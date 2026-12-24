@@ -43,6 +43,10 @@ pub struct Scan {
     pub grid: Grid,
     pub level: Level,
     pub score: f64,
+    /// Top-class CNN probability for each square, in a8..h1 row-major order.
+    pub square_confidences: Vec<f32>,
+    /// Top-two CNN probability margin for each square, in a8..h1 row-major order.
+    pub square_margins: Vec<f32>,
 }
 
 impl Scan {
@@ -52,8 +56,14 @@ impl Scan {
 
 pub fn scan_image(img: &image::DynamicImage, recognizer: &PieceRecognizer) -> Result<Scan, ScanError> {
     let board = slice_board(&Image::from_dynamic(img));
-    let squares = recognizer.classify_board(&board.squares)?;
-    Ok(Scan { squares, grid: board.grid, level: board.level, score: board.score })
+    let classified = recognizer.classify_board_with_confidence(&board.squares)?;
+    let squares = classified.iter().map(|(piece, _, _)| *piece).collect();
+    let square_confidences = classified.iter().map(|(_, confidence, _)| *confidence).collect();
+    let square_margins = classified.iter().map(|(_, _, margin)| *margin).collect();
+    Ok(Scan {
+        squares, grid: board.grid, level: board.level, score: board.score,
+        square_confidences, square_margins,
+    })
 }
 
 pub fn scan_path(path: impl AsRef<Path>, recognizer: &PieceRecognizer) -> Result<Scan, ScanError> {

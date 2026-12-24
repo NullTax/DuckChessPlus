@@ -20,17 +20,18 @@
 ## v3.11
 
 ### New
-- **DuckFusion Rust evidence gate:** a dedicated Rust module compares the primary Vision 4.0 board with the embedded ChessTal-RS result from the same captured board. Per-square disagreements are treated as UNKNOWN and rejected instead of being converted into a piece identity.
+- **DuckFusion Rust evidence gate:** Rust compares Vision 4.0 with the embedded ChessTal-RS CNN on the same fresh capture. ChessTal now returns per-square top-class probability and top-two margin; changed squares require both recognizers to agree and meet independent confidence thresholds. Empty-square classifications are checked like piece classifications.
 - **Rust-first trusted-position boundary:** changed board positions must pass DuckFusion and three distinct fresh-frame confirmations before the existing game tracker can publish them to Stockfish.
 - **Rust-first architecture:** recognition evidence fusion and changed-position validation live in the native Rust core; Kotlin remains the narrow Android capture, lifecycle, permission, and UI bridge.
 
 ### Changes
-- ChessTal-RS is now queried for each recognized board observation rather than only as a low-confidence confidence boost. A usable secondary result must agree square-for-square with Vision 4.0.
+- ChessTal-RS is queried for each recognized live board observation. Its grid-detection score is kept separate from per-square CNN confidence; changed-square evidence uses actual class probability and margin, with explicit a8..h1 to board-index mapping.
 - Changed-square confidence is checked against the currently trusted board. When ChessTal-RS is unavailable or its scan score is insufficient, DuckFusion uses a stricter primary-only confidence threshold.
 - The normal live-observation gate now requires three independent fresh frames for every changed position; the former two-frame fast path is removed.
 
 ### Fixes
-- **Phantom-position containment:** a recognizer disagreement or an insufficiently confident changed square is rejected as UNKNOWN. The last trusted position is retained and the rejected observation is not handed to Stockfish.
+- **Phantom-position containment:** recognizer disagreement, weak per-square class probability, ambiguous top-two margin, or a legal-continuation-only identity change is rejected as UNKNOWN. The last trusted position is retained and the rejected observation is not handed to Stockfish.
+- Opening-book sync no longer invents 1.0 square confidences; Vision 4.0 must independently recognize the same opening position and provide real per-square confidence values before fusion can accept it.
 - Stale/duplicate frame rejection and existing structural position checks remain in force.
 
 ### Improvements

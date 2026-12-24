@@ -67,7 +67,9 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeChessTa
     let Ok(scan) = chesstal::scan_image(&DynamicImage::ImageRgba8(image), &recognizer) else {
         return std::ptr::null_mut();
     };
-    let output = format!("{}|{:.4}", scan.position(), scan.score);
+    let confidence = scan.square_confidences.iter().map(|value| format!("{value:.4}")).collect::<Vec<_>>().join(",");
+    let margin = scan.square_margins.iter().map(|value| format!("{value:.4}")).collect::<Vec<_>>().join(",");
+    let output = format!("{}|{:.4}|{}|{}", scan.position(), scan.score, confidence, margin);
     env.new_string(output).map_or(std::ptr::null_mut(), |value| value.into_raw())
 }
 

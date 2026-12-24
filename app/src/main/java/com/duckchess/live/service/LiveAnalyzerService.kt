@@ -1940,9 +1940,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
             trustedBoard = trustedBoard,
             primaryBoard = primaryBoard,
             secondaryBoard = secondaryPosition?.board,
+            secondarySquareConfidences = secondaryScan?.squareConfidences,
+            secondarySquareMargins = secondaryScan?.squareMargins,
             squareConfidences = squareConfidences,
             overallConfidence = overallConfidence,
-            secondaryScore = secondaryScan?.second ?: 0f,
+            secondaryScore = secondaryScan?.score ?: 0f,
             blackOrientation = orientation == "black"
         )?.takeIf { it.contentEquals(primaryBoard) }
     }
@@ -2117,15 +2119,23 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
             if (opening != null) {
                 val pos = ChessPosition.fromFen(opening.fen)
+                // Opening inference is a candidate, not square-level visual evidence.
+                // Vision 4.0 must independently classify this same capture and agree.
+                val openingVision = vision.recognizeBestOrientation(
+                    canonical, currentArrowMask, opening.orientation
+                )
+                val visionPosition = ChessPosition.fromFen("${openingVision.boardFen} w - - 0 1")
+                val openingAgrees = pos != null && visionPosition != null &&
+                    pos.board.contentEquals(visionPosition.board)
                 val fusionTrusted = if (wasSynced) gameTracker.position.board else CharArray(64) { '.' }
-                val fused = pos?.let {
+                val fused = if (openingAgrees && visionPosition != null) {
                     fuseRecognitionBoard(
-                        canonical, it.board, FloatArray(64) { 1f },
-                        opening.confidence, fusionTrusted, requireSecondary = true,
-                        orientation = opening.orientation
+                        canonical, visionPosition.board, openingVision.squareConfidences,
+                        minOf(opening.confidence, openingVision.confidence), fusionTrusted,
+                        requireSecondary = true, orientation = opening.orientation
                     )
-                }
-                if (pos != null && fused != null) {
+                } else null
+                if (pos != null && fused != null && fused.contentEquals(pos.board)) {
                     vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = currentArrowMask)
                     gameTracker.reset(pos, opening.movesUci.lastOrNull())
                     hasValidBoardSync = true
@@ -2442,16 +2452,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
         } else {
             rawRecognition
         }
-        if (rec.legalCorrectionApplied || rec.motionTracks.any { it.confidence >= 0.35f } ||
-            uncertainChangedSquares > 0
-        ) {
+        if (rec.motionTracks.any { it.confidence >= 0.35f } || uncertainChangedSquares > 0) {
             adaptiveRecognitionUntilMs = max(adaptiveRecognitionUntilMs, nowMs + 420L)
         }
+        // A legal-path correction is diagnostic inference, not camera evidence.
+        // It may not manufacture a trusted piece identity or reach Stockfish.
         if (rec.legalCorrectionApplied) {
-            Log.i(
-                "DuckChessLive",
-                "Rust predictive visual tracker resolved an ambiguous board label; motionTracks=${rec.motionTracks.size}, cacheHits=${rec.classifierCacheHits}"
-            )
+            RustChessCore.rejectLiveObservationCandidate()
+            pendingConfirmFen = null
+            consecutiveRejectedLiveFrames++
+            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+                suppressOverlayArrowsForCleanRead()
+            }
+            noteUnresolvedLiveObservation(nowMs, "legal continuation disagrees with direct visual classification")
+            return
         }
 
         // Rust-backed structural gate for EVERY live observation, not only initial sync.
