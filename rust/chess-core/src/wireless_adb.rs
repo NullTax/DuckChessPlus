@@ -5,7 +5,7 @@ use libadb::keys::{rsa::rand_core::OsRng, AdbKey, KeyName};
 use libadb::pairing;
 use libadb::shell::v2;
 use libadb::transport::tls::MaybeTls;
-use libadb::{Connection, Feature, TlsClientConfig, TlsIdentity, TokioTcp};
+use libadb::{Connection, ConnectionConfig, Feature, HostBanner, TlsClientConfig, TlsIdentity, TokioTcp};
 use std::future::Future;
 use tokio::net::TcpStream;
 use tokio::runtime::Builder;
@@ -42,6 +42,8 @@ async fn pair_impl(host: String, port: u16, code: String, key_der: Vec<u8>) -> R
     let tcp = TcpStream::connect((host.as_str(), port))
         .await
         .map_err(|error| format!("pairing port connection: {error}"))?;
+    let mut tcp = tcp;
+    tcp.set_nodelay(true).map_err(|error| format!("pairing socket: {error}"))?;
     let mut transport = MaybeTls::plain(TokioTcp::new(tcp));
     pairing::pair(&mut transport, &tls, &key, &code, &mut rng)
         .await
@@ -64,11 +66,14 @@ async fn shell_impl(
     let tcp = TcpStream::connect((host.as_str(), port))
         .await
         .map_err(|error| format!("ADB connect: {error}"))?;
+    let mut tcp = tcp;
+    tcp.set_nodelay(true).map_err(|error| format!("ADB socket: {error}"))?;
     let transport = MaybeTls::plain(TokioTcp::new(tcp));
     let mut connection = Connection::connect_tls(
         transport,
         &mut key,
-        &[Feature::ShellV2],
+        HostBanner::Features(&[Feature::ShellV2]),
+        ConnectionConfig::new(),
         &tls,
     )
     .await
@@ -134,25 +139,83 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbPair
     env.new_string(message).map_or(std::ptr::null_mut(), |value| value.into_raw())
 }
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn valid_apk_path(path: &str) -> bool {
+    path.starts_with("/data/app/") && path.ends_with("/base.apk") &&
+        path.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-+~=".contains(&byte))
+}
+
+fn valid_helper_path(path: &str, suffix: &str) -> bool {
+    path.starts_with("/data/local/tmp/duckchessplus_") &&
+        path.ends_with(suffix) &&
+        path.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+}
+
+fn build_helper_command(
+    apk_path: &str,
+    app_pid: i32,
+    status_path: &str,
+    log_path: &str,
+    token: &str,
+) -> Result<String, String> {
+    if !valid_apk_path(apk_path) {
+        return Err("APK path is not an installed application base.apk".into());
+    }
+    if app_pid <= 1 {
+        return Err("invalid application PID".into());
+    }
+    if !valid_helper_path(status_path, ".status") ||
+        !valid_helper_path(log_path, ".log") ||
+        status_path.trim_end_matches(".status") != log_path.trim_end_matches(".log") {
+        return Err("invalid helper status or log path".into());
+    }
+    if token.len() != 43 ||
+        !token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+        return Err("invalid helper authentication token".into());
+    }
+    let apk = shell_quote(apk_path);
+    let status = shell_quote(status_path);
+    let log = shell_quote(log_path);
+    let secret = shell_quote(token);
+    Ok(format!(
+        "rm -f {status} {log}; CLASSPATH={apk} nohup app_process /system/bin --nice-name=duckchessplus_debug_helper com.duckchess.live.debug.DetachedHelper {app_pid} {status} {secret} </dev/null >{log} 2>&1 & echo $!; i=0; while [ $i -lt 60 ] && [ ! -s {status} ]; do sleep 0.1; i=$((i+1)); done; if [ -s {status} ]; then cat {status}; else cat {log} 2>/dev/null; fi"
+    ))
+}
+
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbRunShell(
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbStartDetachedHelper(
     mut env: JNIEnv<'_>,
     _class: JClass,
     host: JString,
     port: jint,
     key_der: JByteArray,
-    command: JString,
+    apk_path: JString,
+    app_pid: jint,
+    status_path: JString,
+    log_path: JString,
+    token: JString,
 ) -> jstring {
     if !(1..=65535).contains(&port) {
         return std::ptr::null_mut();
     }
     let host: String = match env.get_string(&host) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
-    let command: String = match env.get_string(&command) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
-    let key_der = match env.convert_byte_array(&key_der) { Ok(value) => value, Err(_) => return std::ptr::null_mut() };
-    if command.len() > 16 * 1024 || command.contains('\0') {
-        return env.new_string("ERR:invalid command length")
+    if host != "127.0.0.1" {
+        return env.new_string("ERR:only local ADB connections are supported")
             .map_or(std::ptr::null_mut(), |value| value.into_raw());
     }
+    let apk_path: String = match env.get_string(&apk_path) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let status_path: String = match env.get_string(&status_path) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let log_path: String = match env.get_string(&log_path) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let token: String = match env.get_string(&token) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let key_der = match env.convert_byte_array(&key_der) { Ok(value) => value, Err(_) => return std::ptr::null_mut() };
+    let command = match build_helper_command(&apk_path, app_pid, &status_path, &log_path, &token) {
+        Ok(value) => value,
+        Err(error) => return env.new_string(format!("ERR:{error}"))
+            .map_or(std::ptr::null_mut(), |value| value.into_raw()),
+    };
     let result = runtime_block_on(shell_impl(host, port as u16, key_der, command));
     let message = match result {
         Ok(output) => output,
