@@ -270,6 +270,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     @Volatile
     private var overlayBaselineRefreshAtMs = 0L
+    private var overlayBaselineRefreshSawMotion = false
+    private val liveReconciliationWatchdog = LiveReconciliationWatchdog()
+    private var missedVisualChangeLatched = false
 
     private val themeClearListener: () -> Unit = {
         val h = captureHandler
@@ -285,9 +288,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private val failsafeUnsuppressArrowsRunnable = Runnable {
-        arrowsTemporarilySuppressed = false
-        boardOverlayView?.setArrowsSuppressed(false)
-        boardOverlayView?.nudgeCompositorFlush()
+        // Never reveal the previous arrows merely because the 650 ms timer expired.
+        // An unresolved observation stays hidden until a trusted position is confirmed
+        // or the bounded watchdog starts a clean sync.
+        captureHandler?.post {
+            if (!arrowsTemporarilySuppressed || pendingSync) return@post
+            if (needsFollowUpCheck || missedVisualChangeLatched || liveReconciliationWatchdog.isActive) {
+                noteUnresolvedLiveObservation(System.currentTimeMillis(), "arrow-suppression watchdog")
+            } else {
+                restoreSuppressedArrowsIfUnchanged()
+            }
+        }
     }
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -932,6 +943,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             val reader = imageReader ?: return
             val now = System.currentTimeMillis()
+            if (liveReconciliationWatchdog.isActive && !pendingSync) {
+                if (noteUnresolvedLiveObservation(now, "fresh-frame watchdog")) {
+                    nextDelay = 40L
+                    return
+                }
+            }
             img = reader.acquireLatestImage()
             var gotFreshImage = false
             if (img != null) {
@@ -1089,34 +1106,57 @@ class LiveAnalyzerService : Service(), SettingsListener {
             } else {
                 val curThumb = extractBoardThumb48(bmp)
                 if (curThumb != null) {
+                    val arrowMaskForDiff = currentArrowMask
                     val frameMotion: Float
                     if (gotFreshImage) {
                         val prevFrame = prevFrameThumb
-                        frameMotion = if (prevFrame != null) maxSquareDiff48(prevFrame, curThumb) else 0f
+                        frameMotion = if (prevFrame != null) {
+                            maxSquareDiff48(prevFrame, curThumb, arrowMaskForDiff)
+                        } else 0f
                         prevFrameThumb = curThumb
                     } else {
-                        // No new ImageReader buffer arrived. This cached bitmap is a baseline only;
-                        // it must not be treated as a new observation or confirmation frame.
+                        // Cached pixels can pace the loop, but never count as a fresh confirmation.
                         frameMotion = 0f
                         prevFrameThumb = curThumb
                     }
 
                     val refreshBaselineAt = overlayBaselineRefreshAtMs
                     if (refreshBaselineAt > 0L) {
-                        if (now < refreshBaselineAt || frameMotion > 2.8f) {
-                            if (!gotFreshImage) requestCompositorNudge()
+                        // Arrow changes are excluded from the comparison. A real board change
+                        // during the redraw window must be recognized, not absorbed as a new baseline.
+                        val trustedDelta = lastEvaluatedThumb?.let {
+                            maxSquareDiff48(it, curThumb, arrowMaskForDiff)
+                        } ?: 0f
+                        val externalBoardMotion = frameMotion > 2.8f ||
+                            trustedDelta > LiveReconciliationPolicy.VISUAL_MISMATCH_THRESHOLD
+                        if (externalBoardMotion) overlayBaselineRefreshSawMotion = true
+
+                        if (!gotFreshImage) {
+                            requestCompositorNudge()
                             nextDelay = 20L
+                        } else if (now < refreshBaselineAt || overlayBaselineRefreshSawMotion) {
+                            if (overlayBaselineRefreshSawMotion) {
+                                staticSinceMs = now
+                                val waitMs = recognizeLatestFrame(bmp, curThumb, now)
+                                val urgent = LiveFramePacing.shouldUseFollowUpGap(
+                                    needsFollowUpCheck, adaptiveRecognitionUntilMs, now
+                                )
+                                nextDelay = if (waitMs > 0L) waitMs else if (urgent) 12L else 20L
+                            } else {
+                                nextDelay = 20L
+                            }
                         } else {
-                            // Lock baseline thumbnail WITH our suggestion arrows drawn so arrows stay rock-solid!
+                            // Only adopt a new arrow-render baseline after a fresh frame and
+                            // after proving no external board motion occurred during redraw.
                             lastEvaluatedThumb = curThumb
                             overlayBaselineRefreshAtMs = 0L
+                            overlayBaselineRefreshSawMotion = false
                             arrowSuppressedOnceForCurrentMove = false
                             rejectedWithArrowsCount = 0
                         }
                     } else if (frameMotion > 2.8f) {
                         // Keep recognizing during motion at a bounded cadence. GameStateTracker's
                         // lifted-piece/premove guards prevent transient animation frames from committing.
-                        // This lets the preview react before the board has been completely still.
                         staticSinceMs = now
                         val waitMs = recognizeLatestFrame(bmp, curThumb, now)
                         val urgent = LiveFramePacing.shouldUseFollowUpGap(
@@ -1124,9 +1164,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         )
                         nextDelay = if (waitMs > 0L) waitMs else if (urgent) 12L else 20L
                     } else {
-                        // Board is 100% stationary!
+                        // Board is stationary; compare against the trusted baseline without counting
+                        // DuckChess+ arrow paint as an external board change.
                         val prevEval = lastEvaluatedThumb
-                        val deltaFromEvaluated = if (prevEval != null) maxSquareDiff48(prevEval, curThumb) else 999f
+                        val deltaFromEvaluated = if (prevEval != null) {
+                            maxSquareDiff48(prevEval, curThumb, arrowMaskForDiff)
+                        } else 999f
                         val isGameOver = gameTracker.position.isGameOver()
                         val heartbeatDue = currentSuggestions.isEmpty() && !isGameOver && (now - lastHeartbeatMs) >= 600L
                         val adaptiveUrgent = LiveFramePacing.shouldUseFollowUpGap(
@@ -1168,6 +1211,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
             if (now - lastCaptureErrorLogAtMs >= 3_000L) {
                 lastCaptureErrorLogAtMs = now
                 Log.e("DuckChessCapture", "Live frame processing failed; retaining trusted position", e)
+            }
+            if (consumedFreshImageFrame && hasValidBoardSync && !pendingSync && !modalOccludedActive) {
+                if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+                    suppressOverlayArrowsForCleanRead()
+                }
+                noteUnresolvedLiveObservation(now, "frame-processing exception")
             }
         } finally {
             try {
@@ -1244,6 +1293,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         rejectedWithArrowsCount = 0
         consecutiveRejectedLiveFrames = 0
         overlayBaselineRefreshAtMs = 0L
+        overlayBaselineRefreshSawMotion = false
+        liveReconciliationWatchdog.reset()
+        missedVisualChangeLatched = false
         pendingConfirmFen = null
         lastProcessedLiveFrameSequence = latestFrameSequence
         lastLiveRecognitionMs = 0L
@@ -1341,6 +1393,30 @@ class LiveAnalyzerService : Service(), SettingsListener {
             boardOverlayView?.setArrowsSuppressed(false)
             boardOverlayView?.nudgeCompositorFlush()
         }
+    }
+
+    /**
+     * Keeps a suspect visual change live until a fresh observation resolves it.
+     * A persistent mismatch escalates to the existing clean-sync path after 900 ms.
+     */
+    private fun noteUnresolvedLiveObservation(nowMs: Long, reason: String): Boolean {
+        needsFollowUpCheck = true
+        if (liveReconciliationWatchdog.noteUnresolved(nowMs)) {
+            requestCompositorNudge()
+        }
+        if (!liveReconciliationWatchdog.shouldEscalate(nowMs)) return false
+
+        val ageMs = liveReconciliationWatchdog.unresolvedAgeMs(nowMs)
+        liveReconciliationWatchdog.reset()
+        Log.w(
+            "DuckChessLive",
+            "Unresolved board observation for ${ageMs}ms ($reason); escalating to clean sync"
+        )
+        if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+            suppressOverlayArrowsForCleanRead()
+        }
+        triggerCleanSync(130L)
+        return true
     }
 
     /**
@@ -2592,25 +2668,42 @@ class LiveAnalyzerService : Service(), SettingsListener {
      * Maximum per-square mean channel difference (0..255) across all 64 squares of two 48x48 thumbnails.
      * Detects even a single small pawn move immediately while remaining immune to global averaging dilution.
      */
-    private fun maxSquareDiff48(a: IntArray, b: IntArray): Float {
+    private fun maxSquareDiff48(
+        a: IntArray,
+        b: IntArray,
+        overlayExclusionMask: BooleanArray? = null
+    ): Float {
         var maxSq = 0f
+        val boardSize = DuckVisionEngine.BOARD_SIZE
+        val mask = overlayExclusionMask?.takeIf { it.size == boardSize * boardSize }
         for (sr in 0 until 8) {
             val yBase = sr * 6
             for (sc in 0 until 8) {
                 val xBase = sc * 6
                 var sqSum = 0
+                var sampleCount = 0
                 for (dy in 1..4) {
-                    val rowOff = (yBase + dy) * 48 + xBase
+                    val thumbY = yBase + dy
+                    val rowOff = thumbY * 48 + xBase
                     for (dx in 1..4) {
+                        val thumbX = xBase + dx
+                        if (mask != null) {
+                            val maskX = (((thumbX + 0.5f) * boardSize) / 48f).toInt()
+                                .coerceIn(0, boardSize - 1)
+                            val maskY = (((thumbY + 0.5f) * boardSize) / 48f).toInt()
+                                .coerceIn(0, boardSize - 1)
+                            if (mask[maskY * boardSize + maskX]) continue
+                        }
                         val c1 = a[rowOff + dx]
                         val c2 = b[rowOff + dx]
                         sqSum += abs(((c1 shr 16) and 0xFF) - ((c2 shr 16) and 0xFF)) +
                             abs(((c1 shr 8) and 0xFF) - ((c2 shr 8) and 0xFF)) +
                             abs((c1 and 0xFF) - (c2 and 0xFF))
+                        sampleCount++
                     }
                 }
-                // 4x4 inner samples * 3 channels = 48 values
-                val sqMean = sqSum / 48f
+                if (sampleCount == 0) continue
+                val sqMean = sqSum / (sampleCount * 3f)
                 if (sqMean > maxSq) maxSq = sqMean
             }
         }
