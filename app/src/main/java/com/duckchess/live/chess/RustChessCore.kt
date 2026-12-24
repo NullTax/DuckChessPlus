@@ -398,11 +398,11 @@ internal object RustChessCore {
         }
     }
 
-    fun chessTalScan(argb: IntArray, width: Int, height: Int): Pair<String, Float>? {
+    fun chessTalScan(argb: IntArray, width: Int, height: Int, rotateForWhiteBottom: Boolean): Pair<String, Float>? {
         if (!available || width < 160 || height < 160 ||
             width.toLong() * height.toLong() != argb.size.toLong()) return null
         return try {
-            val result = nativeChessTalScan(argb, width, height) ?: return null
+            val result = nativeChessTalScan(argb, width, height, rotateForWhiteBottom) ?: return null
             val parts = result.split('|', limit = 2)
             if (parts.size != 2 || parts[0].count { it == '/' } != 7 ||
                 !parts[0].all { it in "prnbqkPRNBQK12345678/" }) return null
@@ -1090,7 +1090,7 @@ internal object RustChessCore {
     private external fun nativeLocateBoard(argb: IntArray, width: Int, height: Int): IntArray
 
     @JvmStatic
-    private external fun nativeChessTalScan(argb: IntArray, width: Int, height: Int): String?
+    private external fun nativeChessTalScan(argb: IntArray, width: Int, height: Int, rotateForWhiteBottom: Boolean): String?
 
     @JvmStatic
     private external fun nativeMightContainBoardPattern(argb: IntArray, width: Int, height: Int): Boolean
