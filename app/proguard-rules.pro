@@ -10,3 +10,6 @@
     public static int d(...);
     public static int i(...);
 }
+
+# The detached Wireless Debugging helper is launched by class name via app_process.
+-keep class com.duckchess.live.debug.DetachedHelper { public static void main(java.lang.String[]); }
