@@ -131,7 +131,16 @@ impl UnclearProtectionState {
     const WINDOW_MS: i64 = 8_000;
 
     fn start(&mut self, now_ms: i64) -> i32 {
-        if now_ms < 0 || self.waiting_for_clear { return 0; }
+        if now_ms < 0 { return 0; }
+        if self.waiting_for_clear { return 2; }
+        if self.active && now_ms.saturating_sub(self.started_at_ms) >= Self::WINDOW_MS {
+            self.active = false;
+            self.waiting_for_clear = true;
+            self.started_at_ms = 0;
+            self.candidate_board.clear();
+            self.candidate_count = 0;
+            return 3;
+        }
         if !self.active {
             self.active = true;
             self.started_at_ms = now_ms.max(1);
