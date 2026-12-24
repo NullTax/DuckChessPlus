@@ -66,6 +66,42 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun unchangedRecognitionCannotAcceptLargeTrustedVisualDelta() {
+        assertTrue(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(1.24f))
+        assertTrue(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(1.25f))
+        assertFalse(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(1.26f))
+        assertFalse(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(Float.NaN))
+        assertFalse(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(Float.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun unresolvedObservationNudgesAreThrottledAndEscalate() {
+        val watchdog = LiveReconciliationWatchdog()
+        assertFalse(watchdog.isActive)
+        assertTrue(watchdog.noteUnresolved(1_000L))
+        assertTrue(watchdog.isActive)
+        assertEquals(0L, watchdog.unresolvedAgeMs(1_000L))
+        assertFalse(watchdog.shouldEscalate(1_899L))
+        assertFalse(watchdog.noteUnresolved(1_050L))
+        assertTrue(watchdog.noteUnresolved(1_120L))
+        assertTrue(watchdog.shouldEscalate(1_900L))
+        assertEquals(900L, watchdog.unresolvedAgeMs(1_900L))
+
+        watchdog.reset()
+        assertFalse(watchdog.isActive)
+        assertFalse(watchdog.shouldEscalate(5_000L))
+        assertTrue(watchdog.noteUnresolved(5_000L))
+    }
+
+    @Test
+    fun unresolvedObservationClockDoesNotEscalateBeforeItsDeadline() {
+        val watchdog = LiveReconciliationWatchdog(nudgeIntervalMs = 100L, cleanSyncAfterMs = 500L)
+        assertTrue(watchdog.noteUnresolved(10_000L))
+        assertFalse(watchdog.shouldEscalate(10_499L))
+        assertTrue(watchdog.shouldEscalate(10_500L))
+    }
+
+    @Test
     fun forceSyncRequiresThreeDistinctMatchingBoardFrames() {
         val consensus = ForceSyncConsensus(3)
         assertFalse(consensus.observe(10L, "fen-a", "white"))
