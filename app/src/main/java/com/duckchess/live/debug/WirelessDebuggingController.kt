@@ -249,6 +249,7 @@ object WirelessDebuggingController {
         publish(phase = DebuggingPhase.DISCOVERING_CONNECT, paired = true, message = "Finding the current local ADB connection port…")
         discovery?.startConnectDiscovery(
             onPort = { port ->
+                discovery?.stopConnectDiscovery()
                 connectPort = port
                 publish(phase = DebuggingPhase.STARTING_HELPER, connectPort = port, message = "Connecting to local ADB and starting the detached helper…")
                 if (pendingHelperStart) launchHelper(context, port)
