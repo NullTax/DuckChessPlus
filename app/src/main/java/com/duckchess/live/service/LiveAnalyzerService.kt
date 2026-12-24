@@ -1008,7 +1008,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 return
             }
             if (LiveStateRepository.isMainActivityVisible) {
-                clearBoardPresenceGate(resetProtection = false)
+                clearBoardPresenceGate()
                 RustChessCore.resetLiveOperatingState()
                 // Pause screen scanning and scrub previous screen pixels while user is inside duckchess main UI
                 try {
@@ -1519,7 +1519,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private fun noteUnresolvedLiveObservation(nowMs: Long, reason: String): Boolean {
         // Unclear Protection is a board-recovery mode, never a generic screen-recovery mode.
         if (!isBoardPresenceFresh(nowMs)) {
-            unclearProtectionActive = false
+            clearBoardPresenceGate()
             liveReconciliationWatchdog.reset()
             return false
         }
@@ -2027,7 +2027,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
         } else null
         if (unclearProtectionActive && (deepDetectedRegion == null || deepDetectedRegion.size < 80)) {
-            clearBoardPresenceGate(resetProtection = false)
+            clearBoardPresenceGate()
             noteUnresolvedLiveObservation(nowMs, "Unclear Protection could not verify full-board boundaries")
             return
         }
@@ -2049,7 +2049,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
         if (region.size < 64) {
-            clearBoardPresenceGate(resetProtection = false)
+            clearBoardPresenceGate()
             noteUnresolvedLiveObservation(nowMs, "invalid current board region size")
             return
         }
