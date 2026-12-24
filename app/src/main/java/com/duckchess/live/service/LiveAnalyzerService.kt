@@ -1933,11 +1933,30 @@ class LiveAnalyzerService : Service(), SettingsListener {
             frameSequence, lastProcessedLiveFrameSequence
         )
         val processingStartedNs = System.nanoTime()
+        val pixels = getFramePixels(bmp)
+        // Deep mode redetects the board boundary from the complete captured frame on every
+        // fresh sample instead of trusting the cached rectangle.
+        val deepDetectedRegion = if (unclearProtectionActive) {
+            BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
+        } else null
+        if (unclearProtectionActive && (deepDetectedRegion == null || deepDetectedRegion.size < 80)) {
+            noteUnresolvedLiveObservation(nowMs, "Unclear Protection could not verify full-board boundaries")
+            return
+        }
+        if (deepDetectedRegion != null) {
+            cachedDetectedRegion = deepDetectedRegion
+            detectedNormRect = NormalizedRect(
+                deepDetectedRegion.left.toFloat() / bmp.width,
+                deepDetectedRegion.top.toFloat() / bmp.height,
+                (deepDetectedRegion.left + deepDetectedRegion.size).toFloat() / bmp.width,
+                (deepDetectedRegion.top + deepDetectedRegion.size).toFloat() / bmp.height
+            )
+        }
         val norm = detectedNormRect ?: run {
             noteUnresolvedLiveObservation(nowMs, "missing trusted board rectangle")
             return
         }
-        val region = currentRegionForFrame(bmp.width, bmp.height) ?: run {
+        val region = deepDetectedRegion ?: currentRegionForFrame(bmp.width, bmp.height) ?: run {
             noteUnresolvedLiveObservation(nowMs, "missing current board region")
             return
         }
@@ -1948,7 +1967,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
         lastProcessedLiveFrameSequence = frameSequence
         lastHeartbeatMs = nowMs
 
-        val pixels = getFramePixels(bmp)
         if (enableModalOcclusionPause && BoardDetector.isCenterModalOccluded(pixels, bmp.width, bmp.height, region)) {
             enterModalOccludedState(curThumb)
             return
@@ -1972,7 +1990,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
             region.size
         )
         val activeMask = if (arrowsTemporarilySuppressed) null else currentArrowMask
-        val rawRecognition = vision.recognize(canonical, activeMask)
+        // During Unclear Protection, ignore all overlay paint and independently re-evaluate
+        // both board orientations for the complete 64-square position.
+        val rawRecognition = if (unclearProtectionActive) {
+            vision.recognizeBestOrientation(canonical, arrowMask = null, preferredOrientation = null)
+        } else {
+            vision.recognize(canonical, activeMask)
+        }
         val recognitionElapsedMs = (System.nanoTime() - processingStartedNs) / 1_000_000L
         val trackedPosition = gameTracker.position
         val currentBoardForConfidence = trackedPosition.board
