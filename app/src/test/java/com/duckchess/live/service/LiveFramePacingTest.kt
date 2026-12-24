@@ -20,6 +20,13 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun accessibilityWindowChangeAdvancesWakeRevision() {
+        val before = AccessibilityWindowSignals.revision
+        AccessibilityWindowSignals.recordWindowChange()
+        assertTrue(AccessibilityWindowSignals.revision > before)
+    }
+
+    @Test
     fun hudDragAndItsQuietWindowPauseRecognitionWithoutChangingEngineSettings() {
         assertTrue(LiveFramePacing.shouldPauseForHudDrag(true, 1_000L, 0L))
         assertTrue(LiveFramePacing.shouldPauseForHudDrag(false, 1_000L, 1_450L))
