@@ -1,7 +1,23 @@
 package com.duckchess.live.service
 
 internal object LiveFramePacing {
+    const val IDLE_PROBE_INTERVAL_MS = 1_000L
     private const val MOVING_GAP_MS = 20L
+
+    fun shouldDecodeFrame(
+        hasValidBoardSync: Boolean,
+        pendingSync: Boolean,
+        nowMs: Long,
+        lastIdleProbeAtMs: Long
+    ): Boolean = hasValidBoardSync || pendingSync || lastIdleProbeAtMs <= 0L ||
+        nowMs < lastIdleProbeAtMs || nowMs - lastIdleProbeAtMs >= IDLE_PROBE_INTERVAL_MS
+
+    fun idleProbeDelayMs(nowMs: Long, lastIdleProbeAtMs: Long): Long =
+        if (lastIdleProbeAtMs <= 0L || nowMs < lastIdleProbeAtMs) 0L
+        else (IDLE_PROBE_INTERVAL_MS - (nowMs - lastIdleProbeAtMs)).coerceIn(80L, IDLE_PROBE_INTERVAL_MS)
+
+    fun shouldPauseForHudDrag(dragActive: Boolean, nowMs: Long, quietUntilMs: Long): Boolean =
+        dragActive || nowMs < quietUntilMs
     private const val FOLLOW_UP_GAP_MS = 14L
     private const val STALLED_REDRAW_MS = 120L
 
