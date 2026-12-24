@@ -2417,6 +2417,37 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // Unclear Protection performs a Rust-owned full-board consensus over distinct
         // fresh frames. The recognizer above has classified all 64 squares for this frame.
         val stableObservedPosition = observedPosition ?: return
+
+        // DuckFusion compares Vision 4.0 and the embedded ChessTal-RS scan from this
+        // same captured board. A disagreement or unconfirmed changed square is UNKNOWN:
+        // retain the prior trusted board and do not send this observation to Stockfish.
+        val secondaryScan = RustChessCore.chessTalScan(
+            canonical, DuckVisionEngine.BOARD_SIZE, DuckVisionEngine.BOARD_SIZE,
+            vision.orientation == "black"
+        )
+        val secondaryPosition = secondaryScan?.takeIf { it.second >= 1.0f }?.let {
+            ChessPosition.fromFen("${it.first} w - - 0 1")
+        }
+        val fusedBoard = RustChessCore.fuseBoardEvidence(
+            trustedBoard = trackedPosition.board,
+            primaryBoard = stableObservedPosition.board,
+            secondaryBoard = secondaryPosition?.board,
+            squareConfidences = rec.squareConfidences,
+            overallConfidence = rec.confidence,
+            secondaryScore = secondaryScan?.second ?: 0f,
+            blackOrientation = vision.orientation == "black"
+        )
+        if (fusedBoard == null || !fusedBoard.contentEquals(stableObservedPosition.board)) {
+            RustChessCore.rejectLiveObservationCandidate()
+            pendingConfirmFen = null
+            consecutiveRejectedLiveFrames++
+            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+                suppressOverlayArrowsForCleanRead()
+            }
+            noteUnresolvedLiveObservation(nowMs, "DuckFusion rejected recognizer disagreement or an uncertain square")
+            return
+        }
+
         val unclearStatus = if (lastAppliedSettings?.unclearProtectionEnabled == true) {
             RustChessCore.observeUnclearProtection(
                 frameSequence = frameSequence,

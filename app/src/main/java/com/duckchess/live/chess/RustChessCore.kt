@@ -398,6 +398,39 @@ internal object RustChessCore {
         }
     }
 
+    /**
+     * Rust DuckFusion rejects recognizer disagreement and low-confidence changed squares.
+     * A null result means the observation is UNKNOWN and must not reach Stockfish.
+     */
+    fun fuseBoardEvidence(
+        trustedBoard: CharArray,
+        primaryBoard: CharArray,
+        secondaryBoard: CharArray?,
+        squareConfidences: FloatArray,
+        overallConfidence: Float,
+        secondaryScore: Float,
+        blackOrientation: Boolean
+    ): CharArray? {
+        if (!available || trustedBoard.size != 64 || primaryBoard.size != 64 ||
+            (secondaryBoard != null && secondaryBoard.size != 64) ||
+            squareConfidences.size != 64 || !overallConfidence.isFinite() ||
+            (secondaryBoard != null && (!secondaryScore.isFinite() || secondaryScore < 1.0f))
+        ) return null
+        return try {
+            nativeFuseBoardEvidence(
+                trustedBoard.concatToString(),
+                primaryBoard.concatToString(),
+                secondaryBoard?.concatToString() ?: "",
+                squareConfidences,
+                overallConfidence,
+                secondaryScore,
+                blackOrientation
+            ).takeIf { it.length == 64 && it.all { ch -> ch in ".PNBRQKpnbrqk" } }?.toCharArray()
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun chessTalScan(argb: IntArray, width: Int, height: Int, rotateForWhiteBottom: Boolean): Pair<String, Float>? {
         if (!available || width < 160 || height < 160 ||
             width.toLong() * height.toLong() != argb.size.toLong()) return null
@@ -1088,6 +1121,17 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeLocateBoard(argb: IntArray, width: Int, height: Int): IntArray
+
+    @JvmStatic
+    private external fun nativeFuseBoardEvidence(
+        trustedBoard: String,
+        primaryBoard: String,
+        secondaryBoard: String,
+        squareConfidences: FloatArray,
+        overallConfidence: Float,
+        secondaryScore: Float,
+        blackOrientation: Boolean
+    ): String
 
     @JvmStatic
     private external fun nativeChessTalScan(argb: IntArray, width: Int, height: Int, rotateForWhiteBottom: Boolean): String?

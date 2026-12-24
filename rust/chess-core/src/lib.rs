@@ -4,6 +4,8 @@ use jni::JNIEnv;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+mod duck_fusion;
+
 mod chesstal_bridge {
 use image::{DynamicImage, RgbaImage};
 use jni::objects::{JClass, JIntArray};
@@ -1486,6 +1488,7 @@ mod unclear_protection_tests {
     }
 }
 
+// A position-changing observation must be independently confirmed on three fresh frames.
 fn live_observation_gate() -> &'static Mutex<LiveBoardObservationGate> {
     static GATE: OnceLock<Mutex<LiveBoardObservationGate>> = OnceLock::new();
     GATE.get_or_init(|| Mutex::new(LiveBoardObservationGate::default()))
@@ -1519,13 +1522,9 @@ fn live_confirmation_requirements(
     // Ordinary 2–4-square moves can use two frames only when changed-square and
     // whole-board confidence are both exceptionally high. Ambiguous transitions
     // retain the stricter three-frame requirement.
-    let required_frames = if (2..=4).contains(&changed_squares)
-        && min_changed_confidence >= 0.93
-        && safe_overall >= 0.90 {
-        2
-    } else {
-        3
-    };
+    // A two-frame fast path can promote a single confident classifier error into a phantom
+    // piece. DuckFusion now requires three distinct fresh frames for every changed position.
+    let required_frames = 3;
     Some((changed_squares, min_changed_confidence, required_frames))
 }
 

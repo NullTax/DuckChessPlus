@@ -17,6 +17,28 @@
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
 
+## v3.11
+
+### New
+- **DuckFusion Rust evidence gate:** a dedicated Rust module compares the primary Vision 4.0 board with the embedded ChessTal-RS result from the same captured board. Per-square disagreements are treated as UNKNOWN and rejected instead of being converted into a piece identity.
+- **Rust-first trusted-position boundary:** changed board positions must pass DuckFusion and three distinct fresh-frame confirmations before the existing game tracker can publish them to Stockfish.
+- **Rust-first architecture:** recognition evidence fusion and changed-position validation live in the native Rust core; Kotlin remains the narrow Android capture, lifecycle, permission, and UI bridge.
+
+### Changes
+- ChessTal-RS is now queried for each recognized board observation rather than only as a low-confidence confidence boost. A usable secondary result must agree square-for-square with Vision 4.0.
+- Changed-square confidence is checked against the currently trusted board. When ChessTal-RS is unavailable or its scan score is insufficient, DuckFusion uses a stricter primary-only confidence threshold.
+- The normal live-observation gate now requires three independent fresh frames for every changed position; the former two-frame fast path is removed.
+
+### Fixes
+- **Phantom-position containment:** a recognizer disagreement or an insufficiently confident changed square is rejected as UNKNOWN. The last trusted position is retained and the rejected observation is not handed to Stockfish.
+- Stale/duplicate frame rejection and existing structural position checks remain in force.
+
+### Improvements
+- Preserve Stockfish 19 Lite/Full, Threads, Hash, Elo, Fast/Balanced/Maximum/Ultra, and all existing search resource profiles.
+- Preserve the v3.10 overlay viewport/arrow-alignment fix and existing anti-flicker behavior.
+- The repository currently contains one ChessTal-RS model integration; no second independent ChessTal model was present to combine. The fusion interface is designed so an additional verified recognizer can be added without inventing a model or treating duplicate outputs as independent evidence.
+- The optional Shizuku-style Wireless Debugging companion, including Accessibility-assisted pairing, detached helper lifecycle, and per-process OOM verification, remains a separate planned feature. It is not represented as complete until the ADB pairing protocol, UI, helper, and on-device oom_score_adj checks are implemented and verified.
+
 ## v3.10
 
 ### New
