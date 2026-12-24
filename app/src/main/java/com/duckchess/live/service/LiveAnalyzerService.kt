@@ -218,6 +218,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var currentSuggestions: List<MoveSuggestion> = emptyList()
 
     @Volatile
+    private var staleBoardAnalysisInvalidated = false
+
+    @Volatile
     private var currentArrowMask: BooleanArray? = null
 
     // A compositor frame can briefly contain the previous overlay after a redraw. Keep
@@ -1745,6 +1748,40 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
     }
 
+    /**
+     * A changed but untrusted board must never keep arrows or an engine search from the
+     * previous position on screen. This is idempotent until the board is trusted again.
+     */
+    private fun invalidateStaleBoardAnalysis() {
+        if (staleBoardAnalysisInvalidated) return
+        staleBoardAnalysisInvalidated = true
+        currentSuggestions = emptyList()
+        engineReqGen.incrementAndGet()
+        stockfish.stopCurrentSearch()
+        clearArrowCaptureMaskForHiddenOverlay()
+        lastEvaluatedArrowMask?.fill(false)
+        lastEvaluatedArrowMask = null
+        overlayBaselineRefreshAtMs = 0L
+        overlayBaselineRefreshSawMotion = false
+        arrowsTemporarilySuppressed = false
+        arrowSuppressedOnceForCurrentMove = false
+        rejectedWithArrowsCount = 0
+        mainHandler.post {
+            boardOverlayView?.updateDisplay(
+                suggestions = emptyList(),
+                evaluation = null,
+                orientation = vision.orientation,
+                showArrows = settingsStore.settings.showOverlayArrows,
+                showEvalBar = settingsStore.settings.showOverlayEvalBar,
+                arrowOpacityPercent = settingsStore.settings.arrowOpacityPercent
+            )
+            LiveStateRepository.update {
+                it.copy(analysis = null, statusMessage = "Board changed · verifying recognition")
+            }
+            floatingHudView?.render(LiveStateRepository.current)
+        }
+    }
+
     private fun restoreSuppressedArrowsIfUnchanged() {
         mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
         if (!arrowsTemporarilySuppressed) {
@@ -2461,8 +2498,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             consecutiveRejectedLiveFrames++
-            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
-                suppressOverlayArrowsForCleanRead()
+            val correctedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
+            if (correctedPosition == null || !correctedPosition.board.contentEquals(trackedPosition.board)) {
+                invalidateStaleBoardAnalysis()
             }
             noteUnresolvedLiveObservation(nowMs, "legal continuation disagrees with direct visual classification")
             return
@@ -2504,8 +2542,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             consecutiveRejectedLiveFrames++
-            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
-                suppressOverlayArrowsForCleanRead()
+            if (!stableObservedPosition.board.contentEquals(trackedPosition.board)) {
+                invalidateStaleBoardAnalysis()
             }
             noteUnresolvedLiveObservation(nowMs, "DuckFusion rejected recognizer disagreement or an uncertain square")
             return
@@ -2585,8 +2623,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         when (observationDecision) {
             RustChessCore.OBSERVATION_PENDING -> {
-                if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
-                    suppressOverlayArrowsForCleanRead()
+                if (changedSquareCount > 0 &&
+                    !stableObservedPosition.board.contentEquals(trackedPosition.board)) {
+                    invalidateStaleBoardAnalysis()
                 }
                 Log.d(
                     "DuckChessLive",
@@ -2598,9 +2637,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 return
             }
             RustChessCore.OBSERVATION_STALE -> {
-                // A stale frame cannot add confirmation weight; explicitly request a newer one.
-                if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
-                    suppressOverlayArrowsForCleanRead()
+                // A stale frame cannot add confirmation weight. If it depicts a changed
+                // position, discard arrows from the previous trusted board immediately.
+                if (!stableObservedPosition.board.contentEquals(trackedPosition.board)) {
+                    invalidateStaleBoardAnalysis()
                 }
                 noteUnresolvedLiveObservation(nowMs, "stale observation frame=$frameSequence")
                 return
@@ -2623,6 +2663,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val obsCount = java.lang.Long.bitCount(rec.occupiedBitboard)
         val curCount = java.lang.Long.bitCount(gameTracker.position.occupiedBitboard)
         if (obsCount == 32 && curCount <= 29) {
+            invalidateStaleBoardAnalysis()
             triggerCleanSync(130L)
             return
         }
@@ -2633,7 +2674,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             consecutiveRejectedLiveFrames++
-            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) suppressOverlayArrowsForCleanRead()
+            invalidateStaleBoardAnalysis()
             Log.w("DuckChessLive", "Rejected live board: observed material increased")
             noteUnresolvedLiveObservation(nowMs, "material-increasing transition")
             return
@@ -2797,10 +2838,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         when {
             res.needsSecondConfirmation -> {
+                if (!stableObservedPosition.board.contentEquals(trackedPosition.board)) {
+                    invalidateStaleBoardAnalysis()
+                }
                 pendingConfirmFen = rec.boardFen
                 noteUnresolvedLiveObservation(nowMs, "game-state second confirmation")
             }
             res.outcome == GameStateTracker.Outcome.UNCHANGED -> {
+                val restoreInvalidatedAnalysis = staleBoardAnalysisInvalidated
                 val trustedThumb = lastEvaluatedThumb
                 val visualDelta = trustedThumb?.let {
                     maxSquareDiff48(it, curThumb, currentArrowMask, lastEvaluatedArrowMask)
@@ -2841,8 +2886,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
                     overlayBaselineRefreshSawMotion = false
                 }
-                // Auto-fix stale turn if 2-square or unambiguous single highlight proves otherwise
-                if (gameTracker.correctTurnFromHighlight(rec.highlightedPair, rec.singleHighlightSquare)) {
+                // If the candidate returned to the last trusted position, restore its analysis.
+                if (restoreInvalidatedAnalysis) {
+                    staleBoardAnalysisInvalidated = false
+                    runEngineForCurrentPosition()
+                } else if (gameTracker.correctTurnFromHighlight(rec.highlightedPair, rec.singleHighlightSquare)) {
                     publishPositionUpdate(norm, "Automatically normalized the turn")
                     runEngineForCurrentPosition()
                 }
@@ -2884,6 +2932,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             else -> {
                 // REJECTED or AMBIGUOUS: discard this candidate's confirmation history while
                 // retaining the monotonic frame sequence/timestamp watermark.
+                if (!stableObservedPosition.board.contentEquals(trackedPosition.board)) {
+                    invalidateStaleBoardAnalysis()
+                }
                 RustChessCore.rejectLiveObservationCandidate()
                 pendingConfirmFen = null
                 consecutiveRejectedLiveFrames++
@@ -2891,6 +2942,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     arrowsTemporarilySuppressed || arrowSuppressedOnceForCurrentMove
 
                 if (isFrameBlackedOut(bmp)) {
+                    invalidateStaleBoardAnalysis()
                     recordBlackFrameObservation(true)
                     hasValidBoardSync = false
                     detectedNormRect = null
@@ -2989,24 +3041,22 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun publishPositionUpdate(norm: NormalizedRect, statusMsg: String) {
         modalOccludedActive = false
+        staleBoardAnalysisInvalidated = false
+        currentSuggestions = emptyList()
+        clearArrowCaptureMaskForHiddenOverlay()
+        lastEvaluatedArrowMask?.fill(false)
+        lastEvaluatedArrowMask = null
         val pos = gameTracker.position
         val checkSq = if (pos.isInCheck(pos.whiteToMove)) {
             val k = pos.kingSquare(pos.whiteToMove)
             if (k >= 0) ChessPosition.squareName(k) else null
         } else null
 
-        // Keep the last trusted arrow snapshot visible during the hand-off from a
-        // confirmed position to its first matching Stockfish update.
-        val transitionSuggestions = LiveStabilityPolicy.arrowsForPositionTransition(
-            currentSuggestions, emptyList(), hasValidBoardSync
-        )
-        currentSuggestions = transitionSuggestions
-
         mainHandler.post {
             boardOverlayView?.setBoardNormRect(norm)
             boardOverlayView?.updateDisplay(
-                suggestions = transitionSuggestions,
-                evaluation = LiveStateRepository.current.analysis?.evaluation,
+                suggestions = emptyList(),
+                evaluation = null,
                 orientation = vision.orientation,
                 showArrows = settingsStore.settings.showOverlayArrows,
                 showEvalBar = settingsStore.settings.showOverlayEvalBar,
@@ -3023,6 +3073,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     fullmoveNumber = pos.fullmoveNumber,
                     lastMoveUci = gameTracker.lastMoveUci,
                     checkSquare = checkSq,
+                    analysis = null,
                     statusMessage = statusMsg,
                     captureDiagnostics = latestCaptureDiagnostics,
                     learnedThemeCount = vision.learnedThemeCount,
@@ -3040,6 +3091,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     )
 
     private fun runEngineForCurrentPosition() {
+        staleBoardAnalysisInvalidated = false
         val pos = gameTracker.position
         val expectedFen = pos.toFen()
         val cfg = settingsStore.settings

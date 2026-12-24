@@ -103,6 +103,7 @@ impl PieceRecognizer {
     pub fn classify_indices_with_confidence(
         &self, squares: &[Image]
     ) -> Result<Vec<(usize, f32, f32)>, RecognizerError> {
+        if squares.is_empty() { return Ok(Vec::new()); }
         let chunks: Vec<&[Image]> = squares.chunks(BATCH).collect();
         if self.threads == 1 || chunks.len() == 1 {
             let mut result = Vec::with_capacity(squares.len());
