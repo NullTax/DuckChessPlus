@@ -1233,18 +1233,22 @@ mod unclear_protection_tests {
     const START_BOARD: &str = "rnbqkbnrpppppppp................................PPPPPPPPRNBQKBNR";
 
     #[test]
-    fn requires_three_distinct_full_board_frames_before_confirmation() {
+    fn changed_verified_position_rearms_without_waiting_for_old_board() {
         let mut state = UnclearProtectionState::default();
+        let mut moved = START_BOARD.as_bytes().to_vec();
+        moved[52] = b'.'; // e2
+        moved[36] = b'P'; // e4
+        let moved = String::from_utf8(moved).unwrap();
         assert_eq!(state.start(100), 1);
         let squares = [0.99f32; 64];
-        assert_eq!(state.observe(1, 120, START_BOARD, START_BOARD, false, 0.99, &squares), 1);
-        assert_eq!(state.observe(1, 140, START_BOARD, START_BOARD, false, 0.99, &squares), -2);
-        assert_eq!(state.observe(2, 160, START_BOARD, START_BOARD, false, 0.99, &squares), 1);
-        assert_eq!(state.observe(3, 180, START_BOARD, START_BOARD, false, 0.99, &squares), 2);
-        // A successful verification immediately returns ownership to normal live
-        // reconciliation; the old trusted board must not remain a cooldown target.
+        assert_eq!(state.observe(1, 120, START_BOARD, &moved, false, 0.99, &squares), 1);
+        assert_eq!(state.observe(1, 140, START_BOARD, &moved, false, 0.99, &squares), -2);
+        assert_eq!(state.observe(2, 160, START_BOARD, &moved, false, 0.99, &squares), 1);
+        assert_eq!(state.observe(3, 180, START_BOARD, &moved, false, 0.99, &squares), 2);
+        // Successful verification of a changed position must not wait for the old
+        // trusted board to reappear after Kotlin commits the newly verified position.
         assert_eq!(state.start(200), 1);
-        assert_eq!(state.observe(4, 220, START_BOARD, START_BOARD, false, 0.99, &squares), 1);
+        assert_eq!(state.observe(4, 220, &moved, &moved, false, 0.99, &squares), 1);
     }
 
     #[test]
