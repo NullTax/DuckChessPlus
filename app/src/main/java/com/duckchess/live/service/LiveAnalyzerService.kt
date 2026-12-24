@@ -443,7 +443,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         instance = this
         serviceAlive = true
         AccessibilityWindowSignals.onWindowChange = {
-            if (serviceAlive && !hasValidBoardSync && !pendingSync) {
+            if (serviceAlive && isDeviceScreenInteractive &&
+                !LiveStateRepository.isMainActivityVisible && !hasValidBoardSync && !pendingSync
+            ) {
                 // Force a fresh compositor buffer; the revision causes its callback to bypass
                 // the one-second idle throttle and run only the lightweight board sentinel.
                 requestCompositorNudge()
