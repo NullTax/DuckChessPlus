@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.8-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.9-blue?style=flat-square)
 
 </div>
 
@@ -26,6 +26,31 @@
 ### APK size
 
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
+
+---
+
+## New in v3.9
+
+- **Stable trusted-arrow hand-off:** the last accepted arrow snapshot remains displayed while a confirmed board position waits for its matching Stockfish update. A fresh analysis replaces the prior snapshot in one UI update instead of clearing the arrows first.
+- **Unclear Protection session wake-up:** the compositor is nudged once when a verification session starts, not repeatedly for every frame received during the same active session.
+- **Coalesced recovery sync:** duplicate automatic clean-sync requests share one pending capture baseline. A manual sync can still upgrade an in-progress automatic request.
+
+## Changes in v3.9
+
+- **Overlay-aware clean sync:** automatic and manual sync keep the HUD and arrow window mounted, visible, and touch-stable. Sync recognition excludes the retained arrow geometry through the current capture mask instead of hiding the overlay to obtain a clean frame.
+- **Deep verification capture:** Unclear Protection's full-board recognizer now receives the same stable arrow mask as ordinary recognition, preventing visible DuckChess+ arrows from contaminating piece classification.
+
+## Fixes in v3.9
+
+- **Unclear Protection OFF boundary:** disabling the setting immediately clears the active Rust verification session, cancels its recovery watchdog state, and removes pending arrow-unsuppression callbacks. The unresolved-frame path no longer suppresses arrows before checking the setting.
+- **Repeated verification refreshes:** active verification requests a compositor wake only on the transition into a session. Repeated active frames no longer trigger a refresh loop or repeatedly re-render the activation status.
+- **Automatic sync flicker:** duplicate automatic sync requests no longer reset the post-request frame baseline or queue repeated hide/show cycles.
+- **Transient arrow blanking:** invalid, pending, stale, and otherwise uncertain frames retain the last trusted arrows. The renderer no longer blanks them just because one frame is inconclusive.
+
+## Improvements in v3.9
+
+- **Pure stability policies and regression tests:** added tests for trusted-arrow retention, atomic replacement by fresh analysis, no-board clearing, automatic sync coalescing, manual sync upgrade, and one wake-up per verification session.
+- **Stockfish unchanged:** no reductions to Threads, Hash, search limits, Elo handling, Maximum, Ultra, or engine resource profiles.
 
 ---
 
