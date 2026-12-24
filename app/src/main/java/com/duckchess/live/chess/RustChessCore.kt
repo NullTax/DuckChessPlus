@@ -433,8 +433,8 @@ object RustChessCore {
                 trustedBoard.concatToString(), primaryBoard.concatToString(),
                 secondaryBoard?.concatToString() ?: "",
                 if (secondaryBoard != null) (secondaryMaskedSquares ?: BooleanArray(64)) else BooleanArray(0),
-                secondarySquareConfidences ?: FloatArray(0),
-                secondarySquareMargins ?: FloatArray(0),
+                if (secondaryBoard != null) secondarySquareConfidences ?: FloatArray(0) else FloatArray(0),
+                if (secondaryBoard != null) secondarySquareMargins ?: FloatArray(0) else FloatArray(0),
                 squareConfidences, overallConfidence, secondaryScore, blackOrientation
             ).takeIf { it.length == 64 && it.all { ch -> ch in ".PNBRQKpnbrqk" } }?.toCharArray()
         } catch (_: NullPointerException) { null }
