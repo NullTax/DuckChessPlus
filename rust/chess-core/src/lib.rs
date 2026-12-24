@@ -152,14 +152,18 @@ impl UnclearProtectionState {
     }
 
     fn observe(&mut self, sequence: i64, now_ms: i64, trusted_board: &str,
-        observed_board: &str, black_orientation: bool, confidence: f32) -> i32 {
-        if sequence <= 0 || now_ms < 0 || trusted_board.len() != 64 || observed_board.len() != 64 {
+        observed_board: &str, black_orientation: bool, confidence: f32,
+        square_confidences: &[f32]) -> i32 {
+        if sequence <= 0 || now_ms < 0 || trusted_board.len() != 64 || observed_board.len() != 64
+            || square_confidences.len() != 64 {
             return -1;
         }
         if self.waiting_for_clear {
             if sequence <= self.last_sequence { return -2; }
             self.last_sequence = sequence;
-            if !confidence.is_finite() || confidence < 0.90 || !plausible_position(observed_board.as_bytes()) {
+            if !confidence.is_finite() || confidence < 0.90 ||
+                square_confidences.iter().any(|value| !value.is_finite() || *value < 0.55 || *value > 1.0) ||
+                !plausible_position(observed_board.as_bytes()) {
                 self.candidate_board.clear();
                 self.candidate_count = 0;
                 return 4;
@@ -192,7 +196,9 @@ impl UnclearProtectionState {
         }
         if sequence <= self.last_sequence { return -2; }
         self.last_sequence = sequence;
-        if !confidence.is_finite() || confidence < 0.90 || !plausible_position(observed_board.as_bytes()) {
+        if !confidence.is_finite() || confidence < 0.90 ||
+            square_confidences.iter().any(|value| !value.is_finite() || *value < 0.55 || *value > 1.0) ||
+            !plausible_position(observed_board.as_bytes()) {
             self.candidate_board.clear();
             self.candidate_count = 0;
             return 1;
@@ -229,10 +235,11 @@ mod unclear_protection_tests {
     fn requires_three_distinct_full_board_frames_before_confirmation() {
         let mut state = UnclearProtectionState::default();
         assert_eq!(state.start(100), 1);
-        assert_eq!(state.observe(1, 120, START_BOARD, START_BOARD, false, 0.99), 1);
-        assert_eq!(state.observe(1, 140, START_BOARD, START_BOARD, false, 0.99), -2);
-        assert_eq!(state.observe(2, 160, START_BOARD, START_BOARD, false, 0.99), 1);
-        assert_eq!(state.observe(3, 180, START_BOARD, START_BOARD, false, 0.99), 2);
+        let squares = [0.99f32; 64];
+        assert_eq!(state.observe(1, 120, START_BOARD, START_BOARD, false, 0.99, &squares), 1);
+        assert_eq!(state.observe(1, 140, START_BOARD, START_BOARD, false, 0.99, &squares), -2);
+        assert_eq!(state.observe(2, 160, START_BOARD, START_BOARD, false, 0.99, &squares), 1);
+        assert_eq!(state.observe(3, 180, START_BOARD, START_BOARD, false, 0.99, &squares), 2);
         assert_eq!(state.start(200), 1);
     }
 
@@ -242,9 +249,10 @@ mod unclear_protection_tests {
         assert_eq!(state.start(100), 1);
         assert_eq!(state.start(8_100), 3);
         assert_eq!(state.start(8_200), 4);
-        assert_eq!(state.observe(1, 8_300, START_BOARD, START_BOARD, false, 0.99), 4);
-        assert_eq!(state.observe(2, 8_400, START_BOARD, START_BOARD, false, 0.99), 4);
-        assert_eq!(state.observe(3, 8_500, START_BOARD, START_BOARD, false, 0.99), 0);
+        let squares = [0.99f32; 64];
+        assert_eq!(state.observe(1, 8_300, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
+        assert_eq!(state.observe(2, 8_400, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
+        assert_eq!(state.observe(3, 8_500, START_BOARD, START_BOARD, false, 0.99, &squares), 0);
         assert_eq!(state.start(8_600), 1);
     }
 
@@ -252,9 +260,13 @@ mod unclear_protection_tests {
     fn low_confidence_or_invalid_board_never_counts_toward_consensus() {
         let mut state = UnclearProtectionState::default();
         assert_eq!(state.start(10), 1);
-        assert_eq!(state.observe(1, 20, START_BOARD, START_BOARD, false, 0.70), 1);
-        assert_eq!(state.observe(2, 30, "................................................................", false, 0.99), 1);
-        assert_eq!(state.observe(3, 40, START_BOARD, START_BOARD, false, 0.99), 1);
+        let squares = [0.99f32; 64];
+        assert_eq!(state.observe(1, 20, START_BOARD, START_BOARD, false, 0.70, &squares), 1);
+        assert_eq!(state.observe(2, 30, "................................................................", false, 0.99, &squares), 1);
+        let mut weak_square = squares;
+        weak_square[37] = 0.20;
+        assert_eq!(state.observe(3, 40, START_BOARD, START_BOARD, false, 0.99, &weak_square), 1);
+        assert_eq!(state.observe(4, 50, START_BOARD, START_BOARD, false, 0.99, &squares), 1);
         assert_eq!(state.candidate_count, 1);
     }
 }
@@ -361,12 +373,16 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeStartUn
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeObserveUnclearProtection(
     mut env: JNIEnv<'_>, _class: JClass, frame_sequence: jlong, now_elapsed_ms: jlong,
-    trusted_board: JString, observed_board: JString, black_orientation: jboolean, confidence: jfloat,
+    trusted_board: JString, observed_board: JString, black_orientation: jboolean,
+    confidence: jfloat, square_confidences: JFloatArray,
 ) -> jint {
     let trusted: String = match env.get_string(&trusted_board) { Ok(v) => v.into(), Err(_) => return -1 };
     let observed: String = match env.get_string(&observed_board) { Ok(v) => v.into(), Err(_) => return -1 };
+    if env.get_array_length(&square_confidences).unwrap_or(-1) != 64 { return -1; }
+    let mut squares = [0.0f32; 64];
+    if env.get_float_array_region(&square_confidences, 0, &mut squares).is_err() { return -1; }
     unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner())
-        .observe(frame_sequence, now_elapsed_ms, &trusted, &observed, black_orientation == JNI_TRUE, confidence)
+        .observe(frame_sequence, now_elapsed_ms, &trusted, &observed, black_orientation == JNI_TRUE, confidence, &squares)
 }
 
 #[no_mangle]
