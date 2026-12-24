@@ -134,8 +134,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (serviceAlive && captureHandler === handler && reader === imageReader) {
                     val now = System.currentTimeMillis()
                     val draggingHud = hudDragActive || now < hudDragQuietUntilMs
+                    val windowChangePending =
+                        AccessibilityWindowSignals.revision != lastAccessibilityWindowRevision
                     val deepIdle = !hasValidBoardSync && !pendingSync &&
-                        lastIdleProbeAtMs > 0L && now - lastIdleProbeAtMs < LiveFramePacing.IDLE_PROBE_INTERVAL_MS
+                        !windowChangePending && lastIdleProbeAtMs > 0L &&
+                        now - lastIdleProbeAtMs < LiveFramePacing.IDLE_PROBE_INTERVAL_MS
                     val occlusionProbePending = boardOcclusionSinceMs > 0L &&
                         LiveFramePacing.shouldSkipBoardOcclusionCallback(now, lastBoardOcclusionProbeAtMs)
                     if (draggingHud || deepIdle || occlusionProbePending) {
@@ -198,6 +201,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var hudDragQuietUntilMs = 0L
 
     private var lastIdleProbeAtMs = 0L
+    // Last accessibility window revision consumed by a real Deep Idle image probe.
+    private var lastAccessibilityWindowRevision = 0L
 
     @Volatile
     private var modalOccludedActive = false
@@ -1157,6 +1162,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             val reader = imageReader ?: return
             val now = System.currentTimeMillis()
+            val accessibilityRevision = AccessibilityWindowSignals.revision
+            val accessibilityWakePending = accessibilityRevision != lastAccessibilityWindowRevision
 
             // Ignore compositor frames changed only by dragging the floating HUD.
             if (LiveFramePacing.shouldPauseForHudDrag(hudDragActive, now, hudDragQuietUntilMs)) {
@@ -1168,7 +1175,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             // Rust owns the idle/active transition and one-second probe cadence. Kotlin's
             // deterministic policy remains the compatibility fallback if the native library is absent.
             val rustIdleDelay = RustChessCore.idleProbeDelayMs(hasValidBoardSync, pendingSync)
-            val idleDelay = rustIdleDelay ?: if (
+            val idleDelay = if (accessibilityWakePending) 0L else rustIdleDelay ?: if (
                 LiveFramePacing.shouldDecodeFrame(hasValidBoardSync, pendingSync, now, lastIdleProbeAtMs)
             ) 0L else LiveFramePacing.idleProbeDelayMs(now, lastIdleProbeAtMs)
             if (!hasValidBoardSync && !pendingSync && idleDelay > 0L) {
@@ -1205,6 +1212,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 // Advance the one-second deadline only after a real capture frame was sampled.
                 // If ImageReader is empty, leave the probe due so its next callback can wake us.
                 lastIdleProbeAtMs = now
+                lastAccessibilityWindowRevision = accessibilityRevision
                 RustChessCore.markIdleProbeCompleted()
                 if (!deepIdleBoardCandidate) {
                     try { idleImage.close() } catch (_: Throwable) { }
