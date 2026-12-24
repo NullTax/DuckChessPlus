@@ -38,6 +38,7 @@ internal object LiveReconciliationPolicy {
 
     fun shouldAcceptUnchangedVisualBaseline(deltaFromTrustedBaseline: Float): Boolean =
         deltaFromTrustedBaseline.isFinite() &&
+            deltaFromTrustedBaseline >= 0f &&
             deltaFromTrustedBaseline <= VISUAL_MISMATCH_THRESHOLD
 }
 
