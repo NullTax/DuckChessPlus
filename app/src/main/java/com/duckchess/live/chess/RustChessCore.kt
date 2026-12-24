@@ -384,6 +384,20 @@ internal object RustChessCore {
         }
     }
 
+    fun mightContainBoardPattern(argb: IntArray, width: Int, height: Int): Boolean? {
+        if (!available || width < 10 || height < 10 ||
+            width.toLong() * height.toLong() != argb.size.toLong()) return null
+        return try {
+            nativeMightContainBoardPattern(argb, width, height)
+        } catch (_: NullPointerException) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun chessTalScan(argb: IntArray, width: Int, height: Int): Pair<String, Float>? {
         if (!available || width < 160 || height < 160 ||
             width.toLong() * height.toLong() != argb.size.toLong()) return null
@@ -1077,6 +1091,9 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeChessTalScan(argb: IntArray, width: Int, height: Int): String?
+
+    @JvmStatic
+    private external fun nativeMightContainBoardPattern(argb: IntArray, width: Int, height: Int): Boolean
 
     @JvmStatic
     private external fun nativeRgbToLabBatch(argb: IntArray): FloatArray
