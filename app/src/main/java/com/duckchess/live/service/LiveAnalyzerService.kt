@@ -859,7 +859,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         boardPresenceConfirmedAtMs = nowMs.coerceAtLeast(1L)
         boardOcclusionSinceMs = 0L
         lastBoardOcclusionProbeAtMs = 0L
-        captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
+        if (hasValidBoardSync) captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
         RustChessCore.updateBoardPresence(true)
     }
 
@@ -1877,6 +1877,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     ) {
         if (!wasSynced) return
         hasValidBoardSync = true
+        captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
         mainHandler.post {
             restoreOverlaysAfterSync()
             if (norm != null) boardOverlayView?.setBoardNormRect(norm)
@@ -1974,6 +1975,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
             if (enableModalOcclusionPause && BoardDetector.isCenterModalOccluded(pixels, bmp.width, bmp.height, detected)) {
                 hasValidBoardSync = true
+                captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
                 mainHandler.post { boardOverlayView?.setBoardNormRect(norm) }
                 enterModalOccludedState(extractBoardThumb48(bmp, norm))
                 return
@@ -1995,6 +1997,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = null)
                 gameTracker.reset(pos, opening.movesUci.lastOrNull())
                 hasValidBoardSync = true
+                captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
                 setLastEvaluatedThumb(extractBoardThumb48(bmp, norm))
                 val statusMsg = if (opening.movesUci.isEmpty()) {
                     "Initial board synced · Learning board theme"
@@ -2137,6 +2140,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 }
             }
             hasValidBoardSync = true
+            captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
             setLastEvaluatedThumb(extractBoardThumb48(bmp, norm))
             val syncLabel = if (isManualUserSync) {
                 "Board resynced (${if (gameTracker.position.whiteToMove) "White to move" else "Black to move"})"
