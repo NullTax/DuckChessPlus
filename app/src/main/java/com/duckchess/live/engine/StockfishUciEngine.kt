@@ -137,7 +137,10 @@ class StockfishUciEngine(private val context: Context) {
     private var wasmSearchActive = false
 
     private fun resourceProfile(): Pair<Int, Int> {
+        val level = SettingsStore.get(context).settings.thinkingLevel
         val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
+        if (level == "fast") return 1 to 16
+        if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val memoryInfo = ActivityManager.MemoryInfo()
@@ -658,7 +661,6 @@ class StockfishUciEngine(private val context: Context) {
             throw IOException("Native Stockfish read deadline exceeded")
         }
         val sb = StringBuilder(128)
-        var sawAnyChar = false
         var overflowed = false
         var discarded = 0
         while (true) {
@@ -676,7 +678,6 @@ class StockfishUciEngine(private val context: Context) {
                 }
                 throw IOException("Native Stockfish UCI $state")
             }
-            sawAnyChar = true
             if (ch == '\n'.code) {
                 return if (overflowed) "" else sb.toString()
             }
