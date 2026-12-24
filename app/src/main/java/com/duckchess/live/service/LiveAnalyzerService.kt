@@ -156,6 +156,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile
     private var hasValidBoardSync = false
 
+    // A board is eligible for unclear verification only after a recent positive presence check.
+    @Volatile
+    private var boardPresenceConfirmedAtMs = 0L
+
+    @Volatile
+    private var hudDragActive = false
+
+    @Volatile
+    private var hudDragQuietUntilMs = 0L
+
+    private var lastIdleProbeAtMs = 0L
+
     @Volatile
     private var modalOccludedActive = false
 
@@ -667,6 +679,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     InAppChessActivity.launch(this@LiveAnalyzerService, fromService = true)
                     mainHandler.postDelayed({ stopFullService() }, 150L)
                 }
+
+                override fun onHudDragStateChanged(dragging: Boolean) {
+                    hudDragActive = dragging
+                    if (!dragging) hudDragQuietUntilMs = System.currentTimeMillis() + 450L
+                }
             }
         )
         wm.addView(hud, hParams)
@@ -805,6 +822,22 @@ class LiveAnalyzerService : Service(), SettingsListener {
             triggerCleanSync()
         }
         scheduleNextFrame(16L)
+    }
+
+    private fun markBoardPresenceConfirmed(nowMs: Long = System.currentTimeMillis()) {
+        boardPresenceConfirmedAtMs = nowMs.coerceAtLeast(1L)
+    }
+
+    private fun clearBoardPresenceGate(resetProtection: Boolean = true) {
+        boardPresenceConfirmedAtMs = 0L
+        unclearProtectionActive = false
+        if (resetProtection) RustChessCore.resetUnclearProtection()
+    }
+
+    private fun isBoardPresenceFresh(nowMs: Long): Boolean {
+        val confirmedAt = boardPresenceConfirmedAtMs
+        return hasValidBoardSync && detectedNormRect != null && cachedDetectedRegion != null &&
+            confirmedAt > 0L && nowMs >= confirmedAt && nowMs - confirmedAt <= 1_200L
     }
 
     private fun isScreenUnlockedAndInteractive(): Boolean {
@@ -967,6 +1000,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 return
             }
             if (LiveStateRepository.isMainActivityVisible) {
+                boardPresenceConfirmedAtMs = 0L
+                unclearProtectionActive = false
                 // Pause screen scanning and scrub previous screen pixels while user is inside duckchess main UI
                 try {
                     imageReader?.acquireLatestImage()?.close()
@@ -987,7 +1022,27 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             val reader = imageReader ?: return
             val now = System.currentTimeMillis()
-            if (liveReconciliationWatchdog.isActive && !pendingSync && !modalOccludedActive) {
+
+            // Ignore compositor frames changed only by dragging the floating HUD.
+            if (hudDragActive || now < hudDragQuietUntilMs) {
+                try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
+                nextDelay = 28L
+                return
+            }
+
+            // Deep idle: keep a low-frequency fresh-frame probe but drop intermediate images
+            // before bitmap decoding and board vision when no chessboard is synchronized.
+            if (!hasValidBoardSync && !pendingSync) {
+                if (lastIdleProbeAtMs == 0L || now - lastIdleProbeAtMs >= 1_000L) {
+                    lastIdleProbeAtMs = now
+                } else {
+                    try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
+                    nextDelay = (1_000L - (now - lastIdleProbeAtMs)).coerceIn(80L, 1_000L)
+                    return
+                }
+            }
+
+            if (liveReconciliationWatchdog.isActive && hasValidBoardSync && !pendingSync && !modalOccludedActive) {
                 if (noteUnresolvedLiveObservation(now, "fresh-frame watchdog")) {
                     nextDelay = 40L
                     return
@@ -1453,6 +1508,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
      * A timeout pauses re-arming until a clear trusted frame is observed; the user setting stays on.
      */
     private fun noteUnresolvedLiveObservation(nowMs: Long, reason: String): Boolean {
+        // Unclear Protection is a board-recovery mode, never a generic screen-recovery mode.
+        if (!isBoardPresenceFresh(nowMs)) {
+            unclearProtectionActive = false
+            liveReconciliationWatchdog.reset()
+            return false
+        }
         needsFollowUpCheck = true
         if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
             suppressOverlayArrowsForCleanRead()
@@ -1675,6 +1736,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val pixels = if (frameBlack) null else getFramePixels(bmp)
             val detected = if (pixels != null) BoardDetector.locateBoard(pixels, bmp.width, bmp.height) else null
             if (detected == null || detected.size < 80 || pixels == null) {
+                clearBoardPresenceGate()
                 if (isManualUserSync && wasSynced) {
                     retainTrustedPositionAfterForceSyncFailure(
                         true,
@@ -1734,6 +1796,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 (detected.top + detected.size).toFloat() / bmp.height
             )
             detectedNormRect = norm
+            markBoardPresenceConfirmed()
 
             if (enableModalOcclusionPause && BoardDetector.isCenterModalOccluded(pixels, bmp.width, bmp.height, detected)) {
                 hasValidBoardSync = true
@@ -1955,6 +2018,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
         } else null
         if (unclearProtectionActive && (deepDetectedRegion == null || deepDetectedRegion.size < 80)) {
+            clearBoardPresenceGate(resetProtection = false)
             noteUnresolvedLiveObservation(nowMs, "Unclear Protection could not verify full-board boundaries")
             return
         }
@@ -1976,6 +2040,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
         if (region.size < 64) {
+            clearBoardPresenceGate(resetProtection = false)
             noteUnresolvedLiveObservation(nowMs, "invalid current board region size")
             return
         }
@@ -1990,6 +2055,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         liveFrameVerifyCounter++
         if (unclearProtectionActive || liveFrameVerifyCounter % 8 == 0) {
             if (!BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, region)) {
+                boardPresenceConfirmedAtMs = 0L
                 cachedDetectedRegion = null
                 if (unclearProtectionActive) {
                     noteUnresolvedLiveObservation(nowMs, "Unclear Protection detected a board-boundary mismatch")
@@ -1997,7 +2063,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     triggerCleanSync(130L)
                 }
                 return
+            } else {
+                markBoardPresenceConfirmed(nowMs)
             }
+        } else if (deepDetectedRegion != null) {
+            markBoardPresenceConfirmed(nowMs)
         }
 
         val canonical = vision.cropAndCanonicalize(
