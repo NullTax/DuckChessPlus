@@ -1024,8 +1024,18 @@ object RustChessCore {
     fun adbPair(host: String, port: Int, code: String, keyDer: ByteArray): String =
         nativeAdbPair(host, port, code, keyDer)
 
-    fun adbRunShell(host: String, port: Int, keyDer: ByteArray, command: String): String =
-        nativeAdbRunShell(host, port, keyDer, command)
+    internal fun adbStartDetachedHelper(
+        host: String,
+        port: Int,
+        keyDer: ByteArray,
+        apkPath: String,
+        appPid: Int,
+        statusPath: String,
+        logPath: String,
+        token: String
+    ): String = nativeAdbStartDetachedHelper(
+        host, port, keyDer, apkPath, appPid, statusPath, logPath, token
+    )
 
     @JvmStatic
     private external fun nativeAdbGenerateKey(): ByteArray?
@@ -1034,7 +1044,16 @@ object RustChessCore {
     private external fun nativeAdbPair(host: String, port: Int, code: String, keyDer: ByteArray): String
 
     @JvmStatic
-    private external fun nativeAdbRunShell(host: String, port: Int, keyDer: ByteArray, command: String): String
+    private external fun nativeAdbStartDetachedHelper(
+        host: String,
+        port: Int,
+        keyDer: ByteArray,
+        apkPath: String,
+        appPid: Int,
+        statusPath: String,
+        logPath: String,
+        token: String
+    ): String
 
     private external fun nativeMarkIdleProbeCompleted(nowElapsedMs: Long)
     private external fun nativeResetLiveOperatingState(nowElapsedMs: Long)

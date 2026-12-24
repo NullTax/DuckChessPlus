@@ -267,15 +267,17 @@ object WirelessDebuggingController {
             var key: ByteArray? = null
             val token = newToken()
             val packageSlug = context.packageName.replace(Regex("[^A-Za-z0-9_]"), "_")
-            val statusPath = "/data/local/tmp/duckchessplus_${packageSlug}.status"
-            val logPath = "/data/local/tmp/duckchessplus_${packageSlug}.log"
+            val sessionSuffix = token.take(8)
+            val statusPath = "/data/local/tmp/duckchessplus_${packageSlug}_${sessionSuffix}.status"
+            val logPath = "/data/local/tmp/duckchessplus_${packageSlug}_${sessionSuffix}.log"
             val result = try {
                 key = WirelessAdbKeyStore.load(context)
                     ?: throw IllegalStateException("Encrypted ADB key is unavailable; pair again.")
                 val apkPath = context.applicationInfo.sourceDir
                 val appPid = Process.myPid()
-                val command = buildHelperLaunchCommand(apkPath, appPid, statusPath, logPath, token)
-                RustChessCore.adbRunShell("127.0.0.1", port, key, command)
+                RustChessCore.adbStartDetachedHelper(
+                    "127.0.0.1", port, key, apkPath, appPid, statusPath, logPath, token
+                )
             } catch (error: Throwable) {
                 "ERR:${error.message ?: error.javaClass.simpleName}"
             } finally {
@@ -285,7 +287,7 @@ object WirelessDebuggingController {
             val statusLine = stdout.lineSequence().map { it.trim() }
                 .lastOrNull { it.matches(Regex("\\d+\\|\\d+\\|-?\\d+\\|\\d+\\|-?\\d+\\|\\d+")) }
             val fields = statusLine?.split('|')
-            if (!result.startsWith("OK") || fields == null || fields.size != 6) {
+            if (!result.startsWith("OK\nEXIT=Some(0)\n") || fields == null || fields.size != 6) {
                 mainHandler.post {
                     publish(
                         phase = DebuggingPhase.ERROR,
@@ -322,29 +324,6 @@ object WirelessDebuggingController {
             }
         }
     }
-
-    private fun buildHelperLaunchCommand(
-        apkPath: String,
-        appPid: Int,
-        statusPath: String,
-        logPath: String,
-        token: String
-    ): String {
-        val status = shellQuote(statusPath)
-        val log = shellQuote(logPath)
-        val apk = shellQuote(apkPath)
-        val secret = shellQuote(token)
-        return "if [ -s $status ]; then oldpid=\$(cut -d'|' -f1 $status); " +
-            "case \"\$oldpid\" in ''|*[!0-9]*) ;; *) kill \"\$oldpid\" 2>/dev/null ;; esac; fi; " +
-            "rm -f $status $log; " +
-            "CLASSPATH=$apk nohup app_process /system/bin --nice-name=duckchessplus_debug_helper " +
-            "com.duckchess.live.debug.DetachedHelper $appPid $status $secret " +
-            "</dev/null >$log 2>&1 & echo \$!; " +
-            "i=0; while [ \$i -lt 60 ] && [ ! -s $status ]; do sleep 0.1; i=\$((i+1)); done; " +
-            "if [ -s $status ]; then cat $status; else cat $log 2>/dev/null; fi"
-    }
-
-    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
     fun verifyHelper() {
         val port = helperPort
