@@ -241,14 +241,15 @@ internal object RustChessCore {
         trustedBoard: CharArray,
         observedBoard: CharArray,
         blackOrientation: Boolean,
-        confidence: Float
+        confidence: Float,
+        squareConfidences: FloatArray
     ): Int {
         if (!available || frameSequence <= 0L || nowElapsedMs < 0L ||
-            trustedBoard.size != 64 || observedBoard.size != 64) return UNCLEAR_IDLE
+            trustedBoard.size != 64 || observedBoard.size != 64 || squareConfidences.size != 64) return UNCLEAR_IDLE
         return try {
             nativeObserveUnclearProtection(
                 frameSequence, nowElapsedMs, trustedBoard.concatToString(),
-                observedBoard.concatToString(), blackOrientation, confidence
+                observedBoard.concatToString(), blackOrientation, confidence, squareConfidences
             )
         } catch (_: UnsatisfiedLinkError) { UNCLEAR_IDLE }
           catch (_: SecurityException) { UNCLEAR_IDLE }
@@ -868,7 +869,8 @@ internal object RustChessCore {
     @JvmStatic
     private external fun nativeObserveUnclearProtection(
         frameSequence: Long, nowElapsedMs: Long, trustedBoard: String,
-        observedBoard: String, blackOrientation: Boolean, confidence: Float
+        observedBoard: String, blackOrientation: Boolean, confidence: Float,
+        squareConfidences: FloatArray
     ): Int
 
     @JvmStatic
