@@ -369,17 +369,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
 
         orientation = resolvedOri
         val baseline = recognizeWithPrecomputed(canonicalPixels, sigs, features, arrowMask, nativeBatch?.packed)
-        if (baseline.confidence < 0.78f) {
-            val side = kotlin.math.sqrt(canonicalPixels.size.toDouble()).toInt()
-            if (side >= 160 && side * side == canonicalPixels.size) {
-                val secondary = RustChessCore.chessTalScan(canonicalPixels, side, side, resolvedOri == "black")
-                if (secondary != null && secondary.second >= 1.0f &&
-                    secondary.first == baseline.boardFen.substringBefore(' ')
-                ) {
-                    return baseline.copy(confidence = (baseline.confidence + 0.04f).coerceAtMost(0.98f))
-                }
-            }
-        }
+        // Secondary ChessTal inference and all recognizer agreement decisions are owned by
+        // the live Rust DuckFusion boundary, so this recognizer never silently boosts itself.
         return baseline
     }
 

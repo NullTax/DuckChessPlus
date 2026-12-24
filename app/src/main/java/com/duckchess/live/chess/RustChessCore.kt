@@ -199,11 +199,9 @@ internal object RustChessCore {
         }
         val overall = overallConfidence.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
         if (changedSquares == 0) minChangedConfidence = overall
-        val required = if (
-            changedSquares in 2..4 &&
-            minChangedConfidence >= 0.93f &&
-            overall >= 0.90f
-        ) 2 else 3
+        // Keep fallback semantics aligned with Rust: every changed position needs
+        // three independent fresh frames before it can become trusted.
+        val required = 3
         val status = when {
             frameSequence <= fallbackLastSequence || captureTimestampNs <= fallbackLastTimestampNs -> OBSERVATION_STALE
             else -> {
