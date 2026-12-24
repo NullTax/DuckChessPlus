@@ -31,18 +31,21 @@ The universal release package is approximately **100 MB** when it includes the p
 
 ## New in v3.4
 
-- **Bounded live-reconciliation recovery:** unresolved board observations now stay active, request fresh compositor frames on a throttled 120 ms cadence, and escalate to the existing clean-sync flow after 900 ms without a trusted resolution.
+- **Rust-powered Unclear Protection (ON by default):** a dedicated settings toggle controls an automatic deep-verification mode. When recognition becomes unclear, Rust starts an eight-second hard verification window, requires three distinct fresh full-board readings to agree, validates the complete 64-square position and orientation, and refuses low-confidence or structurally implausible boards.
+- **Full-board deep scan:** while Unclear Protection is active, each fresh frame redetects the board boundary from the complete capture, ignores DuckChess+ overlay paint, evaluates both board orientations, rechecks all 64 squares, and runs legal-continuation validation. The intensive consensus and timeout state are owned by Rust; Android capture and overlay lifecycle remain in Kotlin.
+- **Eight-second timeout and re-arm behavior:** if the board is still unclear at the deadline, verification stops, the last trusted position is retained, and uncertain arrows remain hidden. Protection then waits for a clear trusted frame before it can activate for the next unclear event; the settings toggle itself remains ON.
 - **Trusted visual-baseline tracking:** each accepted board thumbnail retains the arrow mask that was present when it was captured, allowing later comparisons to ignore both old and current DuckChess+ overlay paint without discarding underlying board-change evidence.
 
 ## Changes in v3.4
 
 - **Overlay-aware movement detection:** thumbnail comparisons now exclude only the old and current overlay paint masks. Arrow-mask transitions are idempotent, and baseline refresh waits for the 115 ms redraw window plus completion of the three-fresh-frame old/new-mask transition.
-- **Fresh-frame recovery:** pending, stale, invalid, rejected, missing-board-region, piece-hold, premove-settling, and consumed-frame exception paths now explicitly request fresh observations through one bounded recovery policy.
+- **Fresh-frame recovery:** pending, stale, invalid, rejected, missing-board-region, piece-hold, premove-settling, and consumed-frame exception paths now explicitly request fresh observations through one bounded recovery policy. The Unclear Protection deep scan is incremental across fresh capture frames and never blocks the ImageReader worker with a sleep loop.
 - **Conservative baseline acceptance:** a chess-position result of unchanged can no longer replace the trusted thumbnail when the visible board still differs beyond the existing 1.25 visual-change threshold.
 
 ## Fixes in v3.4
 
-- **Missed-move baseline loss:** the capture service no longer silently adopts a changed board image as its new baseline when recognition still reports the old chess position. It preserves the trusted baseline, keeps recognition active, and escalates unresolved disagreement to clean sync.
+- **Missed-move baseline loss:** the capture service no longer silently adopts a changed board image as its new baseline when recognition still reports the old chess position. It preserves the trusted baseline, keeps recognition active, and uses Unclear Protection's bounded full-board verification when enabled.
+- **False board acceptance during ambiguity:** three independent full-board readings, dual-orientation recognition, Rust plausibility checks, and confidence gating are required before deep verification can release a candidate position. A timeout never promotes a partial or uncertain read.
 - **Stale-arrow fail-open:** the 650 ms suppression timer no longer automatically reveals arrows from the previous position. It checks for unresolved observations and continues recovery instead.
 - **Premove and piece-hold recovery:** unresolved visual mismatches are not cleared by a premove preview or an in-progress piece hold, and old arrows are not restored while a known mismatch remains latched.
 
