@@ -14,7 +14,7 @@ import kotlin.math.max
  */
 internal object BoardPresenceSentinel {
     private const val SAMPLE_SIZE = 64
-    private const val MIN_WINDOW = 9
+    private const val MIN_WINDOW = 10
     private const val COLOR_SEPARATION = 28
     private const val MAX_CLASS_ERROR_RATIO = 0.82f
 
@@ -74,9 +74,11 @@ internal object BoardPresenceSentinel {
     internal fun containsAlternatingBoardPattern(pixels: IntArray, width: Int, height: Int): Boolean {
         if (width < MIN_WINDOW || height < MIN_WINDOW || pixels.size < width * height) return false
         val maxWindow = minOf(width, height)
-        var window = MIN_WINDOW
-        while (window <= maxWindow) {
-            val step = max(1, window / 8)
+        fun scanWindow(window: Int): Boolean {
+            if (window > maxWindow) return false
+            // Coarse overlapping placements keep the sentinel bounded to a small number
+            // of candidate windows; the full locator handles exact board geometry later.
+            val step = max(2, window / 4)
             var top = 0
             while (top + window <= height) {
                 var left = 0
@@ -86,8 +88,16 @@ internal object BoardPresenceSentinel {
                 }
                 top += step
             }
-            window += 2
+            return false
         }
+
+        var window = MIN_WINDOW
+        while (window <= maxWindow) {
+            if (scanWindow(window)) return true
+            window += 4
+        }
+        // Always include the largest possible window, even when it is off the 4px grid.
+        if ((maxWindow - MIN_WINDOW) % 4 != 0 && scanWindow(maxWindow)) return true
         return false
     }
 
