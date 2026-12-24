@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.5-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.6-blue?style=flat-square)
 
 </div>
 
@@ -26,6 +26,31 @@
 ### APK size
 
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
+
+---
+
+## New in v3.6
+
+- **Ultra-lightweight Deep Idle board sentinel:** while no board is synchronized, the service samples a 64×64 grid directly from the ImageReader RGBA plane. It checks only for a plausible alternating 8×8 square pattern; it does not decode a full Bitmap, allocate a full-screen pixel array, run the full Rust board locator, or recognize pieces unless a candidate is found.
+- **Latest floating-arrow snapshot recovery:** the floating renderer now reapplies the shared latest board rectangle, orientation, evaluation, and suggestions whenever its window becomes visible again. Reattachment and visibility changes explicitly request a redraw.
+
+## Changes in v3.6
+
+- **Probe deadline follows real frames:** Rust and Kotlin advance the Deep Idle probe timestamp only after an actual ImageReader frame has been sampled. An empty ImageReader no longer consumes the probe deadline and can leave the service waiting without a fresh frame.
+- **Candidate-only wake-up:** a positive sentinel result wakes the existing authoritative full-resolution board detector and normal verification pipeline. The sentinel never declares a chessboard recognized and never bypasses existing confidence or position checks.
+- **Overlay publication ordering:** the floating view uses a main-thread monotonic revision watermark alongside the existing Kotlin engine-generation and FEN checks. Rust ledger rejections are logged for diagnosis but no longer silently block a current snapshot that passed those authoritative UI guards.
+
+## Fixes in v3.6
+
+- **Floating arrows missing despite in-app suggestions:** guarded current arrow snapshots are applied even if the native revision ledger reports a stale entry; older Kotlin callbacks remain rejected by generation, position, and rendered-revision checks.
+- **Missed overlay redraws:** identical arrow snapshots now still request a frame, and the renderer invalidates after attachment or becoming visible instead of relying on a changed-data comparison to trigger painting.
+- **Deep Idle staying asleep after an empty probe:** the idle deadline is no longer advanced before a frame is actually available, allowing a later ImageReader callback to wake the sentinel promptly.
+
+## Improvements in v3.6
+
+- **Low-allocation sentinel:** the board-presence scan reuses its small sample buffer and performs bounded coarse candidate checks. Four off-centre samples per square reduce interference from piece artwork at square centres.
+- **Full analysis remains unchanged:** Stockfish search, evaluation, Threads, Hash, MultiPV, Elo handling, and Maximum/Ultra resource profiles are untouched. Unclear Protection remains independent and is not required for arrow publication.
+- **Recognition safety preserved:** sentinel candidates must still pass the existing Rust/Kotlin full board locator and verification flow. No predictive piece tracking or excluded Rust architecture modules were added.
 
 ---
 
