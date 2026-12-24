@@ -384,6 +384,25 @@ internal object RustChessCore {
         }
     }
 
+    fun chessTalScan(argb: IntArray, width: Int, height: Int): Pair<String, Float>? {
+        if (!available || width < 160 || height < 160 ||
+            width.toLong() * height.toLong() != argb.size.toLong()) return null
+        return try {
+            val result = nativeChessTalScan(argb, width, height) ?: return null
+            val parts = result.split('|', limit = 2)
+            if (parts.size != 2 || parts[0].count { it == '/' } != 7 ||
+                !parts[0].all { it in "prnbqkPRNBQK12345678/" }) return null
+            val score = parts[1].toFloatOrNull()?.takeIf { it.isFinite() } ?: return null
+            parts[0] to score
+        } catch (_: NullPointerException) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun isCenterModalOccluded(argb: IntArray, width: Int, height: Int, left: Int, top: Int, size: Int): Boolean? {
         if (!available || width < 160 || height < 160 || left < 0 || top < 0 || size < 120) return null
         if (left.toLong() + size > width || top.toLong() + size > height || argb.size.toLong() < width.toLong() * height) return null
@@ -1055,6 +1074,9 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeLocateBoard(argb: IntArray, width: Int, height: Int): IntArray
+
+    @JvmStatic
+    private external fun nativeChessTalScan(argb: IntArray, width: Int, height: Int): String?
 
     @JvmStatic
     private external fun nativeRgbToLabBatch(argb: IntArray): FloatArray
