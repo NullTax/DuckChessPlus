@@ -858,6 +858,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         boardOcclusionSinceMs = 0L
         lastBoardOcclusionProbeAtMs = 0L
         unclearProtectionActive = false
+        needsFollowUpCheck = false
+        missedVisualChangeLatched = false
+        liveReconciliationWatchdog.reset()
         RustChessCore.updateBoardPresence(false)
         RustChessCore.resetUnclearProtection()
     }
@@ -879,6 +882,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         currentSuggestions = emptyList()
         clearArrowCaptureMaskForHiddenOverlay()
         mainHandler.post {
+            boardOverlayView?.setArrowsSuppressed(false)
             boardOverlayView?.setBoardNormRect(null)
             boardOverlayView?.updateDisplay(
                 suggestions = emptyList(),
