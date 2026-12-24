@@ -2111,7 +2111,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // Normal observation confirmation remains unchanged when protection is idle.
         // After Rust's three-frame deep verification, the same confirmed complete board
         // can proceed directly to reconciliation without spending a second confirmation window.
-        if (unclearStatus == RustChessCore.UNCLEAR_CONFIRMED) unclearProtectionActive = false
+        if (unclearStatus == RustChessCore.UNCLEAR_CONFIRMED) {
+            unclearProtectionActive = false
+            Log.i("DuckChessLive", "Unclear Protection verified the complete board across three fresh frames")
+            mainHandler.post {
+                LiveStateRepository.update { it.copy(statusMessage = "Board verified · resuming live tracking") }
+                floatingHudView?.render(LiveStateRepository.current)
+            }
+        }
         val observation = if (unclearStatus == RustChessCore.UNCLEAR_CONFIRMED) {
             RustLiveObservationDecision(
                 RustChessCore.OBSERVATION_CONFIRMED, 0, rec.confidence, 3
