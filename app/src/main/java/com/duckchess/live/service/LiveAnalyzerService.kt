@@ -171,6 +171,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile
     private var boardPresenceConfirmedAtMs = 0L
 
+    // Keep a recently confirmed board trusted briefly while Android system UI occludes it.
+    @Volatile
+    private var boardOcclusionSinceMs = 0L
+
+    private var lastBoardOcclusionProbeAtMs = 0L
+
     @Volatile
     private var hudDragActive = false
 
@@ -840,6 +846,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun markBoardPresenceConfirmed(nowMs: Long = System.currentTimeMillis()) {
         boardPresenceConfirmedAtMs = nowMs.coerceAtLeast(1L)
+        boardOcclusionSinceMs = 0L
+        lastBoardOcclusionProbeAtMs = 0L
         RustChessCore.updateBoardPresence(true)
     }
 
@@ -879,6 +887,23 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     analysis = null,
                     statusMessage = "Chessboard not detected · deep idle"
                 )
+            }
+            floatingHudView?.render(LiveStateRepository.current)
+        }
+    }
+
+    private fun pauseForTemporaryBoardOcclusion(nowMs: Long, reason: String) {
+        if (boardOcclusionSinceMs > 0L) return
+        boardOcclusionSinceMs = nowMs.coerceAtLeast(1L)
+        lastBoardOcclusionProbeAtMs = 0L
+        if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+            suppressOverlayArrowsForCleanRead()
+        }
+        Log.i("DuckChessLive", "Temporarily pausing board recognition: $reason")
+        requestCompositorNudge()
+        mainHandler.post {
+            LiveStateRepository.update {
+                it.copy(statusMessage = "Board temporarily occluded · keeping last trusted position")
             }
             floatingHudView?.render(LiveStateRepository.current)
         }
@@ -1095,7 +1120,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             if (!hasValidBoardSync && !pendingSync) lastIdleProbeAtMs = now
 
-            if (liveReconciliationWatchdog.isActive && hasValidBoardSync && !pendingSync && !modalOccludedActive) {
+            if (liveReconciliationWatchdog.isActive && hasValidBoardSync && !pendingSync &&
+                !modalOccludedActive && boardOcclusionSinceMs <= 0L
+            ) {
                 if (noteUnresolvedLiveObservation(now, "fresh-frame watchdog")) {
                     nextDelay = 40L
                     return
@@ -1138,6 +1165,36 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     }
                     nextDelay = 350L
                 }
+                return
+            }
+
+            if (!pendingSync && boardOcclusionSinceMs > 0L) {
+                if (gotFreshImage && (lastBoardOcclusionProbeAtMs == 0L ||
+                        now - lastBoardOcclusionProbeAtMs >= 250L)
+                ) {
+                    lastBoardOcclusionProbeAtMs = now
+                    val pixels = getFramePixels(bmp)
+                    val candidate = BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
+                    if (candidate != null && candidate.size >= 80 &&
+                        BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, candidate)
+                    ) {
+                        cachedDetectedRegion = candidate
+                        detectedNormRect = NormalizedRect(
+                            candidate.left.toFloat() / bmp.width,
+                            candidate.top.toFloat() / bmp.height,
+                            (candidate.left + candidate.size).toFloat() / bmp.width,
+                            (candidate.top + candidate.size).toFloat() / bmp.height
+                        )
+                        markBoardPresenceConfirmed(now)
+                        triggerCleanSync(100L)
+                        nextDelay = 80L
+                        return
+                    }
+                }
+                if (now - boardOcclusionSinceMs >= 2_500L) {
+                    enterDeepIdleBecauseBoardAbsent(bmp)
+                }
+                nextDelay = 250L
                 return
             }
 
@@ -2097,9 +2154,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
         } else null
         if (unclearProtectionActive && (deepDetectedRegion == null || deepDetectedRegion.size < 80)) {
-            // No independently detected board means there is nothing to protect. Do not
-            // reinterpret an empty/unrelated screen as an unclear chess position.
-            enterDeepIdleBecauseBoardAbsent(bmp)
+            // Keep the last trusted position during a short system-panel/occlusion window.
+            // The bounded probe below either redetects the board or transitions to deep idle.
+            pauseForTemporaryBoardOcclusion(nowMs, "full-frame board detection temporarily failed")
             return
         }
         if (deepDetectedRegion != null) {
@@ -2121,7 +2178,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
         if (region.size < 64) {
-            enterDeepIdleBecauseBoardAbsent(bmp)
+            pauseForTemporaryBoardOcclusion(nowMs, "cached board region became invalid")
             return
         }
         lastProcessedLiveFrameSequence = frameSequence
@@ -2141,7 +2198,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val freshRegion = deepDetectedRegion
                     ?: BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
                 if (freshRegion == null || freshRegion.size < 80) {
-                    enterDeepIdleBecauseBoardAbsent()
+                    pauseForTemporaryBoardOcclusion(nowMs, "fresh board location temporarily unavailable")
                     return
                 }
                 cachedDetectedRegion = freshRegion
