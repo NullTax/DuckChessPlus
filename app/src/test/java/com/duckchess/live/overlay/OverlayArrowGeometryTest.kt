@@ -29,12 +29,14 @@ class OverlayArrowGeometryTest {
 
     @Test
     fun everySquareCenterMapsInsideTheOverlayViewportInBothOrientations() {
-        val pairs = IntArray(64 * 2) { index ->
-            if (index % 2 == 0) index / 2 else (index / 2 + 1) % 64
+        // Thirty-two pairs cover all 64 squares once and stay within the native
+        // geometry batch limit (48 pairs / 96 square indices).
+        val pairs = IntArray(64) { index ->
+            if (index % 2 == 0) index / 2 else index / 2 + 32
         }
         for (orientation in listOf("white", "black")) {
             val coordinates = requireNotNull(OverlayArrowGeometry.normalizedCoordinates(pairs, orientation))
-            assertEquals(64 * 4, coordinates.size)
+            assertEquals(32 * 4, coordinates.size)
             assertTrue(coordinates.all { it.isFinite() && it > 0f && it < 1f })
         }
     }
