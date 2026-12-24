@@ -1182,9 +1182,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
 
             if (!pendingSync && boardOcclusionSinceMs > 0L) {
-                if (gotFreshImage &&
-                    LiveFramePacing.isBoardOcclusionProbeDue(now, lastBoardOcclusionProbeAtMs)
-                ) {
+                val probeDue = LiveFramePacing.isBoardOcclusionProbeDue(now, lastBoardOcclusionProbeAtMs)
+                if (gotFreshImage && probeDue) {
                     lastBoardOcclusionProbeAtMs = now
                     val pixels = getFramePixels(bmp)
                     val candidate = BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
@@ -1205,6 +1204,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         nextDelay = 80L
                         return
                     }
+                } else if (probeDue) {
+                    requestCompositorNudge()
                 }
                 if (LiveFramePacing.shouldEnterDeepIdleAfterOcclusion(now, boardOcclusionSinceMs)) {
                     enterDeepIdleBecauseBoardAbsent(bmp)
