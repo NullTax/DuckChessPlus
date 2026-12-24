@@ -80,6 +80,32 @@ internal object BoardPresenceSentinel {
         return false
     }
 
+    // Average four off-centre samples so piece artwork at square centres is less likely
+    // to hide the alternating board colors.
+    private fun sampleSquareColor(
+        pixels: IntArray,
+        stride: Int,
+        left: Int,
+        top: Int,
+        size: Int,
+        rank: Int,
+        file: Int
+    ): Int {
+        var red = 0; var green = 0; var blue = 0
+        val offsets = intArrayOf(25, 75)
+        for (fy in offsets) {
+            val y = top + ((rank + fy / 100f) * size / 8f).toInt().coerceIn(0, size - 1)
+            for (fx in offsets) {
+                val x = left + ((file + fx / 100f) * size / 8f).toInt().coerceIn(0, size - 1)
+                val color = pixels[y * stride + x]
+                red += (color ushr 16) and 0xff
+                green += (color ushr 8) and 0xff
+                blue += color and 0xff
+            }
+        }
+        return (0xff shl 24) or ((red / 4) shl 16) or ((green / 4) shl 8) or (blue / 4)
+    }
+
     private fun scoreWindow(
         pixels: IntArray,
         stride: Int,
@@ -90,10 +116,8 @@ internal object BoardPresenceSentinel {
         var evenR = 0L; var evenG = 0L; var evenB = 0L; var evenN = 0
         var oddR = 0L; var oddG = 0L; var oddB = 0L; var oddN = 0
         for (rank in 0 until 8) {
-            val y = top + ((rank + 0.5f) * size / 8f).toInt().coerceIn(0, size - 1)
             for (file in 0 until 8) {
-                val x = left + ((file + 0.5f) * size / 8f).toInt().coerceIn(0, size - 1)
-                val color = pixels[y * stride + x]
+                val color = sampleSquareColor(pixels, stride, left, top, size, rank, file)
                 val red = (color ushr 16) and 0xff
                 val green = (color ushr 8) and 0xff
                 val blue = color and 0xff
@@ -111,10 +135,8 @@ internal object BoardPresenceSentinel {
 
         var error = 0L
         for (rank in 0 until 8) {
-            val y = top + ((rank + 0.5f) * size / 8f).toInt().coerceIn(0, size - 1)
             for (file in 0 until 8) {
-                val x = left + ((file + 0.5f) * size / 8f).toInt().coerceIn(0, size - 1)
-                val color = pixels[y * stride + x]
+                val color = sampleSquareColor(pixels, stride, left, top, size, rank, file)
                 val red = (color ushr 16) and 0xff
                 val green = (color ushr 8) and 0xff
                 val blue = color and 0xff
