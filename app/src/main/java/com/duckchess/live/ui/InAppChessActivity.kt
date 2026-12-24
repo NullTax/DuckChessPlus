@@ -61,6 +61,7 @@ import com.duckchess.live.R
 import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.chess.GameStateTracker
 import com.duckchess.live.chess.OpeningBook
+import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.config.SettingsListener
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.engine.MoveQualityClassifier
