@@ -1,6 +1,6 @@
 use image::{DynamicImage, RgbaImage};
 use jni::objects::{JClass, JIntArray};
-use jni::sys::{jint, jstring};
+use jni::sys::{jboolean, jint, jstring};
 use jni::JNIEnv;
 use std::sync::{Mutex, OnceLock};
 
@@ -13,6 +13,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeChessTa
     pixels: JIntArray,
     width: jint,
     height: jint,
+    rotate_for_white_bottom: jboolean,
 ) -> jstring {
     if width < 160 || height < 160 || width > 2048 || height > 2048 {
         return std::ptr::null_mut();
@@ -35,8 +36,15 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeChessTa
         return std::ptr::null_mut();
     }
     let mut rgba = Vec::with_capacity(count * 4);
-    for pixel in argb {
-        let value = pixel as u32;
+    for (index, _) in argb.iter().enumerate() {
+        let source = if rotate_for_white_bottom != 0 {
+            let x = index % width as usize;
+            let y = index / width as usize;
+            (height as usize - 1 - y) * width as usize + (width as usize - 1 - x)
+        } else {
+            index
+        };
+        let value = argb[source] as u32;
         rgba.push(((value >> 16) & 0xff) as u8);
         rgba.push(((value >> 8) & 0xff) as u8);
         rgba.push((value & 0xff) as u8);
