@@ -66,6 +66,16 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun oldOverlayBaselinePixelsRemainExcludedAfterCurrentMaskClears() {
+        val baselineMask = booleanArrayOf(false, true, false)
+        val currentMask = booleanArrayOf(false, false, false)
+        assertTrue(LiveOverlayMaskPolicy.excludesPixel(1, currentMask, baselineMask))
+        assertFalse(LiveOverlayMaskPolicy.excludesPixel(0, currentMask, baselineMask))
+        assertFalse(LiveOverlayMaskPolicy.excludesPixel(2, null, null))
+        assertFalse(LiveOverlayMaskPolicy.excludesPixel(-1, currentMask, baselineMask))
+    }
+
+    @Test
     fun unchangedRecognitionCannotAcceptLargeTrustedVisualDelta() {
         assertTrue(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(1.24f))
         assertTrue(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(1.25f))
