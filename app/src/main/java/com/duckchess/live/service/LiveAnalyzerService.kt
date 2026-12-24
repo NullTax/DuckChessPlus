@@ -176,6 +176,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     // A compositor frame can briefly contain the previous overlay after a redraw. Keep
     // the union of old and new masks for three fresh captures, then narrow to the new mask.
     private var pendingStableArrowMask: BooleanArray? = null
+    @Volatile
     private var arrowMaskTransitionFramesRemaining = 0
 
     @Synchronized
