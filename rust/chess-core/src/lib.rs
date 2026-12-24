@@ -3367,3 +3367,66 @@ mod tests {
     }
 
 }
+
+
+// Batched overlay geometry: Rust converts square indices into normalized coordinates
+// once per analysis snapshot. Android Canvas remains responsible for presentation.
+fn overlay_square_center(square: usize, black_orientation: bool) -> (f32, f32) {
+    let file = square % 8;
+    let rank = square / 8;
+    let (col, row) = if black_orientation { (7 - file, rank) } else { (file, 7 - rank) };
+    ((col as f32 + 0.5) / 8.0, (row as f32 + 0.5) / 8.0)
+}
+
+fn overlay_arrow_coordinates(moves: &[i32], black_orientation: bool) -> Option<Vec<f32>> {
+    if moves.len() % 2 != 0 || moves.len() > 96 { return None; }
+    let mut output = Vec::with_capacity((moves.len() / 2) * 4);
+    for pair in moves.chunks_exact(2) {
+        if !(0..64).contains(&pair[0]) || !(0..64).contains(&pair[1]) || pair[0] == pair[1] {
+            return None;
+        }
+        let (fx, fy) = overlay_square_center(pair[0] as usize, black_orientation);
+        let (tx, ty) = overlay_square_center(pair[1] as usize, black_orientation);
+        output.extend_from_slice(&[fx, fy, tx, ty]);
+    }
+    Some(output)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOverlayArrowCoordinates(
+    mut env: JNIEnv<'_>, _class: JClass, moves: JIntArray, black_orientation: jboolean,
+) -> jfloatArray {
+    let len = env.get_array_length(&moves).unwrap_or(-1);
+    if len < 0 || len > 96 || len % 2 != 0 { return std::ptr::null_mut(); }
+    let mut values = vec![0i32; len as usize];
+    if env.get_int_array_region(&moves, 0, &mut values).is_err() { return std::ptr::null_mut(); }
+    let Some(coords) = overlay_arrow_coordinates(&values, black_orientation == JNI_TRUE) else {
+        return std::ptr::null_mut();
+    };
+    let output = match env.new_float_array(coords.len() as i32) {
+        Ok(array) => array, Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_float_array_region(&output, 0, &coords).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
+}
+
+#[cfg(test)]
+mod overlay_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn overlay_arrow_geometry_is_batched_and_orientation_aware() {
+        let white = overlay_arrow_coordinates(&[0, 63, 8, 16], false).unwrap();
+        assert_eq!(white.len(), 8);
+        assert!((white[0] - 0.0625).abs() < 1e-6);
+        assert!((white[1] - 0.9375).abs() < 1e-6);
+        assert!((white[2] - 0.9375).abs() < 1e-6);
+        assert!((white[3] - 0.0625).abs() < 1e-6);
+        let black = overlay_arrow_coordinates(&[0, 63], true).unwrap();
+        assert!((black[0] - 0.9375).abs() < 1e-6);
+        assert!((black[1] - 0.0625).abs() < 1e-6);
+        assert!(overlay_arrow_coordinates(&[0], false).is_none());
+        assert!(overlay_arrow_coordinates(&[0, 64], false).is_none());
+        assert!(overlay_arrow_coordinates(&[4, 4], false).is_none());
+    }
+}

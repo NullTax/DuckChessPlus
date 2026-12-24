@@ -389,8 +389,22 @@ class StockfishUciEngine(private val context: Context) {
             "maximum" -> "Maximum"
             else -> "Analysis"
         }
+        // Native Full is authoritative for every Full/Maximum/Ultra selection.
+        // Never silently publish Lite/WASM moves when the native process is unavailable.
+        if (selectedMode == "full") {
+            activeBackendStatus = when {
+                nativeFailed -> "${levelLabel} · NATIVE UNAVAILABLE · ${nativeFailureSummary()}${recoverySuffix}"
+                nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
+                    "${levelLabel} · NATIVE UNAVAILABLE · Full binary is packaged but not runnable"
+                nativeFullRunnableAvailable ->
+                    "${levelLabel} · NATIVE UNAVAILABLE · native process could not start"
+                else -> "${levelLabel} · NATIVE UNAVAILABLE · Full ARM64 binary not found"
+            }
+            return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+        }
+
         val wasReady = wasmEngine.isReady
-        if (wasmEngine.ensureStarted()) {
+        if (wasReady || wasmEngine.ensureStarted()) {
             if (!wasReady) {
                 configuredWasmSkill = -1
                 configuredWasmHashMb = -1

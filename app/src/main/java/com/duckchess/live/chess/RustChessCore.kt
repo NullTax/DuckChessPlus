@@ -40,6 +40,18 @@ internal object RustChessCore {
     }
 
 
+    /** Batch-convert [from, to, ...] square indices (a1=0) into normalized arrow endpoints. */
+    fun overlayArrowCoordinates(squarePairs: IntArray, blackOrientation: Boolean): FloatArray? {
+        if (!available || squarePairs.isEmpty() || squarePairs.size > 96 || squarePairs.size % 2 != 0 ||
+            squarePairs.any { it !in 0..63 }) return null
+        return try {
+            nativeOverlayArrowCoordinates(squarePairs, blackOrientation)
+                .takeIf { it.size == (squarePairs.size / 2) * 4 && it.all { value -> value.isFinite() } }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun recordNativeEngineFailure(sessionId: Long, nowElapsedMs: Long): LongArray? {
         if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
         return try {
@@ -706,6 +718,9 @@ internal object RustChessCore {
         powerSave: Boolean,
         thermalStatus: Int
     ): IntArray?
+
+    @JvmStatic
+    private external fun nativeOverlayArrowCoordinates(squarePairs: IntArray, blackOrientation: Boolean): FloatArray
 
     @JvmStatic
     private external fun nativeAttackMap(board: String, byWhite: Boolean): Long

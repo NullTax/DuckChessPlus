@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.1-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.2-blue?style=flat-square)
 
 </div>
 
@@ -26,6 +26,19 @@
 ### APK size
 
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
+
+---
+
+## New in v3.2
+
+- **Native-only Full/Ultra behavior:** every explicit Full selection, including Maximum and Ultra, now remains native-only. A native launch or search failure no longer silently publishes WASM Lite moves; the HUD reports `NATIVE UNAVAILABLE`, and the latest trusted position remains eligible for bounded native relaunch.
+- **Native recovery continuity:** retain the v3.1 Rust-owned retry schedule, stable per-process Threads/Hash profile, UCI EOF detection, process cleanup, and native readiness/search verification. Stable native Stockfish may still be used as a native-to-native recovery target when the optional PR engine fails.
+- **Rust-batched overlay geometry:** Rust converts all visible move endpoints into normalized board coordinates in one JNI batch. Kotlin caches the result for drawing; Android Canvas remains responsible for actual rendering.
+- **Overlay redraw coalescing:** unchanged board bounds and identical analysis/overlay snapshots no longer trigger redundant invalidations or repeated suggestion-list replacement.
+- **Reusable board-capture pixels:** bitmap-based board location reuses a synchronized full-frame pixel buffer on the serialized vision worker, reducing per-frame allocation pressure without changing board-detection thresholds.
+- **Recognition scope:** v3.2 does **not** add predictive piece-movement tracking. Existing validated recognition, legal-position reconciliation, fresh-frame checks, and trusted-state protections remain the regression baseline.
+- **Rust migration direction:** continue moving CPU-heavy recognition, board-state validation, engine supervision policy, and overlay geometry/state preparation into Rust in measured stages. Kotlin retains Android-only MediaProjection, ImageReader, WindowManager, lifecycle, and final View/Canvas responsibilities. Use batched snapshots rather than per-square JNI calls.
+- **Validation note:** native-only Full intentionally prefers an explicit unavailable state over misleading Lite suggestions. Fresh Rust tests, Kotlin tests, Android packaging, and real-device recovery/performance checks are still required before calling v3.2 device-validated.
 
 ---
 

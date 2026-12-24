@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.view.View
 import com.duckchess.live.chess.ChessPosition
+import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.MoveCategory
 import com.duckchess.live.model.MoveSuggestion
@@ -66,6 +67,7 @@ class BoardOverlayView(context: Context) : View(context) {
     private var arrowAlpha: Int = 224
     private var evaluation: EvalScore? = null
     private var suggestions: List<MoveSuggestion> = emptyList()
+    private var nativeArrowCoordinates: FloatArray = FloatArray(0)
     private var suppressArrowsTemporarily: Boolean = false
     private var nudgeToggle: Boolean = false
 
@@ -88,6 +90,7 @@ class BoardOverlayView(context: Context) : View(context) {
     }
 
     fun setBoardNormRect(rect: NormalizedRect?) {
+        if (boardNormRect == rect) return
         boardNormRect = rect
         invalidate()
     }
@@ -118,12 +121,41 @@ class BoardOverlayView(context: Context) : View(context) {
         showEvalBar: Boolean,
         arrowOpacityPercent: Int
     ) {
-        this.suggestions = suggestions
+        val nextOrientation = if (orientation == "black") "black" else "white"
+        val nextAlpha = ((arrowOpacityPercent.coerceIn(20, 100) / 100f) * 255f).toInt().coerceIn(40, 255)
+        if (this.suggestions == suggestions && this.evaluation == evaluation &&
+            this.orientation == nextOrientation && this.showArrows == showArrows &&
+            this.showEvalBar == showEvalBar && this.arrowAlpha == nextAlpha
+        ) return
+        val nextSuggestions = suggestions.toList()
+        val validIndices = ArrayList<Int>(nextSuggestions.size)
+        val squarePairs = ArrayList<Int>(nextSuggestions.size * 2)
+        nextSuggestions.forEachIndexed { index, suggestion ->
+            if (suggestion.move.length >= 4) {
+                val from = ChessPosition.parseSquare(suggestion.move.substring(0, 2))
+                val to = ChessPosition.parseSquare(suggestion.move.substring(2, 4))
+                if (from in 0..63 && to in 0..63 && from != to) {
+                    validIndices.add(index)
+                    squarePairs.add(from)
+                    squarePairs.add(to)
+                }
+            }
+        }
+        val cachedCoordinates = FloatArray(nextSuggestions.size * 4) { Float.NaN }
+        if (squarePairs.isNotEmpty()) {
+            RustChessCore.overlayArrowCoordinates(squarePairs.toIntArray(), nextOrientation == "black")?.let { native ->
+                validIndices.forEachIndexed { pairIndex, suggestionIndex ->
+                    native.copyInto(cachedCoordinates, suggestionIndex * 4, pairIndex * 4, pairIndex * 4 + 4)
+                }
+            }
+        }
+        this.nativeArrowCoordinates = cachedCoordinates
+        this.suggestions = nextSuggestions
         this.evaluation = evaluation
-        this.orientation = if (orientation == "black") "black" else "white"
+        this.orientation = nextOrientation
         this.showArrows = showArrows
         this.showEvalBar = showEvalBar
-        this.arrowAlpha = ((arrowOpacityPercent.coerceIn(20, 100) / 100f) * 255f).toInt().coerceIn(40, 255)
+        this.arrowAlpha = nextAlpha
         invalidate()
     }
 
@@ -176,8 +208,20 @@ class BoardOverlayView(context: Context) : View(context) {
             val s = suggestions[idx]
             if (s.move.length < 4) continue
             val fromTo = s.move.substring(0, 4)
-            val p1 = squareCenter(s.move.substring(0, 2), left, top, bw, bh) ?: continue
-            val p2 = squareCenter(s.move.substring(2, 4), left, top, bw, bh) ?: continue
+            val coordOffset = idx * 4
+            val cached = nativeArrowCoordinates
+            val p1: FloatArray
+            val p2: FloatArray
+            if (coordOffset + 3 < cached.size &&
+                cached[coordOffset].isFinite() && cached[coordOffset + 1].isFinite() &&
+                cached[coordOffset + 2].isFinite() && cached[coordOffset + 3].isFinite()
+            ) {
+                p1 = floatArrayOf(left + cached[coordOffset] * bw, top + cached[coordOffset + 1] * bh)
+                p2 = floatArrayOf(left + cached[coordOffset + 2] * bw, top + cached[coordOffset + 3] * bh)
+            } else {
+                p1 = squareCenter(s.move.substring(0, 2), left, top, bw, bh) ?: continue
+                p2 = squareCenter(s.move.substring(2, 4), left, top, bw, bh) ?: continue
+            }
             val promoBadge = s.promotionBadgeLabel()
             val dupRank = if (promoBadge != null) {
                 (0 until idx).count {

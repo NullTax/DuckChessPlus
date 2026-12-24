@@ -34,12 +34,19 @@ object BoardDetector {
     private val STRIP_FAR_OFFSETS = floatArrayOf(0.83f, 0.91f)
     private val STRIP_CROSS_OFFSETS = floatArrayOf(0.24f, 0.41f, 0.59f, 0.76f)
 
+    // Bitmap extraction runs on the serialized vision worker. Reuse the full-frame
+    // pixel buffer instead of allocating width*height integers for every captured frame.
+    private var reusableBitmapPixels = IntArray(0)
+
+    @Synchronized
     fun locateBoard(bitmap: Bitmap): DetectedRegion? {
         val w = bitmap.width
         val h = bitmap.height
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        return locateBoard(pixels, w, h)
+        if (w < 160 || h < 160 || w.toLong() * h.toLong() > Int.MAX_VALUE) return null
+        val required = w * h
+        if (reusableBitmapPixels.size < required) reusableBitmapPixels = IntArray(required)
+        bitmap.getPixels(reusableBitmapPixels, 0, w, 0, 0, w, h)
+        return locateBoard(reusableBitmapPixels, w, h)
     }
 
     fun locateBoard(pixels: IntArray, origW: Int, origH: Int): DetectedRegion? {
