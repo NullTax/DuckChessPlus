@@ -208,6 +208,126 @@ impl LiveOperatingState {
     }
 }
 
+fn live_operating_state() -> &'static Mutex<LiveOperatingState> {
+    static STATE: OnceLock<Mutex<LiveOperatingState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(LiveOperatingState::default()))
+}
+
+pub(crate) fn idle_probe_delay_ms(now_ms: i64, board_present: bool, pending_sync: bool) -> i64 {
+    let inputs = LiveOperatingInputs {
+        board_present: board_present || pending_sync,
+        board_confident: board_present,
+        screen_interactive: true,
+        keyguard_locked: false,
+        own_activity_visible: false,
+        hud_dragging: false,
+        notification_shade_occluding_board: false,
+    };
+    let decision = live_operating_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .observe(now_ms, inputs);
+    if decision.decode_frame { 0 } else { decision.probe_after_ms }
+}
+
+pub(crate) fn reset_live_operating_state(now_ms: i64) {
+    live_operating_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .reset(now_ms);
+}
+
+fn unclear_activation_gate() -> &'static Mutex<UnclearActivationGate> {
+    static GATE: OnceLock<Mutex<UnclearActivationGate>> = OnceLock::new();
+    GATE.get_or_init(|| Mutex::new(UnclearActivationGate::default()))
+}
+
+pub(crate) fn start_unclear_activation_gate(now_ms: i64, board_present: bool) -> UnclearEntryDecision {
+    unclear_activation_gate()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .start(now_ms, board_present)
+}
+
+pub(crate) fn observe_unclear_activation_gate(
+    sequence: u64,
+    now_ms: i64,
+    board_present: bool,
+    trusted_key: &str,
+    observed_key: &str,
+    orientation: u8,
+    confidence: f32,
+    waiting_for_clear: bool,
+) -> bool {
+    let mut gate = unclear_activation_gate()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if waiting_for_clear {
+        gate.observe_clear_trusted_frame(
+            sequence, board_present, observed_key, trusted_key, confidence
+        )
+    } else {
+        gate.observe(
+            sequence, now_ms, board_present, observed_key, orientation, confidence
+        )
+    }
+}
+
+pub(crate) fn reset_unclear_activation_gate() {
+    unclear_activation_gate()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .reset();
+}
+
+fn live_diagnostics() -> &'static Mutex<LiveDiagnostics> {
+    static DIAGNOSTICS: OnceLock<Mutex<LiveDiagnostics>> = OnceLock::new();
+    DIAGNOSTICS.get_or_init(|| Mutex::new(LiveDiagnostics::default()))
+}
+
+pub(crate) fn record_idle_probe(dropped: bool) {
+    let mut diagnostics = live_diagnostics()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    diagnostics.frame_seen();
+    if dropped { diagnostics.frame_dropped_idle(); }
+}
+
+pub(crate) fn record_board_presence(present: bool) {
+    live_diagnostics()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .board_presence_changed(present);
+}
+
+pub(crate) fn record_overlay_update(accepted: bool) {
+    live_diagnostics()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .overlay_update(accepted);
+}
+
+pub(crate) fn record_unclear_start() {
+    live_diagnostics()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unclear_started();
+}
+
+pub(crate) fn record_unclear_timeout() {
+    live_diagnostics()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unclear_timed_out();
+}
+
+pub(crate) fn live_diagnostics_snapshot() -> LiveDiagnosticsSnapshot {
+    live_diagnostics()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .snapshot()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OverlayRevision {
     pub generation: u64,
@@ -302,15 +422,11 @@ pub(crate) fn overlay_revision_matches(
     position_key: &str,
     black_orientation: bool,
 ) -> bool {
-    overlay_revision_ledger()
+    let ledger = overlay_revision_ledger()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .matches_position(generation, position_key, u8::from(black_orientation))
-        && overlay_revision_ledger()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .current()
-            .is_some_and(|current| current.frame_sequence == frame_sequence)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    ledger.matches_position(generation, position_key, u8::from(black_orientation))
+        && ledger.current().is_some_and(|current| current.frame_sequence == frame_sequence)
 }
 
 pub(crate) fn invalidate_overlay_revision(generation: u64) {
