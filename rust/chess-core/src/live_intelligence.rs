@@ -898,6 +898,30 @@ mod tests {
     }
 
     #[test]
+    fn unclear_active_gate_consumes_invalid_sequence_without_counting_it() {
+        let mut gate = UnclearActivationGate::default();
+        gate.start(100, true);
+        assert!(!gate.observe(1, 120, false, "board-a", 0, 0.99));
+        assert!(!gate.observe(1, 130, true, "board-a", 0, 0.99));
+        assert!(!gate.observe(2, 140, true, "board-a", 0, 0.99));
+        assert!(!gate.observe(3, 150, true, "board-a", 0, 0.99));
+        assert_eq!(gate.candidate_count, 2);
+    }
+
+    #[test]
+    fn unclear_cooldown_rejects_duplicate_and_out_of_order_sequences() {
+        let mut gate = UnclearActivationGate::default();
+        gate.start(100, true);
+        assert!(!gate.observe(1, 8_100, true, "candidate", 0, 0.99));
+        assert!(gate.is_waiting_for_clear());
+        assert!(!gate.observe_clear_trusted_frame(2, true, "trusted", "trusted", 0.99));
+        assert!(!gate.observe_clear_trusted_frame(2, true, "trusted", "trusted", 0.99));
+        assert!(!gate.observe_clear_trusted_frame(1, true, "trusted", "trusted", 0.99));
+        assert!(!gate.observe_clear_trusted_frame(3, true, "trusted", "trusted", 0.99));
+        assert!(gate.observe_clear_trusted_frame(4, true, "trusted", "trusted", 0.99));
+    }
+
+    #[test]
     fn diagnostics_counters_saturate_and_reset() {
         let mut diagnostics = LiveDiagnostics::default();
         diagnostics.frame_seen();
