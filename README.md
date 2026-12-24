@@ -9,13 +9,35 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.9-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.10-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v3.10
+
+### New
+- **Vision 4.0 foundation:** ChessTal-RS is included as a Rust path dependency. Its 13-class ONNX model is embedded at native compile time, so inference runs inside `libduckchess_core.so` rather than a separate Python process or runtime.
+- **Pinned model delivery:** the build downloads the upstream model from a fixed ChessTal-RS commit and verifies its Git blob SHA-1 and exact size before compiling the native library.
+- **Rust Deep Idle probe:** the lightweight 64×64 board-pattern scan now runs in Rust, with the Kotlin probe retained as a fallback.
+- **Accessibility startup guidance:** an optional Window Awareness prompt explains the service and links to Android Accessibility Settings.
+
+### Changes
+- ChessTal is used as a secondary check on low-confidence recognition. It only increases confidence when its board placement agrees with DuckChess+'s existing recognition; it does not replace a conflicting result.
+- Force Sync now rotates its HUD icon while a sync is active and returns it smoothly to rest when the sync lifecycle completes.
+- Vision remains independent of Fast, Balanced, Maximum, and Ultra engine resource settings.
+
+### Fixes
+- The Deep Idle native probe validates input dimensions and pixel-array length before reading captured pixels.
+- Repeated Force Sync taps do not restart an already-running HUD rotation.
+
+### Improvements
+- Keep the existing board recognition, legal-position checks, trusted-position handling, arrow alignment, and anti-flicker behavior as the baseline.
+- Preserve existing arrow visibility policy; arrows are not configured to disappear immediately after a move.
+- ChessTal's current CNN is a 13-class secondary recognizer, not a guarantee of recognizing every custom piece design. Broader theme support still requires measured classifier and out-of-distribution improvements.
 
 ## Download
 
