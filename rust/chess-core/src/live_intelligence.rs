@@ -577,6 +577,15 @@ impl UnclearActivationGate {
         }
     }
 
+    pub fn force_timeout(&mut self) {
+        self.active = false;
+        self.waiting_for_clear = true;
+        self.started_at_ms = 0;
+        self.candidate_key.clear();
+        self.candidate_count = 0;
+        self.timed_out_count = self.timed_out_count.saturating_add(1);
+    }
+
     pub fn timed_out_count(&self) -> u64 {
         self.timed_out_count
     }
