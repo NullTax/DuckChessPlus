@@ -180,21 +180,31 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     @Synchronized
     private fun stageArrowCaptureMask(nextMask: BooleanArray?) {
-        val previous = currentArrowMask
-        if (previous == null && nextMask == null) {
+        val previous = pendingStableArrowMask ?: currentArrowMask
+        val sameMask = when {
+            previous == null -> nextMask == null
+            nextMask == null -> false
+            previous.size != nextMask.size -> false
+            else -> previous.contentEquals(nextMask)
+        }
+        if (sameMask) return
+
+        if (currentArrowMask == null && nextMask == null) {
             pendingStableArrowMask = null
             arrowMaskTransitionFramesRemaining = 0
-            currentArrowMask = null
             return
         }
+        val active = currentArrowMask
         currentArrowMask = when {
-            previous == null -> nextMask?.copyOf()
-            nextMask == null -> previous.copyOf()
-            previous.size != nextMask.size -> nextMask.copyOf()
-            else -> BooleanArray(previous.size) { previous[it] || nextMask[it] }
+            active == null -> nextMask?.copyOf()
+            nextMask == null -> active.copyOf()
+            active.size != nextMask.size -> nextMask.copyOf()
+            else -> BooleanArray(active.size) { active[it] || nextMask[it] }
         }
         pendingStableArrowMask = nextMask?.copyOf()
         arrowMaskTransitionFramesRemaining = 3
+        overlayBaselineRefreshSawMotion = false
+        overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
     }
 
     @Synchronized
@@ -212,6 +222,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
             currentArrowMask = pendingStableArrowMask
             pendingStableArrowMask = null
         }
+    }
+
+    private fun setLastEvaluatedThumb(thumb: IntArray?) {
+        lastEvaluatedThumb = thumb
+        lastEvaluatedArrowMask = currentArrowMask?.copyOf()
     }
 
     @Volatile
@@ -249,6 +264,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var syncRequestedAtMs = 0L
     private var prevFrameThumb: IntArray? = null
     private var lastEvaluatedThumb: IntArray? = null
+    @Volatile
+    private var lastEvaluatedArrowMask: BooleanArray? = null
     private var lastFailedProbeThumb: IntArray? = null
     private var staticSinceMs = 0L
     private var lastAutoProbeMs = 0L
@@ -827,6 +844,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         prevFrameThumb = null
         lastEvaluatedThumb?.fill(0)
         lastEvaluatedThumb = null
+        lastEvaluatedArrowMask?.fill(false)
+        lastEvaluatedArrowMask = null
         lastFailedProbeThumb?.fill(0)
         lastFailedProbeThumb = null
     }
@@ -1062,7 +1081,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             )
                             val curThumb = extractBoardThumb48(bmp, probeNorm)
                             val prevEval = lastEvaluatedThumb
-                            val moved = curThumb == null || prevEval == null || maxSquareDiff48(prevEval, curThumb) > 2.5f
+                            val moved = curThumb == null || prevEval == null || maxSquareDiff48(prevEval, curThumb, currentArrowMask, lastEvaluatedArrowMask) > 2.5f
                             if (detectedNormRect == null || moved) {
                                 lastFailedProbeThumb = null
                                 cachedDetectedRegion = probe
@@ -1090,12 +1109,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val curThumb = extractBoardThumb48(bmp)
                 if (curThumb != null) {
                     val prevEval = lastEvaluatedThumb
-                    val diff = if (prevEval != null) maxSquareDiff48(prevEval, curThumb) else 999f
+                    val diff = if (prevEval != null) maxSquareDiff48(prevEval, curThumb, currentArrowMask, lastEvaluatedArrowMask) else 999f
                     if (diff > 2.4f) {
                         val pixels = getFramePixels(bmp)
                         val reg = currentRegionForFrame(bmp.width, bmp.height)
                         if (reg != null && BoardDetector.isCenterModalOccluded(pixels, bmp.width, bmp.height, reg)) {
-                            lastEvaluatedThumb = curThumb
+                            setLastEvaluatedThumb(curThumb)
                         } else {
                             modalOccludedActive = false
                             LiveStateRepository.update { it.copy(isModalOccluded = false) }
@@ -1115,7 +1134,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     if (gotFreshImage) {
                         val prevFrame = prevFrameThumb
                         frameMotion = if (prevFrame != null) {
-                            maxSquareDiff48(prevFrame, curThumb, arrowMaskForDiff)
+                            maxSquareDiff48(prevFrame, curThumb, arrowMaskForDiff, lastEvaluatedArrowMask)
                         } else 0f
                         prevFrameThumb = curThumb
                     } else {
@@ -1129,7 +1148,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         // Arrow changes are excluded from the comparison. A real board change
                         // during the redraw window must be recognized, not absorbed as a new baseline.
                         val trustedDelta = lastEvaluatedThumb?.let {
-                            maxSquareDiff48(it, curThumb, arrowMaskForDiff)
+                            maxSquareDiff48(it, curThumb, arrowMaskForDiff, lastEvaluatedArrowMask)
                         } ?: 0f
                         val externalBoardMotion = frameMotion > 2.8f ||
                             trustedDelta > LiveReconciliationPolicy.VISUAL_MISMATCH_THRESHOLD
@@ -1152,7 +1171,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         } else {
                             // Only adopt a new arrow-render baseline after a fresh frame and
                             // after proving no external board motion occurred during redraw.
-                            lastEvaluatedThumb = curThumb
+                            setLastEvaluatedThumb(curThumb)
                             overlayBaselineRefreshAtMs = 0L
                             overlayBaselineRefreshSawMotion = false
                             arrowSuppressedOnceForCurrentMove = false
@@ -1172,7 +1191,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         // DuckChess+ arrow paint as an external board change.
                         val prevEval = lastEvaluatedThumb
                         val deltaFromEvaluated = if (prevEval != null) {
-                            maxSquareDiff48(prevEval, curThumb, arrowMaskForDiff)
+                            maxSquareDiff48(prevEval, curThumb, arrowMaskForDiff, lastEvaluatedArrowMask)
                         } else 999f
                         val isGameOver = gameTracker.position.isGameOver()
                         val heartbeatDue = currentSuggestions.isEmpty() && !isGameOver && (now - lastHeartbeatMs) >= 600L
@@ -1283,6 +1302,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         prevFrameThumb = null
         if (clearEvaluatedThumb) {
             lastEvaluatedThumb = null
+            lastEvaluatedArrowMask?.fill(false)
+            lastEvaluatedArrowMask = null
             prevThumb?.fill(0)
             if (evalThumb !== prevThumb) evalThumb?.fill(0)
         } else if (prevThumb != null && prevThumb !== evalThumb) {
@@ -1354,7 +1375,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         consecutiveRejectedLiveFrames = 0
         overlayBaselineRefreshAtMs = 0L
         if (curThumb != null) {
-            lastEvaluatedThumb = curThumb
+            setLastEvaluatedThumb(curThumb)
         }
         mainHandler.post {
             restoreSuppressedArrowsIfUnchanged()
@@ -1681,7 +1702,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = null)
                 gameTracker.reset(pos, opening.movesUci.lastOrNull())
                 hasValidBoardSync = true
-                lastEvaluatedThumb = extractBoardThumb48(bmp, norm)
+                setLastEvaluatedThumb(extractBoardThumb48(bmp, norm))
                 val statusMsg = if (opening.movesUci.isEmpty()) {
                     "Initial board synced · Learning board theme"
                 } else {
@@ -1823,7 +1844,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 }
             }
             hasValidBoardSync = true
-            lastEvaluatedThumb = extractBoardThumb48(bmp, norm)
+            setLastEvaluatedThumb(extractBoardThumb48(bmp, norm))
             val syncLabel = if (isManualUserSync) {
                 "Board resynced (${if (gameTracker.position.whiteToMove) "White to move" else "Black to move"})"
             } else {
@@ -2041,7 +2062,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 holdingPieceSinceMs = nowMs
             }
             if (nowMs - holdingPieceSinceMs <= 850L) {
-                // NEVER set lastEvaluatedThumb = curThumb on HOLDING_PIECE!
+                // NEVER set setLastEvaluatedThumb(curThumb) on HOLDING_PIECE!
                 pendingConfirmFen = null
                 rejectedWithArrowsCount = 0
                 consecutiveRejectedLiveFrames = 0
@@ -2085,7 +2106,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 needsFollowUpCheck = false
                 if (!missedVisualChangeLatched) {
                     liveReconciliationWatchdog.reset()
-                    lastEvaluatedThumb = curThumb
+                    setLastEvaluatedThumb(curThumb)
                 }
             }
             mainHandler.post {
@@ -2138,7 +2159,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     needsFollowUpCheck = false
                     if (!missedVisualChangeLatched) {
                         liveReconciliationWatchdog.reset()
-                        lastEvaluatedThumb = curThumb
+                        setLastEvaluatedThumb(curThumb)
                     }
                 }
                 return
@@ -2170,7 +2191,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     arrowSuppressedOnceForCurrentMove = false
                     rejectedWithArrowsCount = 0
                     consecutiveRejectedLiveFrames = 0
-                    lastEvaluatedThumb = curThumb
+                    setLastEvaluatedThumb(curThumb)
                     staticSinceMs = nowMs
                     publishPositionUpdate(norm, "Automatically detected a new game (${if (possibleNewGame.orientation == "white") "White pieces" else "Black pieces"})")
                     runEngineForCurrentPosition()
@@ -2187,7 +2208,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             res.outcome == GameStateTracker.Outcome.UNCHANGED -> {
                 val trustedThumb = lastEvaluatedThumb
                 val visualDelta = trustedThumb?.let {
-                    maxSquareDiff48(it, curThumb, currentArrowMask)
+                    maxSquareDiff48(it, curThumb, currentArrowMask, lastEvaluatedArrowMask)
                 } ?: 0f
                 if (overlayBaselineRefreshSawMotion ||
                     (trustedThumb != null &&
@@ -2217,7 +2238,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 rejectedWithArrowsCount = 0
                 consecutiveRejectedLiveFrames = 0
                 recordBlackFrameObservation(false)
-                lastEvaluatedThumb = curThumb
+                setLastEvaluatedThumb(curThumb)
                 overlayBaselineRefreshAtMs = 0L
                 overlayBaselineRefreshSawMotion = false
                 if (arrowsTemporarilySuppressed) {
@@ -2245,7 +2266,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 rejectedWithArrowsCount = 0
                 consecutiveRejectedLiveFrames = 0
                 recordBlackFrameObservation(false)
-                lastEvaluatedThumb = curThumb
+                setLastEvaluatedThumb(curThumb)
                 staticSinceMs = nowMs
                 if (rec.boardFen == gameTracker.position.boardFen()) {
                     vision.learnFromConfirmed(canonical, rec.boardFen, rec.squareConfidences, activeMask)
@@ -2601,10 +2622,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     showEvalBar = cfg.showOverlayEvalBar,
                     arrowOpacityPercent = cfg.arrowOpacityPercent
                 )
-                if (finalSnap.suggestions.isNotEmpty() && cfg.showOverlayArrows) {
-                    overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
-                    overlayBaselineRefreshSawMotion = false
-                }
                 LiveStateRepository.update {
                     val topSuggestion = finalSnap.suggestions.firstOrNull()
                     val topReason = topSuggestion?.reason.orEmpty()
@@ -2723,11 +2740,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private fun maxSquareDiff48(
         a: IntArray,
         b: IntArray,
-        overlayExclusionMask: BooleanArray? = null
+        overlayExclusionMask: BooleanArray? = null,
+        baselineOverlayExclusionMask: BooleanArray? = null
     ): Float {
         var maxSq = 0f
         val boardSize = DuckVisionEngine.BOARD_SIZE
         val mask = overlayExclusionMask?.takeIf { it.size == boardSize * boardSize }
+        val baselineMask = baselineOverlayExclusionMask?.takeIf { it.size == boardSize * boardSize }
         for (sr in 0 until 8) {
             val yBase = sr * 6
             for (sc in 0 until 8) {
@@ -2744,7 +2763,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                                 .coerceIn(0, boardSize - 1)
                             val maskY = (((thumbY + 0.5f) * boardSize) / 48f).toInt()
                                 .coerceIn(0, boardSize - 1)
-                            if (mask[maskY * boardSize + maskX]) continue
+                            val maskIndex = maskY * boardSize + maskX
+                            if (mask[maskIndex] || baselineMask?.get(maskIndex) == true) continue
                         }
                         val c1 = a[rowOff + dx]
                         val c2 = b[rowOff + dx]
