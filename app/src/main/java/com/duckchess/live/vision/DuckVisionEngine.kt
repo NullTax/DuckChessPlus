@@ -369,10 +369,10 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
 
         orientation = resolvedOri
         val baseline = recognizeWithPrecomputed(canonicalPixels, sigs, features, arrowMask, nativeBatch?.packed)
-        if (resolvedOri == "white" && baseline.confidence < 0.78f) {
+        if (baseline.confidence < 0.78f) {
             val side = kotlin.math.sqrt(canonicalPixels.size.toDouble()).toInt()
             if (side >= 160 && side * side == canonicalPixels.size) {
-                val secondary = RustChessCore.chessTalScan(canonicalPixels, side, side)
+                val secondary = RustChessCore.chessTalScan(canonicalPixels, side, side, resolvedOri == "black")
                 if (secondary != null && secondary.second >= 1.0f &&
                     secondary.first == baseline.boardFen.substringBefore(' ')
                 ) {
