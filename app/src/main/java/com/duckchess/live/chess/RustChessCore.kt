@@ -44,6 +44,7 @@ internal object RustChessCore {
     const val UNCLEAR_ACTIVE = 1
     const val UNCLEAR_CONFIRMED = 2
     const val UNCLEAR_TIMED_OUT = 3
+    const val UNCLEAR_WAITING_FOR_CLEAR = 4
     private const val MAX_CONFIRMATION_GAP_NS = 750_000_000L
     private val available: Boolean = try {
         System.loadLibrary("duckchess_core")
