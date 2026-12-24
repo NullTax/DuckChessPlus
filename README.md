@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.6-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.7-blue?style=flat-square)
 
 </div>
 
@@ -29,6 +29,28 @@ The universal release package is approximately **100 MB** when it includes the p
 
 ---
 
+## New in v3.7
+
+- **Optional Accessibility window awareness:** an event-only Android AccessibilityService reports window-state transitions to the capture worker. It does not retrieve window contents, read text, perform gestures, or replace MediaProjection.
+- **Rust/Kotlin Deep Idle wake-up:** a window transition bypasses the normal idle wait so the next available ImageReader frame receives the lightweight board-presence sentinel immediately. The one-second low-cost probe cadence remains the fallback when Accessibility is not enabled.
+
+## Changes in v3.7
+
+- **Viewport-relative floating arrows:** the full-screen floating renderer now maps capture-normalized board coordinates directly into its actual Canvas viewport instead of mixing physical-display coordinates with a separately located overlay window.
+- **Constrained overlay window:** removed the floating arrow window's `FLAG_LAYOUT_NO_LIMITS` while retaining in-screen layout and display-cutout support, keeping its measured viewport aligned with the capture surface.
+
+## Fixes in v3.7
+
+- **Partial or clipped floating arrows:** the floating renderer now uses one coordinate space for the board rectangle and arrow endpoints, reducing clipping caused by display/window-origin disagreement. The in-app renderer is unchanged.
+- **Malformed or closing capture planes:** the Deep Idle sentinel now validates the expected RGBA_8888 pixel and row strides and safely rejects invalidated or out-of-range buffers instead of letting those cases escape as capture-worker exceptions.
+
+## Improvements in v3.7
+
+- **Idle wake-up without opening DuckChess+:** when the optional Accessibility service is enabled, switching into a chess app prompts the next capture frame to be checked immediately; MediaProjection remains the only source of visual board pixels.
+- **Permission minimization:** the Accessibility service listens only for window-state/window-list changes and has `canRetrieveWindowContent=false`. It is optional; core capture and board recognition continue to use MediaProjection.
+- **Stockfish preserved:** engine resources, Threads, Hash, search behavior, Elo controls, Maximum/Ultra, and Unclear Protection behavior are unchanged. Deep Idle still uses a small sentinel before waking full board recognition.
+
+---
 ## New in v3.6
 
 - **Ultra-lightweight Deep Idle board sentinel:** while no board is synchronized, the service samples a 64×64 grid directly from the ImageReader RGBA plane. It checks only for a plausible alternating 8×8 square pattern; it does not decode a full Bitmap, allocate a full-screen pixel array, run the full Rust board locator, or recognize pieces unless a candidate is found.
