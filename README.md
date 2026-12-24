@@ -36,7 +36,7 @@ The universal release package is approximately **100 MB** when it includes the p
 
 ## Changes in v3.3
 
-- **Single-owner UCI execution:** Native Stockfish configuration, commands, stream reads, and searches are restricted to the dedicated single-thread engine worker. The synchronous engine entry point is private and rejects calls from outside that worker.
+- **Single-owner UCI execution:** Native Stockfish startup/configuration, readiness handshakes, stream reads, response parsing, and searches run on the dedicated single-thread engine worker. Cancellation `stop` writes are serialized through the shared writer lock so a new board can interrupt a blocked search without creating a second reader. The synchronous engine entry point is private and rejects calls from outside that worker.
 - **Non-blocking forced-reply premoves:** The live service and in-app analyzer no longer launch a separate 150 ms Stockfish search to calculate an optional premove when the opponent has only one legal reply. The current board's primary analysis keeps priority.
 
 ## Fixes in v3.3
