@@ -4,6 +4,8 @@ use jni::JNIEnv;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+mod live_intelligence;
+
 
 #[derive(Default)]
 struct LiveBoardObservationGate {
@@ -370,9 +372,21 @@ mod live_confirmation_policy_tests {
 
 
 #[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSetBoardPresence(
+    _env: JNIEnv<'_>, _class: JClass, present: jboolean, now_elapsed_ms: jlong,
+) {
+    live_intelligence::set_board_presence(present == JNI_TRUE, now_elapsed_ms);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeStartUnclearProtection(
     _env: JNIEnv<'_>, _class: JClass, now_elapsed_ms: jlong,
 ) -> jint {
+    if !live_intelligence::board_presence_is_fresh(
+        now_elapsed_ms, live_intelligence::BOARD_PRESENCE_MAX_AGE_MS
+    ) {
+        return 0;
+    }
     unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner()).start(now_elapsed_ms)
 }
 
