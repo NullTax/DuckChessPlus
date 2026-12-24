@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 mod duck_fusion;
+mod wireless_adb;
 
 mod chesstal_bridge {
 use image::{DynamicImage, RgbaImage};
