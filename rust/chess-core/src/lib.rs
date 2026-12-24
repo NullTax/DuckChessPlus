@@ -257,8 +257,8 @@ mod unclear_protection_tests {
         let squares = [0.99f32; 64];
         assert_eq!(state.observe(1, 8_250, START_BOARD, "................................................................", false, 0.99, &squares), 4);
         assert_eq!(state.observe(2, 8_300, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
-        assert_eq!(state.observe(2, 8_400, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
-        assert_eq!(state.observe(3, 8_500, START_BOARD, START_BOARD, false, 0.99, &squares), 0);
+        assert_eq!(state.observe(3, 8_400, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
+        assert_eq!(state.observe(4, 8_500, START_BOARD, START_BOARD, false, 0.99, &squares), 0);
         assert_eq!(state.start(8_600), 1);
     }
 
