@@ -52,6 +52,19 @@ object WirelessDebuggingController {
     private val lock = Any()
     private val autoReconnectRunnable = Runnable { attemptAutoReconnect() }
     private val autoVerifyRunnable = Runnable { verifyHelper() }
+    private val autoDiscoveryTimeoutRunnable = Runnable {
+        if (autoReconnectEnabled && autoReconnectInFlight) {
+            autoReconnectInFlight = false
+            discovery?.stopConnectDiscovery()
+            publish(
+                phase = DebuggingPhase.ERROR,
+                paired = true,
+                connectPort = null,
+                message = "Wireless Debugging is off or not discoverable. Enable it in Developer Options; DuckChess+ will retry automatically."
+            )
+            scheduleAutoReconnect()
+        }
+    }
 
     @Volatile private var autoReconnectEnabled = false
     @Volatile private var autoReconnectInFlight = false
@@ -113,6 +126,8 @@ object WirelessDebuggingController {
             return
         }
         autoReconnectInFlight = true
+        mainHandler.removeCallbacks(autoDiscoveryTimeoutRunnable)
+        mainHandler.postDelayed(autoDiscoveryTimeoutRunnable, 4_500L)
         publish(
             phase = DebuggingPhase.DISCOVERING_CONNECT,
             paired = true,
@@ -122,6 +137,7 @@ object WirelessDebuggingController {
             onPort = { port ->
                 if (!autoReconnectEnabled) return@startConnectDiscovery
                 autoReconnectInFlight = false
+                mainHandler.removeCallbacks(autoDiscoveryTimeoutRunnable)
                 discovery?.stopConnectDiscovery()
                 connectPort = port
                 pendingHelperStart = true
@@ -135,6 +151,7 @@ object WirelessDebuggingController {
             },
             onError = { error ->
                 autoReconnectInFlight = false
+                mainHandler.removeCallbacks(autoDiscoveryTimeoutRunnable)
                 if (!autoReconnectEnabled) return@startConnectDiscovery
                 publish(
                     phase = DebuggingPhase.ERROR,
