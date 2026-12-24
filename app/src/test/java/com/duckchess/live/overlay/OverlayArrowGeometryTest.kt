@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.duckchess.live.model.NormalizedRect
 
 class OverlayArrowGeometryTest {
     @Test
@@ -39,6 +40,37 @@ class OverlayArrowGeometryTest {
             assertEquals(32 * 4, coordinates.size)
             assertTrue(coordinates.all { it.isFinite() && it > 0f && it < 1f })
         }
+    }
+
+    @Test
+    fun captureRectMapsThroughTheMeasuredOverlayOriginWithoutViewportStretching() {
+        val bounds = requireNotNull(
+            OverlayArrowGeometry.mapCaptureRectToView(
+                rect = NormalizedRect(0.20f, 0.25f, 0.70f, 0.50f),
+                captureWidth = 1200,
+                captureHeight = 2400,
+                viewOriginX = 12,
+                viewOriginY = 100
+            )
+        )
+        assertEquals(228f, bounds.left, 0.0001f)
+        assertEquals(500f, bounds.top, 0.0001f)
+        assertEquals(600f, bounds.width, 0.0001f)
+        assertEquals(600f, bounds.height, 0.0001f)
+    }
+
+    @Test
+    fun invalidCaptureRectanglesAndViewportDimensionsAreRejected() {
+        assertNull(
+            OverlayArrowGeometry.mapCaptureRectToView(
+                NormalizedRect(0.7f, 0.2f, 0.2f, 0.8f), 1200, 2400, 0, 0
+            )
+        )
+        assertNull(
+            OverlayArrowGeometry.mapCaptureRectToView(
+                NormalizedRect(0f, 0f, 1f, 1f), 0, 2400, 0, 0
+            )
+        )
     }
 
     @Test

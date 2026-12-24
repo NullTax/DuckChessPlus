@@ -32,6 +32,7 @@
 
 ### Fixes
 - The Deep Idle native probe validates input dimensions and pixel-array length before reading captured pixels.
+- **Floating-arrow viewport mapping:** detected board bounds are projected from full-screen capture coordinates into the overlay Canvas using the View's measured on-screen origin. A shorter or inset overlay viewport no longer stretches the chessboard rectangle and shifts arrow endpoints.
 - Repeated Force Sync taps do not restart an already-running HUD rotation.
 
 ### Improvements

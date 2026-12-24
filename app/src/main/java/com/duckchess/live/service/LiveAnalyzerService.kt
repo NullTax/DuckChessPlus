@@ -656,9 +656,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         val arrowView = BoardOverlayView(this).apply {
-            // The overlay window is now constrained to the display and laid out in-screen.
-            // Map capture-normalized board bounds directly into this actual Canvas viewport.
-            useLocalContainerBounds = true
+            // Board bounds are measured in full-screen capture coordinates. Map them into
+            // this overlay's Canvas using its actual on-screen origin, not assumed view bounds.
+            useLocalContainerBounds = false
             setScreenMetrics(realScreenW, realScreenH)
             onViewportChanged = { vw, vh ->
                 overlayViewportW = vw

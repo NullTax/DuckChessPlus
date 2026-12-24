@@ -210,24 +210,20 @@ class BoardOverlayView(context: Context) : View(context) {
         canvas.drawPoint(0f, 0f, nudgePaint)
 
         val norm = boardNormRect ?: return
-        val left: Float
-        val top: Float
-        val bw: Float
-        val bh: Float
-        if (useLocalContainerBounds) {
-            val vw = max(1, width).toFloat()
-            val vh = max(1, height).toFloat()
-            left = norm.left * vw
-            top = norm.top * vh
-            bw = norm.width() * vw
-            bh = norm.height() * vh
+        val bounds = if (useLocalContainerBounds) {
+            OverlayArrowGeometry.mapCaptureRectToView(
+                norm, width, height, 0, 0
+            )
         } else {
             getLocationOnScreen(locOnScreen)
-            left = norm.left * realScreenW - locOnScreen[0]
-            top = norm.top * realScreenH - locOnScreen[1]
-            bw = norm.width() * realScreenW
-            bh = norm.height() * realScreenH
-        }
+            OverlayArrowGeometry.mapCaptureRectToView(
+                norm, realScreenW, realScreenH, locOnScreen[0], locOnScreen[1]
+            )
+        } ?: return
+        val left = bounds.left
+        val top = bounds.top
+        val bw = bounds.width
+        val bh = bounds.height
         if (bw < 40f || bh < 40f) return
 
         // Adaptive Eval Bar (drawn outside the 8x8 board area)
