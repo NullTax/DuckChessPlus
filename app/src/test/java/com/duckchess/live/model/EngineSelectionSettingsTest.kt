@@ -25,4 +25,16 @@ class EngineSelectionSettingsTest {
         assertEquals("lite", settings.engineMode)
         assertEquals("stable", settings.nativeEngineVersion)
     }
+
+    @Test
+    fun unclearProtectionIsEnabledByDefault() {
+        assertTrue(LiveSettings().unclearProtectionEnabled)
+    }
+
+    @Test
+    fun togglingUnclearProtectionDoesNotRestartStockfishAnalysis() {
+        val enabled = LiveSettings()
+        val disabled = enabled.copy(unclearProtectionEnabled = false)
+        assertFalse(disabled.requiresEngineReanalysis(enabled))
+    }
 }
