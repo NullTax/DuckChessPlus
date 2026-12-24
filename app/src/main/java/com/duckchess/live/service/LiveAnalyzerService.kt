@@ -2046,6 +2046,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 rejectedWithArrowsCount = 0
                 consecutiveRejectedLiveFrames = 0
                 needsFollowUpCheck = true
+                noteUnresolvedLiveObservation(nowMs, "piece-hold observation")
                 return
             } else {
                 // Persistent > 850ms HOLDING_PIECE (e.g. post-capture misread 26...Qxd5): escalate!
@@ -2072,16 +2073,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 suppressOverlayArrowsForCleanRead()
                 return
             }
-            if (arrowsTemporarilySuppressed) {
+            if (arrowsTemporarilySuppressed && !missedVisualChangeLatched) {
                 restoreSuppressedArrowsIfUnchanged()
                 overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
-                    overlayBaselineRefreshSawMotion = false
+                overlayBaselineRefreshSawMotion = false
             }
             if (nowMs - premoveQueuedSinceMs < 350L) {
                 needsFollowUpCheck = true
+                noteUnresolvedLiveObservation(nowMs, "premove preview settling")
             } else {
                 needsFollowUpCheck = false
-                lastEvaluatedThumb = curThumb
+                if (!missedVisualChangeLatched) {
+                    liveReconciliationWatchdog.reset()
+                    lastEvaluatedThumb = curThumb
+                }
             }
             mainHandler.post {
                 LiveStateRepository.update {
@@ -2111,6 +2116,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     rejectedWithArrowsCount = 0
                     consecutiveRejectedLiveFrames = 0
                     needsFollowUpCheck = true
+                    noteUnresolvedLiveObservation(nowMs, "occupancy piece-hold observation")
                     return
                 }
             } else if (occRes.outcome == GameStateTracker.Outcome.PREMOVE_QUEUED) {
@@ -2120,16 +2126,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 pendingConfirmFen = null
                 rejectedWithArrowsCount = 0
                 consecutiveRejectedLiveFrames = 0
-                if (arrowsTemporarilySuppressed) {
+                if (arrowsTemporarilySuppressed && !missedVisualChangeLatched) {
                     restoreSuppressedArrowsIfUnchanged()
                     overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
                     overlayBaselineRefreshSawMotion = false
                 }
                 if (nowMs - premoveQueuedSinceMs < 350L) {
                     needsFollowUpCheck = true
+                    noteUnresolvedLiveObservation(nowMs, "occupancy premove preview settling")
                 } else {
                     needsFollowUpCheck = false
-                    lastEvaluatedThumb = curThumb
+                    if (!missedVisualChangeLatched) {
+                        liveReconciliationWatchdog.reset()
+                        lastEvaluatedThumb = curThumb
+                    }
                 }
                 return
             } else {
@@ -2261,6 +2271,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 RustChessCore.rejectLiveObservationCandidate()
                 pendingConfirmFen = null
                 consecutiveRejectedLiveFrames++
+                val canEvaluateAutoResync = currentSuggestions.isEmpty() ||
+                    arrowsTemporarilySuppressed || arrowSuppressedOnceForCurrentMove
 
                 if (isFrameBlackedOut(bmp)) {
                     recordBlackFrameObservation(true)
@@ -2299,7 +2311,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     }
                 }
                 if (noteUnresolvedLiveObservation(nowMs, "rejected or ambiguous board")) return
-                if (gameTracker.shouldAutoResync(rec.boardFen, isPlausible, nowMs)) {
+                if (canEvaluateAutoResync && gameTracker.shouldAutoResync(rec.boardFen, isPlausible, nowMs)) {
                     consecutiveRejectedLiveFrames = 0
                     triggerCleanSync(130L)
                 }
