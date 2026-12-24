@@ -3091,7 +3091,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
     )
 
     private fun runEngineForCurrentPosition() {
-        staleBoardAnalysisInvalidated = false
+        // Settings changes and delayed callbacks must not restart analysis for a board
+        // that is currently known to differ from the last trusted snapshot.
+        if (staleBoardAnalysisInvalidated) return
         val pos = gameTracker.position
         val expectedFen = pos.toFen()
         val cfg = settingsStore.settings

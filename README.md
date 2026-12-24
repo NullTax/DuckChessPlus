@@ -36,7 +36,7 @@
 
 ### Improvements
 - Preserve Stockfish 19 Lite/Full, Threads, Hash, Elo, Fast/Balanced/Maximum/Ultra, and all existing search resource profiles.
-- Preserve the v3.10 overlay viewport/arrow-alignment fix and existing anti-flicker behavior.
+- Preserve the v3.10 overlay viewport/arrow geometry and anti-flicker on unchanged frames. Clear stale arrows and stop the old search immediately when a changed board is untrusted; clear old arrows again at trusted-position hand-off until matching Stockfish analysis arrives.
 - The repository currently contains one ChessTal-RS model integration; no second independent ChessTal model was present to combine. The fusion interface is designed so an additional verified recognizer can be added without inventing a model or treating duplicate outputs as independent evidence.
 - The optional Shizuku-style Wireless Debugging companion, including Accessibility-assisted pairing, detached helper lifecycle, and per-process OOM verification, remains a separate planned feature. It is not represented as complete until the ADB pairing protocol, UI, helper, and on-device oom_score_adj checks are implemented and verified.
 
