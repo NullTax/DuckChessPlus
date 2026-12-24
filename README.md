@@ -47,7 +47,7 @@ The universal release package is approximately **100 MB** when it includes the p
 ## Improvements in v3.7
 
 - **Idle wake-up without opening DuckChess+:** when the optional Accessibility service is enabled, switching into a chess app prompts the next capture frame to be checked immediately; MediaProjection remains the only source of visual board pixels.
-- **Permission minimization:** the Accessibility service listens only for window-state/window-list changes and has `canRetrieveWindowContent=false`. It is optional; core capture and board recognition continue to use MediaProjection.
+- **Permission minimization:** the Accessibility service listens only for window-state/window-list changes and has `canRetrieveWindowContent=false`. It is optional; core capture and board recognition continue to use MediaProjection. To enable the wake signal, open Android Settings → Accessibility → Downloaded apps/services → DuckChess+ Window Awareness (the exact menu wording varies by device).
 - **Stockfish preserved:** engine resources, Threads, Hash, search behavior, Elo controls, Maximum/Ultra, and Unclear Protection behavior are unchanged. Deep Idle still uses a small sentinel before waking full board recognition.
 
 ---
