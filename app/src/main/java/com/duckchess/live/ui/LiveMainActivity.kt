@@ -819,6 +819,17 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         box.addView(countSpinner)
 
+        box.addView(makeInfoLabel(
+            "UNCLEAR PROTECTION",
+            "Rust-powered full-board verification activates automatically when recognition becomes unclear. It checks fresh complete-board readings for up to 8 seconds, then pauses until a clear trusted frame appears before it can activate again. Enabled by default."
+        ))
+        val unclearProtectionCb = CheckBox(this).apply {
+            text = "Unclear Protection"
+            isChecked = cfg.unclearProtectionEnabled
+            setTextColor(Color.parseColor("#E8EBE2"))
+        }
+        box.addView(unclearProtectionCb)
+
         val arrowsCb = CheckBox(this).apply {
             text = "Show arrows"
             isChecked = cfg.showOverlayArrows
@@ -930,6 +941,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                             engineMode = mode,
                             nativeEngineVersion = nativeVersion,
                             playerSide = playerSideOptions[playerSideSpinner.selectedItemPosition].second
+                            unclearProtectionEnabled = unclearProtectionCb.isChecked
                         )
                     }
                 }
