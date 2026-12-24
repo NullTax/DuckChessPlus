@@ -62,7 +62,6 @@ object WirelessDebuggingController {
     @Volatile private var helperPort: Int? = null
     @Volatile private var helperToken: String? = null
     @Volatile private var helperPid: Int? = null
-    @Volatile private var helperStatusPath: String? = null
 
     fun initialize(context: Context) {
         val app = context.applicationContext
@@ -144,6 +143,21 @@ object WirelessDebuggingController {
         submitPairingCode(code)
     }
 
+    fun submitManualPairingPort(rawPort: String) {
+        val port = rawPort.toIntOrNull()
+        if (port == null || port !in 1..65535) {
+            publish(phase = DebuggingPhase.ERROR, message = "Pairing port must be between 1 and 65535.")
+            return
+        }
+        pairingPort = port
+        publish(
+            phase = DebuggingPhase.WAITING_FOR_CODE,
+            pairingPort = port,
+            message = "Using the manually entered local pairing port. Enter or wait for the six-digit code."
+        )
+        tryPairWhenReady()
+    }
+
     private fun submitPairingCode(rawCode: String) {
         val code = rawCode.filter { it in '0'..'9' }
         if (code.length != 6) {
@@ -207,7 +221,7 @@ object WirelessDebuggingController {
         }
     }
 
-    fun connectAndStartHelper() {
+    fun connectAndStartHelper(manualPort: Int? = null) {
         val context = appContext
         if (context == null) {
             publish(phase = DebuggingPhase.ERROR, message = "Debugging controller is not initialized.")
@@ -219,6 +233,17 @@ object WirelessDebuggingController {
             return
         }
         savedKey.fill(0)
+        if (manualPort != null) {
+            if (manualPort !in 1..65535) {
+                publish(phase = DebuggingPhase.ERROR, message = "Connection port must be between 1 and 65535.")
+                return
+            }
+            connectPort = manualPort
+            pendingHelperStart = true
+            publish(phase = DebuggingPhase.STARTING_HELPER, paired = true, connectPort = manualPort, message = "Using the manually entered local connection port…")
+            launchHelper(context, manualPort)
+            return
+        }
         pendingHelperStart = true
         connectPort = null
         publish(phase = DebuggingPhase.DISCOVERING_CONNECT, paired = true, message = "Finding the current local ADB connection port…")
@@ -271,7 +296,7 @@ object WirelessDebuggingController {
             }
             val pid = fields[0].toIntOrNull()
             val uid = fields[1].toIntOrNull()
-            val helperOom = fields[2].toIntOrNull()
+            val helperOom = fields[2].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
             val appPid = fields[3].toIntOrNull()
             val appOom = fields[4].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
             val localPort = fields[5].toIntOrNull()
@@ -282,7 +307,6 @@ object WirelessDebuggingController {
             helperPort = localPort
             helperToken = token
             helperPid = pid
-            helperStatusPath = statusPath
             mainHandler.post {
                 publish(
                     phase = DebuggingPhase.HELPER_RUNNING,

@@ -605,6 +605,36 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(10) })
 
+        val pairingPortInput = EditText(this).apply {
+            hint = "Pairing port (optional manual fallback)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(5))
+            isSingleLine = true
+            setTextColor(Color.parseColor("#E8EBE2"))
+            setHintTextColor(Color.parseColor("#7E8974"))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = cardBg("#1A2016", "#313C28", 9)
+            filterTouchesWhenObscured = true
+        }
+        content.addView(pairingPortInput, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
+        ).apply { bottomMargin = dp(6) })
+
+        val connectPortInput = EditText(this).apply {
+            hint = "Connection port (optional manual fallback)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(5))
+            isSingleLine = true
+            setTextColor(Color.parseColor("#E8EBE2"))
+            setHintTextColor(Color.parseColor("#7E8974"))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = cardBg("#1A2016", "#313C28", 9)
+            filterTouchesWhenObscured = true
+        }
+        content.addView(connectPortInput, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
+        ).apply { bottomMargin = dp(6) })
+
         val codeInput = EditText(this).apply {
             hint = "6-digit pairing code (manual fallback)"
             inputType = InputType.TYPE_CLASS_NUMBER
@@ -638,6 +668,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         addAction("Start Pairing Assistant") {
             WirelessDebuggingController.startPairingAssistant(this)
         }
+        addAction("Use Pairing Port") {
+            WirelessDebuggingController.submitManualPairingPort(pairingPortInput.text?.toString().orEmpty())
+        }
         addAction("Pair Manual Code") {
             val code = codeInput.text?.toString().orEmpty()
             codeInput.text?.clear()
@@ -647,7 +680,8 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             WirelessDebuggingController.openDeveloperOptions(this)
         }
         addAction("Connect & Start Helper") {
-            WirelessDebuggingController.connectAndStartHelper()
+            val manualPort = connectPortInput.text?.toString()?.toIntOrNull()
+            WirelessDebuggingController.connectAndStartHelper(manualPort)
         }
         addAction("Verify Processes") {
             WirelessDebuggingController.verifyHelper()
