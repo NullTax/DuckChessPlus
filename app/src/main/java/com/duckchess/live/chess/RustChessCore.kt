@@ -1019,6 +1019,23 @@ object RustChessCore {
     private external fun nativeIdleProbeDelayMs(
         nowElapsedMs: Long, boardPresent: Boolean, pendingSync: Boolean
     ): Long
+    fun adbGenerateKey(): ByteArray? = nativeAdbGenerateKey()
+
+    fun adbPair(host: String, port: Int, code: String, keyDer: ByteArray): String =
+        nativeAdbPair(host, port, code, keyDer)
+
+    fun adbRunShell(host: String, port: Int, keyDer: ByteArray, command: String): String =
+        nativeAdbRunShell(host, port, keyDer, command)
+
+    @JvmStatic
+    private external fun nativeAdbGenerateKey(): ByteArray?
+
+    @JvmStatic
+    private external fun nativeAdbPair(host: String, port: Int, code: String, keyDer: ByteArray): String
+
+    @JvmStatic
+    private external fun nativeAdbRunShell(host: String, port: Int, keyDer: ByteArray, command: String): String
+
     private external fun nativeMarkIdleProbeCompleted(nowElapsedMs: Long)
     private external fun nativeResetLiveOperatingState(nowElapsedMs: Long)
     private external fun nativeAcceptOverlayRevision(
