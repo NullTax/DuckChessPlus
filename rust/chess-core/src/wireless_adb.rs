@@ -92,7 +92,7 @@ async fn shell_impl(
         .await
         .map_err(|error| format!("ADB shell: {error:?}"))?;
     Ok(format!(
-        "OK\nEXIT={:?}\nSTDOUT:\n{}\nSTDERR:\n{}",
+        "OK\nEXIT={}\nSTDOUT:\n{}\nSTDERR:\n{}",
         output.exit_code,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -183,9 +183,14 @@ fn valid_apk_path(path: &str) -> bool {
 }
 
 fn valid_helper_path(path: &str, suffix: &str) -> bool {
-    path.starts_with("/data/local/tmp/duckchessplus_") &&
-        path.ends_with(suffix) &&
-        path.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+    let Some(name) = path.strip_prefix("/data/local/tmp/duckchessplus_") else {
+        return false;
+    };
+    let Some(stem) = name.strip_suffix(suffix) else {
+        return false;
+    };
+    !stem.is_empty() &&
+        stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn build_helper_command(
