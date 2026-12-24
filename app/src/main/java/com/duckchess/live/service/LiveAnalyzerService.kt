@@ -2251,6 +2251,19 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         }
                         floatingHudView?.render(LiveStateRepository.current)
                     }
+                } else {
+                    // An automatic clean-sync attempt can fail while the previous trusted
+                    // board is still present. Keep capture/recognition active and explicitly
+                    // re-arm the watchdog instead of leaving the old "verifying" status behind.
+                    needsFollowUpCheck = true
+                    mainHandler.post {
+                        LiveStateRepository.update {
+                            it.copy(statusMessage = "Recognition uncertain · capturing fresh frames and retrying")
+                        }
+                        floatingHudView?.render(LiveStateRepository.current)
+                    }
+                    noteUnresolvedLiveObservation(System.currentTimeMillis(), "automatic clean-sync recognition rejected")
+                    requestCompositorNudge()
                 }
                 return
             }
@@ -2359,7 +2372,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                                 isModalOccluded = false,
                                 analysis = null,
                                 learnedThemeCount = vision.learnedThemeCount,
-                                statusMessage = "Position unclear — open a clear chessboard and tap ↻"
+                                statusMessage = "Position not confirmed · continuing full-screen board search…"
                             )
                         }
                         floatingHudView?.render(LiveStateRepository.current)
@@ -2460,31 +2473,51 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         liveFrameVerifyCounter++
-        if (unclearProtectionActive || liveFrameVerifyCounter % 8 == 0) {
-            if (!BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, region)) {
-                // Re-run whole-frame board location only on a failed cached-region check.
-                // A positive fresh region can enter Unclear Protection; no region means
-                // no chessboard and must never activate the expensive verification mode.
+        val cachedRegionValid = BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, region)
+        // Periodically relocate the board from the full frame even when the old rectangle
+        // still contains a plausible board. This catches boards that move or resize without
+        // relying exclusively on a cached crop remaining valid.
+        val periodicFullBoardScan = liveFrameVerifyCounter % 32 == 0
+        if (unclearProtectionActive || liveFrameVerifyCounter % 8 == 0 || periodicFullBoardScan) {
+            if (!cachedRegionValid || periodicFullBoardScan) {
                 val freshRegion = deepDetectedRegion
                     ?: BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
                 if (freshRegion == null || freshRegion.size < 80) {
-                    pauseForTemporaryBoardOcclusion(nowMs, "fresh board location temporarily unavailable")
-                    return
-                }
-                cachedDetectedRegion = freshRegion
-                detectedNormRect = NormalizedRect(
-                    freshRegion.left.toFloat() / bmp.width,
-                    freshRegion.top.toFloat() / bmp.height,
-                    (freshRegion.left + freshRegion.size).toFloat() / bmp.width,
-                    (freshRegion.top + freshRegion.size).toFloat() / bmp.height
-                )
-                markBoardPresenceConfirmed(nowMs)
-                if (lastAppliedSettings?.unclearProtectionEnabled == true) {
-                    noteUnresolvedLiveObservation(nowMs, "board-boundary mismatch on a freshly detected board")
+                    if (!cachedRegionValid) {
+                        pauseForTemporaryBoardOcclusion(nowMs, "fresh board location temporarily unavailable")
+                        return
+                    }
+                    markBoardPresenceConfirmed(nowMs)
                 } else {
-                    triggerCleanSync(130L)
+                    val tolerance = max(4, region.size / 40)
+                    val geometryChanged = LiveFramePacing.hasBoardGeometryChanged(
+                        region.left, region.top, region.size,
+                        freshRegion.left, freshRegion.top, freshRegion.size,
+                        tolerance
+                    )
+                    cachedDetectedRegion = freshRegion
+                    detectedNormRect = NormalizedRect(
+                        freshRegion.left.toFloat() / bmp.width,
+                        freshRegion.top.toFloat() / bmp.height,
+                        (freshRegion.left + freshRegion.size).toFloat() / bmp.width,
+                        (freshRegion.top + freshRegion.size).toFloat() / bmp.height
+                    )
+                    markBoardPresenceConfirmed(nowMs)
+                    if (geometryChanged) {
+                        Log.i("DuckChessLive", "Board geometry changed; refreshing full-board recognition")
+                        invalidateStaleBoardAnalysis()
+                        triggerCleanSync(130L)
+                        return
+                    }
+                    if (!cachedRegionValid) {
+                        if (lastAppliedSettings?.unclearProtectionEnabled == true) {
+                            noteUnresolvedLiveObservation(nowMs, "board-boundary mismatch on a freshly detected board")
+                        } else {
+                            triggerCleanSync(130L)
+                        }
+                        return
+                    }
                 }
-                return
             } else {
                 markBoardPresenceConfirmed(nowMs)
             }
