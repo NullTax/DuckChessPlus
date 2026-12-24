@@ -89,6 +89,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settingsStore = SettingsStore.get(this)
+        WirelessDebuggingController.initialize(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -584,148 +585,115 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         WirelessDebuggingController.initialize(this)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(10))
+            setPadding(dp(16), dp(10), dp(16), dp(12))
         }
         val explanation = TextView(this).apply {
-            text = "Optional Debugging mode · Wireless ADB. Requires Android 11+, Developer options, and Wireless debugging. Pairing is local to this device."
+            text = "Optional same-device debugging helper. Pair once; DuckChess+ reuses that authorization whenever Wireless Debugging is enabled."
             setTextColor(Color.parseColor("#AEB7A4"))
             textSize = 12f
             setPadding(0, 0, 0, dp(10))
         }
         content.addView(explanation)
+
         val statusView = TextView(this).apply {
             setTextColor(Color.parseColor("#E8EBE2"))
-            textSize = 12.5f
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            textSize = 13f
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             background = cardBg("#1A2016", "#313C28", 10)
-            setTextIsSelectable(true)
         }
         content.addView(statusView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(10) })
 
-        val pairingPortInput = EditText(this).apply {
-            hint = "Pairing port (optional manual fallback)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(InputFilter.LengthFilter(5))
-            isSingleLine = true
-            setTextColor(Color.parseColor("#E8EBE2"))
-            setHintTextColor(Color.parseColor("#7E8974"))
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = cardBg("#1A2016", "#313C28", 9)
+        val actionButton = Button(this).apply {
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.parseColor("#0F120D"))
+            background = solidBg("#D9FF61", 10)
             filterTouchesWhenObscured = true
         }
-        content.addView(pairingPortInput, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
-        ).apply { bottomMargin = dp(6) })
-
-        val connectPortInput = EditText(this).apply {
-            hint = "Connection port (optional manual fallback)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(InputFilter.LengthFilter(5))
-            isSingleLine = true
-            setTextColor(Color.parseColor("#E8EBE2"))
-            setHintTextColor(Color.parseColor("#7E8974"))
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = cardBg("#1A2016", "#313C28", 9)
-            filterTouchesWhenObscured = true
-        }
-        content.addView(connectPortInput, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
-        ).apply { bottomMargin = dp(6) })
-
-        val codeInput = EditText(this).apply {
-            hint = "6-digit pairing code (manual fallback)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(InputFilter.LengthFilter(6))
-            isSingleLine = true
-            setTextColor(Color.parseColor("#E8EBE2"))
-            setHintTextColor(Color.parseColor("#7E8974"))
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = cardBg("#1A2016", "#313C28", 9)
-            filterTouchesWhenObscured = true
-        }
-        content.addView(codeInput, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        content.addView(actionButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
         ).apply { bottomMargin = dp(8) })
 
-        fun addAction(label: String, onClick: () -> Unit) {
-            val button = Button(this).apply {
-                text = label
-                isAllCaps = false
-                textSize = 12f
-                setTextColor(Color.parseColor("#E8EBE2"))
-                background = cardBg("#1A2016", "#313C28", 9)
-                filterTouchesWhenObscured = true
-                setOnClickListener { onClick() }
-            }
-            content.addView(button, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
-            ).apply { bottomMargin = dp(6) })
+        val advancedToggle = TextView(this).apply {
+            text = "Show advanced diagnostics  ▾"
+            setTextColor(Color.parseColor("#AEB7A4"))
+            textSize = 12f
+            setPadding(0, dp(8), 0, dp(6))
+            isClickable = true
+            isFocusable = true
         }
-
-        addAction("Start Pairing Assistant") {
-            WirelessDebuggingController.startPairingAssistant(this)
-        }
-        addAction("Use Pairing Port") {
-            WirelessDebuggingController.submitManualPairingPort(pairingPortInput.text?.toString().orEmpty())
-        }
-        addAction("Pair Manual Code") {
-            val code = codeInput.text?.toString().orEmpty()
-            codeInput.text?.clear()
-            WirelessDebuggingController.submitManualCode(code)
-        }
-        addAction("Open Developer Options") {
-            WirelessDebuggingController.openDeveloperOptions(this)
-        }
-        addAction("Connect & Start Helper") {
-            val manualPort = connectPortInput.text?.toString()?.toIntOrNull()
-            WirelessDebuggingController.connectAndStartHelper(manualPort)
-        }
-        addAction("Verify Processes") {
-            WirelessDebuggingController.verifyHelper()
-        }
-        addAction("Stop Detached Helper") {
-            WirelessDebuggingController.stopHelper()
-        }
-        addAction("Open Accessibility Settings") {
-            WirelessDebuggingController.openAccessibilitySettings(this)
-        }
-        addAction("Disconnect Discovery") {
-            WirelessDebuggingController.disconnect()
-        }
-        addAction("Forget Local ADB Key") {
-            AlertDialog.Builder(this)
-                .setTitle("Forget local ADB key?")
-                .setMessage("This removes DuckChess+'s encrypted host key. It does not revoke the device-side authorization; revoke that separately in Android Developer options.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Forget") { _, _ -> WirelessDebuggingController.forgetLocalKey() }
-                .show()
-        }
-
-        val note = TextView(this).apply {
-            text = "OOM note: -1000 is strongest OOM protection, not unkillable. The detached shell helper is measured separately. DuckChess+'s normal app/service process is not changed; its actual value is displayed."
+        val advancedDetails = TextView(this).apply {
             setTextColor(Color.parseColor("#8FA17D"))
             textSize = 11f
-            setPadding(0, dp(8), 0, 0)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = cardBg("#171B14", "#2A3123", 9)
+            visibility = View.GONE
+            setTextIsSelectable(true)
         }
-        content.addView(note)
+        advancedToggle.setOnClickListener {
+            val expanded = advancedDetails.visibility != View.VISIBLE
+            advancedDetails.visibility = if (expanded) View.VISIBLE else View.GONE
+            advancedToggle.text = if (expanded) "Hide advanced diagnostics  ▴" else "Show advanced diagnostics  ▾"
+        }
+        content.addView(advancedToggle)
+        content.addView(advancedDetails)
+
+        var latest = WirelessDebuggingController.status()
+        fun render(snapshot: WirelessDebuggingStatus) {
+            latest = snapshot
+            statusView.text = when {
+                !snapshot.paired -> "Not paired yet\nPair this device once to enable automatic reconnection."
+                snapshot.phase == DebuggingPhase.HELPER_RUNNING -> "Connected · helper running\n${snapshot.message}"
+                snapshot.phase == DebuggingPhase.DISCOVERING_CONNECT ||
+                    snapshot.phase == DebuggingPhase.STARTING_HELPER -> "Connecting…\n${snapshot.message}"
+                snapshot.message.contains("Wireless Debugging is unavailable", ignoreCase = true) ->
+                    "Wireless Debugging is off or unavailable\nEnable it in Developer Options. DuckChess+ will reconnect automatically."
+                else -> "${snapshot.phase}\n${snapshot.message}"
+            }
+            advancedDetails.text = buildString {
+                append("Mode: ").append(snapshot.kind).append('\n')
+                append("State: ").append(snapshot.phase).append('\n')
+                append("ADB port: ").append(snapshot.connectPort ?: "not connected").append('\n')
+                append("App PID: ").append(snapshot.appPid).append(" · OOM: ").append(snapshot.appOomAdj ?: "unavailable").append('\n')
+                append("Helper PID: ").append(snapshot.helperPid ?: "not verified")
+                if (snapshot.helperPid != null) {
+                    append(" · UID: ").append(snapshot.helperUid ?: "?")
+                    append(" · OOM: ").append(snapshot.helperOomAdj ?: "unavailable")
+                }
+                snapshot.helperAppAlive?.let { append('\n').append("App alive: ").append(it) }
+            }
+            actionButton.text = when {
+                !snapshot.paired -> "Pair Device"
+                snapshot.phase == DebuggingPhase.HELPER_RUNNING -> "Verify Connection"
+                snapshot.phase == DebuggingPhase.DISCOVERING_CONNECT ||
+                    snapshot.phase == DebuggingPhase.STARTING_HELPER -> "Connecting…"
+                snapshot.message.contains("Wireless Debugging is unavailable", ignoreCase = true) ->
+                    "Open Developer Options"
+                else -> "Retry Connection"
+            }
+            actionButton.isEnabled = snapshot.phase != DebuggingPhase.DISCOVERING_CONNECT &&
+                snapshot.phase != DebuggingPhase.STARTING_HELPER
+        }
+        actionButton.setOnClickListener {
+            when {
+                !latest.paired -> WirelessDebuggingController.startPairingAssistant(this)
+                latest.phase == DebuggingPhase.HELPER_RUNNING -> WirelessDebuggingController.verifyHelper()
+                latest.message.contains("Wireless Debugging is unavailable", ignoreCase = true) ->
+                    WirelessDebuggingController.openDeveloperOptions(this)
+                else -> WirelessDebuggingController.retryConnection()
+            }
+        }
 
         val scroll = ScrollView(this).apply { addView(content) }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Debugging · Wireless ADB")
+            .setTitle("Wireless Debugging")
             .setView(scroll)
             .setNegativeButton("Close", null)
             .create()
         val listener: (WirelessDebuggingStatus) -> Unit = { snapshot ->
-            runOnUiThread {
-                val helper = if (snapshot.helperPid != null) {
-                    "Helper PID ${snapshot.helperPid} · UID ${snapshot.helperUid ?: "?"} · oom_score_adj ${snapshot.helperOomAdj ?: "unreadable"}"
-                } else "Helper: not verified"
-                val app = "App PID ${snapshot.appPid} · oom_score_adj ${snapshot.appOomAdj ?: "unreadable"}"
-                val alive = snapshot.helperAppAlive?.let { " · app alive=$it" }.orEmpty()
-                statusView.text = "Mode: ${snapshot.kind}\nState: ${snapshot.phase}\n${snapshot.message}\n\n$app\n$helper$alive"
-            }
+            runOnUiThread { render(snapshot) }
         }
         wirelessDebuggingListener = listener
         WirelessDebuggingController.addListener(listener)
@@ -733,6 +701,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             WirelessDebuggingController.removeListener(listener)
             if (wirelessDebuggingListener === listener) wirelessDebuggingListener = null
         }
+        render(latest)
         dialog.show()
         applyWindowOverlayProtection(dialog.window)
     }
