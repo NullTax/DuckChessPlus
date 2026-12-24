@@ -2473,12 +2473,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         liveFrameVerifyCounter++
-        val cachedRegionValid = BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, region)
         // Periodically relocate the board from the full frame even when the old rectangle
         // still contains a plausible board. This catches boards that move or resize without
         // relying exclusively on a cached crop remaining valid.
         val periodicFullBoardScan = liveFrameVerifyCounter % 90 == 0
         if (unclearProtectionActive || liveFrameVerifyCounter % 8 == 0 || periodicFullBoardScan) {
+            val cachedRegionValid = BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, region)
             if (!cachedRegionValid || periodicFullBoardScan) {
                 val freshRegion = deepDetectedRegion
                     ?: BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
