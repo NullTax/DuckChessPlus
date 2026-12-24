@@ -16,6 +16,7 @@ internal object BoardPresenceSentinel {
     private const val MIN_WINDOW = 10
     private const val COLOR_SEPARATION = 28
     private const val MAX_CLASS_ERROR_RATIO = 0.82f
+    private val SAMPLE_OFFSETS = intArrayOf(25, 75)
 
     private var samplePixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
 
@@ -92,10 +93,9 @@ internal object BoardPresenceSentinel {
         file: Int
     ): Int {
         var red = 0; var green = 0; var blue = 0
-        val offsets = intArrayOf(25, 75)
-        for (fy in offsets) {
+        for (fy in SAMPLE_OFFSETS) {
             val y = top + ((rank + fy / 100f) * size / 8f).toInt().coerceIn(0, size - 1)
-            for (fx in offsets) {
+            for (fx in SAMPLE_OFFSETS) {
                 val x = left + ((file + fx / 100f) * size / 8f).toInt().coerceIn(0, size - 1)
                 val color = pixels[y * stride + x]
                 red += (color ushr 16) and 0xff
