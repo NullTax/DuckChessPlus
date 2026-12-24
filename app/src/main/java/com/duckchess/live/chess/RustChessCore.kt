@@ -227,6 +227,25 @@ internal object RustChessCore {
         return RustLiveObservationDecision(status, changedSquares, minChangedConfidence, required)
     }
 
+    fun idleProbeDelayMs(
+        hasValidBoardSync: Boolean,
+        pendingSync: Boolean,
+        nowElapsedMs: Long = System.nanoTime() / 1_000_000L
+    ): Long? {
+        if (!available || nowElapsedMs < 0L) return null
+        return try {
+            nativeIdleProbeDelayMs(nowElapsedMs, hasValidBoardSync, pendingSync).coerceAtLeast(0L)
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
+    fun resetLiveOperatingState(nowElapsedMs: Long = System.nanoTime() / 1_000_000L) {
+        if (!available || nowElapsedMs < 0L) return
+        try { nativeResetLiveOperatingState(nowElapsedMs) }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
+    }
+
     fun acceptOverlayRevision(
         generation: Long,
         frameSequence: Long,
@@ -892,6 +911,10 @@ internal object RustChessCore {
     ): IntArray
 
     @JvmStatic
+    private external fun nativeIdleProbeDelayMs(
+        nowElapsedMs: Long, boardPresent: Boolean, pendingSync: Boolean
+    ): Long
+    private external fun nativeResetLiveOperatingState(nowElapsedMs: Long)
     private external fun nativeAcceptOverlayRevision(
         generation: Long, frameSequence: Long, positionKey: String, blackOrientation: Boolean
     ): Boolean
