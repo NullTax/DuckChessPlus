@@ -498,10 +498,17 @@ impl UnclearActivationGate {
         orientation: u8,
         confidence: f32,
     ) -> bool {
-        if !self.active || !board_present || sequence == 0 || now_ms <= 0
-            || sequence <= self.last_frame_sequence || board_key.is_empty()
-            || orientation > 1 || !confidence.is_finite() || confidence < 0.90
+        if !self.active || sequence == 0 || now_ms <= 0
+            || sequence <= self.last_frame_sequence
         {
+            return false;
+        }
+        self.last_frame_sequence = sequence;
+        if !board_present || board_key.is_empty() || orientation > 1
+            || !confidence.is_finite() || confidence < 0.90
+        {
+            self.candidate_key.clear();
+            self.candidate_count = 0;
             return false;
         }
         if now_ms.saturating_sub(self.started_at_ms) >= UNCLEAR_WINDOW_MS {
@@ -513,7 +520,6 @@ impl UnclearActivationGate {
             self.timed_out_count = self.timed_out_count.saturating_add(1);
             return false;
         }
-        self.last_frame_sequence = sequence;
         if self.candidate_key == board_key && self.candidate_orientation == orientation {
             self.candidate_count = self.candidate_count.saturating_add(1);
         } else {
@@ -541,15 +547,17 @@ impl UnclearActivationGate {
         trusted_key: &str,
         confidence: f32,
     ) -> bool {
-        if !self.waiting_for_clear || !board_present || sequence == 0
-            || sequence <= self.last_frame_sequence || board_key != trusted_key
+        if !self.waiting_for_clear || sequence == 0 || sequence <= self.last_frame_sequence {
+            return false;
+        }
+        self.last_frame_sequence = sequence;
+        if !board_present || board_key != trusted_key
             || !confidence.is_finite() || confidence < 0.90
         {
             self.candidate_key.clear();
             self.candidate_count = 0;
             return false;
         }
-        self.last_frame_sequence = sequence;
         if self.candidate_key == board_key {
             self.candidate_count = self.candidate_count.saturating_add(1);
         } else {
