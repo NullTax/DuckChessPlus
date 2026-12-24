@@ -203,6 +203,45 @@ impl UnclearProtectionState {
     fn reset(&mut self) { *self = Self::default(); }
 }
 
+
+#[cfg(test)]
+mod unclear_protection_tests {
+    use super::*;
+
+    const START_BOARD: &str = "rnbqkbnrpppppppp................................PPPPPPPPRNBQKBNR";
+
+    #[test]
+    fn requires_three_distinct_full_board_frames_before_confirmation() {
+        let mut state = UnclearProtectionState::default();
+        assert_eq!(state.start(100), 1);
+        assert_eq!(state.observe(1, 120, START_BOARD, START_BOARD, false, 0.99), 1);
+        assert_eq!(state.observe(1, 140, START_BOARD, START_BOARD, false, 0.99), -2);
+        assert_eq!(state.observe(2, 160, START_BOARD, START_BOARD, false, 0.99), 1);
+        assert_eq!(state.observe(3, 180, START_BOARD, START_BOARD, false, 0.99), 2);
+        assert_eq!(state.start(200), 1);
+    }
+
+    #[test]
+    fn eight_second_timeout_waits_for_clear_frame_before_rearming() {
+        let mut state = UnclearProtectionState::default();
+        assert_eq!(state.start(100), 1);
+        assert_eq!(state.start(8_100), 3);
+        assert_eq!(state.start(8_200), 2);
+        assert_eq!(state.observe(1, 8_300, START_BOARD, START_BOARD, false, 0.99), 0);
+        assert_eq!(state.start(8_400), 1);
+    }
+
+    #[test]
+    fn low_confidence_or_invalid_board_never_counts_toward_consensus() {
+        let mut state = UnclearProtectionState::default();
+        assert_eq!(state.start(10), 1);
+        assert_eq!(state.observe(1, 20, START_BOARD, START_BOARD, false, 0.70), 1);
+        assert_eq!(state.observe(2, 30, ".................................................................", false, 0.99), 1);
+        assert_eq!(state.observe(3, 40, START_BOARD, START_BOARD, false, 0.99), 1);
+        assert_eq!(state.candidate_count, 1);
+    }
+}
+
 fn live_observation_gate() -> &'static Mutex<LiveBoardObservationGate> {
     static GATE: OnceLock<Mutex<LiveBoardObservationGate>> = OnceLock::new();
     GATE.get_or_init(|| Mutex::new(LiveBoardObservationGate::default()))
