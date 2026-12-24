@@ -133,6 +133,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private var lastAppliedSettings: LiveSettings? = null
     private val engineReqGen = AtomicLong(0L)
+    private val overlayRevisionSequence = AtomicLong(0L)
 
     @Volatile
     private var serviceAlive = false
@@ -411,7 +412,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         settingsStore = SettingsStore.get(this)
         lastAppliedSettings = settingsStore.settings
         unclearProtectionActive = false
+        RustChessCore.updateBoardPresence(false)
         RustChessCore.resetUnclearProtection()
+        RustChessCore.resetOverlayRevision()
         stockfish = StockfishUciEngine(this)
         vision = DuckVisionEngine(File(filesDir, SettingsStore.THEME_BANK_FILENAME))
         LiveStateRepository.addThemeClearListener(themeClearListener)
@@ -2766,8 +2769,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     liveSnap.suggestions,
                     cfg.showOverlayArrows
                 ))
+                val overlayRevision = overlayRevisionSequence.incrementAndGet()
                 mainHandler.post {
                     if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
+                    if (!RustChessCore.acceptOverlayRevision(
+                        myGen, overlayRevision, expectedFen, vision.orientation == "black"
+                    )) return@post
                     boardOverlayView?.updateDisplay(
                         suggestions = liveSnap.suggestions,
                         evaluation = liveSnap.evaluation,
@@ -2832,8 +2839,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 cfg.showOverlayArrows
             ))
 
+            val overlayRevision = overlayRevisionSequence.incrementAndGet()
             mainHandler.post {
                 if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
+                if (!RustChessCore.acceptOverlayRevision(
+                    myGen, overlayRevision, expectedFen, vision.orientation == "black"
+                )) return@post
                 boardOverlayView?.updateDisplay(
                     suggestions = finalSnap.suggestions,
                     evaluation = finalSnap.evaluation,
