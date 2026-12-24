@@ -23,6 +23,53 @@ internal object LiveFramePacing {
         nowMs - lastRecognitionMs >= STALLED_REDRAW_MS && nowMs - lastRedrawMs >= STALLED_REDRAW_MS
 }
 
+internal object LiveReconciliationPolicy {
+    const val VISUAL_MISMATCH_THRESHOLD = 1.25f
+
+    fun shouldAcceptUnchangedVisualBaseline(deltaFromTrustedBaseline: Float): Boolean =
+        deltaFromTrustedBaseline.isFinite() &&
+            deltaFromTrustedBaseline <= VISUAL_MISMATCH_THRESHOLD
+}
+
+/**
+ * Keeps unresolved live observations active long enough to request fresh frames and
+ * escalates to a clean sync instead of allowing a stale board baseline to become permanent.
+ */
+internal class LiveReconciliationWatchdog(
+    private val nudgeIntervalMs: Long = 120L,
+    private val cleanSyncAfterMs: Long = 900L
+) {
+    private var unresolvedSinceMs = 0L
+    private var lastNudgeAtMs = Long.MIN_VALUE
+
+    val isActive: Boolean
+        get() = unresolvedSinceMs > 0L
+
+    fun noteUnresolved(nowMs: Long): Boolean {
+        val now = nowMs.coerceAtLeast(1L)
+        if (unresolvedSinceMs == 0L) {
+            unresolvedSinceMs = now
+            lastNudgeAtMs = Long.MIN_VALUE
+        }
+        if (lastNudgeAtMs == Long.MIN_VALUE || now - lastNudgeAtMs >= nudgeIntervalMs) {
+            lastNudgeAtMs = now
+            return true
+        }
+        return false
+    }
+
+    fun shouldEscalate(nowMs: Long): Boolean =
+        unresolvedSinceMs > 0L && nowMs - unresolvedSinceMs >= cleanSyncAfterMs
+
+    fun unresolvedAgeMs(nowMs: Long): Long =
+        if (unresolvedSinceMs == 0L) 0L else (nowMs - unresolvedSinceMs).coerceAtLeast(0L)
+
+    fun reset() {
+        unresolvedSinceMs = 0L
+        lastNudgeAtMs = Long.MIN_VALUE
+    }
+}
+
 /** Requires a stable board reading from distinct, increasing capture frames. */
 internal class ForceSyncConsensus(private val requiredFrames: Int = 3) {
     private var candidateFen: String? = null
