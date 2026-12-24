@@ -197,6 +197,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private var currentSuggestions: List<MoveSuggestion> = emptyList()
 
     @Volatile
+    private var staleBoardAnalysisInvalidated = false
+
+    @Volatile
     private var prevFrameThumb: IntArray? = null
 
     @Volatile
@@ -275,6 +278,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 action = LiveAnalyzerService.ACTION_STOP
             })
         }
+        RustChessCore.resetLiveOperatingState()
 
         stockfish = StockfishUciEngine(this)
         vision = DuckVisionEngine(File(filesDir, SettingsStore.THEME_BANK_FILENAME))
@@ -1677,6 +1681,59 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
     }
 
+    private fun fuseRecognitionBoard(
+        canonical: IntArray,
+        primaryBoard: CharArray,
+        squareConfidences: FloatArray,
+        overallConfidence: Float,
+        trustedBoard: CharArray,
+        requireSecondary: Boolean = false,
+        orientation: String = vision.orientation
+    ): CharArray? {
+        if (primaryBoard.size != 64 || squareConfidences.size != 64 || trustedBoard.size != 64) return null
+        val secondaryScan = RustChessCore.chessTalScan(
+            canonical, DuckVisionEngine.BOARD_SIZE, DuckVisionEngine.BOARD_SIZE,
+            orientation == "black"
+        )
+        val secondaryPosition = secondaryScan?.takeIf { it.score >= 1.0f }?.let {
+            ChessPosition.fromFen("${it.fen} w - - 0 1")
+        }
+        if (requireSecondary && secondaryPosition == null) return null
+        return RustChessCore.fuseBoardEvidence(
+            trustedBoard = trustedBoard,
+            primaryBoard = primaryBoard,
+            secondaryBoard = secondaryPosition?.board,
+            secondarySquareConfidences = secondaryScan?.squareConfidences,
+            secondarySquareMargins = secondaryScan?.squareMargins,
+            squareConfidences = squareConfidences,
+            overallConfidence = overallConfidence,
+            secondaryScore = secondaryScan?.score ?: 0f,
+            blackOrientation = orientation == "black"
+        )?.takeIf { it.contentEquals(primaryBoard) }
+    }
+
+    private fun invalidateStaleBoardAnalysis() {
+        if (staleBoardAnalysisInvalidated) return
+        staleBoardAnalysisInvalidated = true
+        currentSuggestions = emptyList()
+        engineReqGen.incrementAndGet()
+        stockfish.stopCurrentSearch()
+        mainHandler.post {
+            boardOverlayView.updateDisplay(
+                suggestions = emptyList(),
+                evaluation = null,
+                orientation = vision.orientation,
+                showArrows = settingsStore.settings.showOverlayArrows,
+                showEvalBar = settingsStore.settings.showOverlayEvalBar,
+                arrowOpacityPercent = settingsStore.settings.arrowOpacityPercent
+            )
+            LiveStateRepository.update {
+                it.copy(analysis = null, statusMessage = "Board changed · verifying recognition")
+            }
+            floatingHudView.render(LiveStateRepository.current)
+        }
+    }
+
     private fun collectForceSyncSample(
         pixels: IntArray,
         w: Int,
@@ -1695,6 +1752,16 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         if (parsed == null || !parsed.isPlausiblePieceCounts()) {
             forceSyncConsensus.reset()
             LiveStateRepository.update { it.copy(statusMessage = "Force sync: checking piece recognition…") }
+            return false
+        }
+        val trustedBoard = if (hasValidBoardSync) gameTracker.position.board else CharArray(64) { '.' }
+        val fused = fuseRecognitionBoard(
+            canonical, parsed.board, reading.squareConfidences, reading.confidence,
+            trustedBoard, orientation = vision.orientation
+        )
+        if (fused == null || !fused.contentEquals(parsed.board)) {
+            forceSyncConsensus.reset()
+            LiveStateRepository.update { it.copy(statusMessage = "Force sync: recognizers disagree or a square is uncertain…") }
             return false
         }
         val ready = forceSyncConsensus.observe(frameSequence, reading.boardFen, vision.orientation)
@@ -1789,21 +1856,37 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val opening = vision.inferOpeningPosition(canonical, maxPlies = 5, arrowMask = null)
 
         if (opening != null) {
-            val pos = ChessPosition.fromFen(opening.fen) ?: ChessPosition.start()
-            vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = null)
-            gameTracker.reset(pos, opening.movesUci.lastOrNull())
-            hasValidBoardSync = true
-            val thumb = extractBoardThumb48(pixels, w, h, norm)
-            lastEvaluatedThumb = thumb
-            settledBaseline = if (thumb != null) SettledBaseline(thumb, norm) else null
-            val statusMsg = if (opening.movesUci.isEmpty()) {
-                "Đã đồng bộ bàn đầu · Tự học bộ cờ"
-            } else {
-                "Đã đồng bộ (${opening.movesUci.size} nước đầu) · Tự học bộ cờ"
+            val pos = ChessPosition.fromFen(opening.fen)
+            // Opening inference is only a candidate. Require Vision 4.0 and ChessTal
+            // to agree on this exact capture before resetting the trusted position.
+            val openingVision = vision.recognizeBestOrientation(canonical, null, opening.orientation)
+            val visionPosition = ChessPosition.fromFen("${openingVision.boardFen} w - - 0 1")
+            val openingAgrees = pos != null && visionPosition != null &&
+                pos.board.contentEquals(visionPosition.board)
+            val trustedBoard = if (wasSynced) gameTracker.position.board else CharArray(64) { '.' }
+            val fused = if (openingAgrees && visionPosition != null) {
+                fuseRecognitionBoard(
+                    canonical, visionPosition.board, openingVision.squareConfidences,
+                    minOf(opening.confidence, openingVision.confidence), trustedBoard,
+                    requireSecondary = true, orientation = opening.orientation
+                )
+            } else null
+            if (pos != null && fused != null && fused.contentEquals(pos.board)) {
+                vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = null)
+                gameTracker.reset(pos, opening.movesUci.lastOrNull())
+                hasValidBoardSync = true
+                val thumb = extractBoardThumb48(pixels, w, h, norm)
+                lastEvaluatedThumb = thumb
+                settledBaseline = if (thumb != null) SettledBaseline(thumb, norm) else null
+                val statusMsg = if (opening.movesUci.isEmpty()) {
+                    "Đã đồng bộ bàn đầu · Tự học bộ cờ"
+                } else {
+                    "Đã đồng bộ (${opening.movesUci.size} nước đầu) · Tự học bộ cờ"
+                }
+                publishPositionUpdate(norm, statusMsg)
+                runEngineForCurrentPosition()
+                return
             }
-            publishPositionUpdate(norm, statusMsg)
-            runEngineForCurrentPosition()
-            return
         }
 
         val preferredOri = if (wasSynced && !isManualUserSync) vision.orientation else null
@@ -1814,6 +1897,19 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 retainTrustedPositionAfterForceSyncFailure("Force sync recognition uncertain — keeping the last trusted position", norm)
             } else {
                 LiveStateRepository.update { it.copy(statusMessage = "Recognition uncertain — hold the board steady and sync again") }
+            }
+            return
+        }
+        val syncTrustedBoard = if (wasSynced) gameTracker.position.board else CharArray(64) { '.' }
+        val syncFusion = fuseRecognitionBoard(
+            canonical, recognizedPosition.board, rec.squareConfidences, rec.confidence,
+            syncTrustedBoard, orientation = vision.orientation
+        )
+        if (syncFusion == null || !syncFusion.contentEquals(recognizedPosition.board)) {
+            if (isManualUserSync && wasSynced) {
+                retainTrustedPositionAfterForceSyncFailure("Force sync rejected: recognizers disagree or a square is uncertain — keeping the last trusted position", norm)
+            } else {
+                LiveStateRepository.update { it.copy(statusMessage = "Recognition uncertain — Vision and ChessTal must agree") }
             }
             return
         }
@@ -1864,7 +1960,15 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 vision.orientation = altOri
                 rec = vision.recognize(canonical, arrowMask = null)
                 obsPos = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
-                geoHl = if (obsPos != null) inferGeometricHighlightMove(obsPos, rec.highlightedPair) else null
+                val altFusion = obsPos?.let {
+                    fuseRecognitionBoard(
+                        canonical, it.board, rec.squareConfidences, rec.confidence,
+                        syncTrustedBoard, orientation = vision.orientation
+                    )
+                }
+                geoHl = if (obsPos != null && altFusion?.contentEquals(obsPos.board) == true) {
+                    inferGeometricHighlightMove(obsPos, rec.highlightedPair)
+                } else null
                 inferredTurn = resolveSyncTurn(
                     boardFen = rec.boardFen,
                     hl = rec.highlightedPair,
@@ -1873,12 +1977,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     prevWhiteToMove = prevWhiteToMove,
                     wasSynced = wasSynced
                 )
-                synced = gameTracker.resyncPiecePlacement(
-                    rec.boardFen,
-                    inferredTurn,
-                    geoHl?.first,
-                    geoHl == null
-                )
+                synced = if (obsPos != null && altFusion?.contentEquals(obsPos.board) == true) {
+                    gameTracker.resyncPiecePlacement(rec.boardFen, inferredTurn, geoHl?.first, geoHl == null)
+                } else false
             }
 
             if (!synced) {
