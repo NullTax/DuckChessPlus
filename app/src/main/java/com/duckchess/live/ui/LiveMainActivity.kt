@@ -940,7 +940,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                             arrowOpacityPercent = 20 + alphaSeek.progress,
                             engineMode = mode,
                             nativeEngineVersion = nativeVersion,
-                            playerSide = playerSideOptions[playerSideSpinner.selectedItemPosition].second
+                            playerSide = playerSideOptions[playerSideSpinner.selectedItemPosition].second,
                             unclearProtectionEnabled = unclearProtectionCb.isChecked
                         )
                     }
