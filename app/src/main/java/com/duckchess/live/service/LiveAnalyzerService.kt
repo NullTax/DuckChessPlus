@@ -1100,7 +1100,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 syncRequestedTimestampNs = latestFrameTimestampNs
             }
             mainHandler.removeCallbacks(failsafeRestoreRunnable)
-            mainHandler.postDelayed(failsafeRestoreRunnable, 1100L)
+            mainHandler.postDelayed(failsafeRestoreRunnable, max(1100L, delayMs))
         }
     }
 
