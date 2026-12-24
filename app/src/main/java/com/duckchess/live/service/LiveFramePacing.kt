@@ -10,6 +10,9 @@ internal object LiveFramePacing {
         lastProbeAtMs <= 0L || nowMs < lastProbeAtMs ||
             nowMs - lastProbeAtMs >= BOARD_OCCLUSION_PROBE_INTERVAL_MS
 
+    fun shouldSkipBoardOcclusionCallback(nowMs: Long, lastProbeAtMs: Long): Boolean =
+        lastProbeAtMs > 0L && !isBoardOcclusionProbeDue(nowMs, lastProbeAtMs)
+
     fun shouldEnterDeepIdleAfterOcclusion(nowMs: Long, occlusionSinceMs: Long): Boolean =
         occlusionSinceMs > 0L && nowMs >= occlusionSinceMs &&
             nowMs - occlusionSinceMs >= BOARD_OCCLUSION_GRACE_MS
