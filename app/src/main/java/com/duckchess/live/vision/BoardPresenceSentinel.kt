@@ -1,6 +1,7 @@
 package com.duckchess.live.vision
 
 import android.media.Image
+import com.duckchess.live.chess.RustChessCore
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -51,7 +52,8 @@ internal object BoardPresenceSentinel {
                         (0xff shl 24) or (first shl 16) or (second shl 8) or third
                 }
             }
-            containsAlternatingBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
+            RustChessCore.mightContainBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
+                ?: containsAlternatingBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
         } catch (_: IllegalStateException) {
             // A projection may be torn down while Android is dispatching a buffer callback.
             false
