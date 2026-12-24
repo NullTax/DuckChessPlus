@@ -161,7 +161,7 @@ impl UnclearProtectionState {
         if self.waiting_for_clear {
             if sequence <= self.last_sequence { return -2; }
             self.last_sequence = sequence;
-            if !confidence.is_finite() || confidence < 0.90 ||
+            if observed_board != trusted_board || !confidence.is_finite() || confidence < 0.90 ||
                 square_confidences.iter().any(|value| !value.is_finite() || *value < 0.55 || *value > 1.0) ||
                 !plausible_position(observed_board.as_bytes()) {
                 self.candidate_board.clear();
@@ -255,7 +255,8 @@ mod unclear_protection_tests {
         assert_eq!(state.start(8_100), 3);
         assert_eq!(state.start(8_200), 4);
         let squares = [0.99f32; 64];
-        assert_eq!(state.observe(1, 8_300, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
+        assert_eq!(state.observe(1, 8_250, START_BOARD, "................................................................", false, 0.99, &squares), 4);
+        assert_eq!(state.observe(2, 8_300, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
         assert_eq!(state.observe(2, 8_400, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
         assert_eq!(state.observe(3, 8_500, START_BOARD, START_BOARD, false, 0.99, &squares), 0);
         assert_eq!(state.start(8_600), 1);
