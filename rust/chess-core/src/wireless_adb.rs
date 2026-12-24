@@ -22,20 +22,28 @@ where
     runtime.block_on(future)
 }
 
-fn load_key(der: &[u8]) -> Result<AdbKey, String> {
+fn load_key(mut der: Vec<u8>) -> Result<AdbKey, String> {
     let mut rng = OsRng;
     let name = KeyName::new("duckchessplus@android")
-        .map_err(|error| format!("key name: {error}"))?;
-    AdbKey::from_pkcs8_der(der, &mut rng, name)
-        .map_err(|error| format!("invalid saved ADB key: {error}"))
+        .map_err(|error| format!("key name: {error}"));
+    let parsed = match name {
+        Ok(name) => AdbKey::from_pkcs8_der(&der, &mut rng, name)
+            .map_err(|error| format!("invalid saved ADB key: {error}")),
+        Err(error) => Err(error),
+    };
+    der.fill(0);
+    parsed
 }
 
 async fn pair_impl(host: String, port: u16, code: String, key_der: Vec<u8>) -> Result<(), String> {
     let mut rng = OsRng;
     let name = KeyName::new("duckchessplus@android")
         .map_err(|error| format!("key name: {error}"))?;
-    let key = AdbKey::from_pkcs8_der(&key_der, &mut rng, name)
-        .map_err(|error| format!("invalid saved ADB key: {error}"))?;
+    let parsed_key = AdbKey::from_pkcs8_der(&key_der, &mut rng, name)
+        .map_err(|error| format!("invalid saved ADB key: {error}"));
+    let mut key_der = key_der;
+    key_der.fill(0);
+    let key = parsed_key?;
     let identity = TlsIdentity::from_key(&key, &mut rng)
         .map_err(|error| format!("TLS identity: {error}"))?;
     let tls = TlsClientConfig::adb(&identity)
@@ -58,7 +66,7 @@ async fn shell_impl(
     key_der: Vec<u8>,
     command: String,
 ) -> Result<String, String> {
-    let mut key = load_key(&key_der)?;
+    let mut key = load_key(key_der)?;
     let mut rng = OsRng;
     let identity = TlsIdentity::from_key(&key, &mut rng)
         .map_err(|error| format!("TLS identity: {error}"))?;
@@ -74,7 +82,7 @@ async fn shell_impl(
         transport,
         &mut key,
         HostBanner::Features(&[Feature::ShellV2]),
-        ConnectionConfig::new(),
+        ConnectionConfig::embedded(),
         &tls,
     )
     .await
@@ -260,7 +268,12 @@ mod tests {
     const APK: &str = "/data/app/~~ExampleToken==/com.duckchess.plus-AbCdEf/base.apk";
     const STATUS: &str = "/data/local/tmp/duckchessplus_com_duckchess_plus_Ab12cd34.status";
     const LOG: &str = "/data/local/tmp/duckchessplus_com_duckchess_plus_Ab12cd34.log";
-    const TOKEN: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHJKLMN";
+    const TOKEN: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+
+    #[test]
+    fn test_token_fixture_has_expected_length() {
+        assert_eq!(TOKEN.len(), 43);
+    }
 
     #[test]
     fn builds_only_the_fixed_detached_helper_command() {

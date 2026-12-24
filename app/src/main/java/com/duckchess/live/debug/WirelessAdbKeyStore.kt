@@ -62,7 +62,6 @@ internal object WirelessAdbKeyStore {
                 .putString(ENCRYPTED_KEY, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
                 .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
                 .commit()
-            true
         } catch (_: Throwable) {
             false
         }

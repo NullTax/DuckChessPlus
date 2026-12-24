@@ -208,7 +208,7 @@ object WirelessDebuggingController {
                         phase = DebuggingPhase.PAIRED,
                         paired = true,
                         pairingPort = null,
-                        message = "Paired. Tap “Connect & start helper” to launch the separate helper, then verify both process values."
+                        message = "Pairing handshake completed. Tap “Connect & start helper” to confirm TLS authentication, launch the helper, then verify both process values."
                     )
                 } else {
                     publish(

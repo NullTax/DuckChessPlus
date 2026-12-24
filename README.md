@@ -40,7 +40,7 @@
 - Preserve Stockfish 19 Lite/Full, Threads, Hash, Elo, Fast/Balanced/Maximum/Ultra, and all existing search resource profiles.
 - Preserve the v3.10 overlay viewport/arrow geometry and anti-flicker on unchanged frames. Clear stale arrows and stop the old search immediately when a changed board is untrusted; clear old arrows again at trusted-position hand-off until matching Stockfish analysis arrives.
 - The repository currently contains one ChessTal-RS model integration; no second independent ChessTal model was present to combine. The fusion interface is designed so an additional verified recognizer can be added without inventing a model or treating duplicate outputs as independent evidence.
-- The optional Shizuku-style Wireless Debugging companion, including Accessibility-assisted pairing, detached helper lifecycle, and per-process OOM verification, remains a separate planned feature. It is not represented as complete until the ADB pairing protocol, UI, helper, and on-device oom_score_adj checks are implemented and verified.
+- **Separate Debugging mode:** an optional Wireless ADB companion now has its own control-center entry beside Engine/Settings. It uses a locally encrypted ADB host key, a user-initiated Accessibility assistant scoped to the Android Settings pairing-code screen, Rust ADB-over-TLS pairing, and a detached loopback-only helper with authenticated status/stop IPC. The helper attempts to set its own oom_score_adj to -1000 and reports its actual value alongside the app PID's separately measured value; this never changes the normal app/service process. The feature remains optional and requires device-side pairing, helper-start, and OOM checks on the target Android build.
 
 ## v3.10
 
