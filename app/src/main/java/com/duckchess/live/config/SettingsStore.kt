@@ -40,6 +40,7 @@ class SettingsStore private constructor(context: Context) {
             engineMode = prefs.getString(KEY_ENGINE_MODE, "lite")?.takeIf { it == "lite" || it == "full" } ?: "lite",
             nativeEngineVersion = prefs.getString(KEY_NATIVE_ENGINE_VERSION, "stable")?.takeIf { it == "stable" || it == "pr" } ?: "stable",
             playerSide = prefs.getString(KEY_PLAYER_SIDE, "auto")?.takeIf { it == "auto" || it == "white" || it == "black" } ?: "auto"
+            ,unclearProtectionEnabled = prefs.getBoolean(KEY_UNCLEAR_PROTECTION, true)
         )
     }
 
@@ -63,6 +64,7 @@ class SettingsStore private constructor(context: Context) {
             .putString(KEY_ENGINE_MODE, next.engineMode)
             .putString(KEY_NATIVE_ENGINE_VERSION, next.nativeEngineVersion)
             .putString(KEY_PLAYER_SIDE, next.playerSide)
+            .putBoolean(KEY_UNCLEAR_PROTECTION, next.unclearProtectionEnabled)
             .apply()
         for (l in listeners) {
             l.onSettingsChanged(next)
@@ -93,6 +95,7 @@ class SettingsStore private constructor(context: Context) {
         private const val KEY_ENGINE_MODE = "stockfish_engine_mode"
         private const val KEY_NATIVE_ENGINE_VERSION = "stockfish_native_engine_version"
         private const val KEY_PLAYER_SIDE = "player_side"
+        private const val KEY_UNCLEAR_PROTECTION = "unclear_protection_enabled"
         private const val DEFAULT_IN_APP_URL = "https://www.chess.com/play/online"
         const val THEME_BANK_FILENAME = "theme_bank_v1.json"
 
