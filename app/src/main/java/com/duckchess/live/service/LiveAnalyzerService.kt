@@ -291,6 +291,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     @Volatile
     private var overlayBaselineRefreshAtMs = 0L
+    @Volatile
     private var overlayBaselineRefreshSawMotion = false
     private val liveReconciliationWatchdog = LiveReconciliationWatchdog()
     private var missedVisualChangeLatched = false
@@ -1161,7 +1162,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         if (!gotFreshImage) {
                             requestCompositorNudge()
                             nextDelay = 20L
-                        } else if (now < refreshBaselineAt || overlayBaselineRefreshSawMotion) {
+                        } else if (
+                            now < refreshBaselineAt ||
+                            overlayBaselineRefreshSawMotion ||
+                            arrowMaskTransitionFramesRemaining > 0
+                        ) {
                             if (overlayBaselineRefreshSawMotion) {
                                 staticSinceMs = now
                                 val waitMs = recognizeLatestFrame(bmp, curThumb, now)
