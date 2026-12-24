@@ -1597,9 +1597,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         if (pendingSync) {
             val isManual = pendingManualSync
-            if (isManual && !collectForceSyncSample(pixels, w, h, frameSequence)) {
+            if (!collectForceSyncSample(pixels, w, h, frameSequence)) {
                 pendingSync = true
-                pendingManualSync = true
+                pendingManualSync = isManual
                 return
             }
             pendingSync = false
@@ -1626,7 +1626,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 if (probe != null && probe.size >= 80) {
                     lastFailedProbeThumb = null
                     cachedDetectedRegion = probe
-                    handleSyncPixels(pixels, w, h, isManualUserSync = false)
+                    pendingSync = true
+                    pendingManualSync = false
+                    forceSyncConsensus.reset()
                     staticSinceMs = now
                 } else {
                     lastFailedProbeThumb = fullThumb
@@ -1651,7 +1653,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     modalOccludedActive = false
                     settledBaseline = null
                     LiveStateRepository.update { it.copy(isModalOccluded = false) }
-                    handleSyncPixels(pixels, w, h, isManualUserSync = false)
+                    pendingSync = true
+                    pendingManualSync = false
+                    forceSyncConsensus.reset()
                     staticSinceMs = now
                 }
             } else {

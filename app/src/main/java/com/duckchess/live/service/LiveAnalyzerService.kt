@@ -1327,11 +1327,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     return
                 }
                 val isManual = pendingManualSync
-                if (isManual && !collectForceSyncSample(bmp, latestFrameSequence)) {
-                    // Re-arm against the frame just consumed. The next iteration must receive
-                    // a newer ImageReader frame; cached pixels can never count as a sample.
+                if (!collectForceSyncSample(bmp, latestFrameSequence)) {
+                    // Every sync path, including automatic opening/new-game sync, needs
+                    // three distinct fresh captures. Cached frames never count as samples.
                     pendingSync = true
-                    pendingManualSync = true
+                    pendingManualSync = isManual
                     syncRequestedFrameSequence = latestFrameSequence
                     syncRequestedTimestampNs = latestFrameTimestampNs
                     syncRequestedAtMs = latestFrameTimestampMs
