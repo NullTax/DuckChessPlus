@@ -72,6 +72,8 @@ class LiveFramePacingTest {
         assertTrue(LiveOverlayMaskPolicy.excludesPixel(1, currentMask, baselineMask))
         assertFalse(LiveOverlayMaskPolicy.excludesPixel(0, currentMask, baselineMask))
         assertFalse(LiveOverlayMaskPolicy.excludesPixel(2, null, null))
+        assertTrue(LiveOverlayMaskPolicy.excludesPixel(1, null, baselineMask))
+        assertTrue(LiveOverlayMaskPolicy.excludesPixel(0, booleanArrayOf(true), null))
         assertFalse(LiveOverlayMaskPolicy.excludesPixel(-1, currentMask, baselineMask))
     }
 
@@ -80,6 +82,7 @@ class LiveFramePacingTest {
         assertTrue(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(1.24f))
         assertTrue(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(1.25f))
         assertFalse(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(1.26f))
+        assertFalse(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(-0.01f))
         assertFalse(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(Float.NaN))
         assertFalse(LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(Float.POSITIVE_INFINITY))
     }
