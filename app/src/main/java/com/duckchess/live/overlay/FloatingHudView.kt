@@ -50,6 +50,7 @@ class FloatingHudView(
         fun onSyncClicked()
         fun onStopClicked()
         fun onOpenInAppWebClicked() {}
+        fun onHudDragStateChanged(dragging: Boolean) {}
     }
 
     private val pillRoot: LinearLayout
@@ -83,6 +84,12 @@ class FloatingHudView(
     private var dragDownRawY = 0f
     private var isDraggingHud = false
     private var touchStartedOnSeekBar = false
+
+    private fun setHudDragging(dragging: Boolean) {
+        if (isDraggingHud == dragging) return
+        isDraggingHud = dragging
+        callbacks.onHudDragStateChanged(dragging)
+    }
 
     private val expandedBg = GradientDrawable().apply {
         setColor(Color.argb(252, 20, 24, 18))
@@ -694,8 +701,8 @@ class FloatingHudView(
                 wm.updateViewLayout(this, wlp)
             } catch (_: Exception) {
             }
-            post {
-                setHudPosition(wlp.x, wlp.y)
+            if (!isDraggingHud) post {
+                if (!isDraggingHud) setHudPosition(wlp.x, wlp.y)
             }
         } else {
             requestLayout()
@@ -742,13 +749,13 @@ class FloatingHudView(
                 val dx = ev.rawX - dragDownRawX
                 val dy = ev.rawY - dragDownRawY
                 if (hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
-                    isDraggingHud = true
+                    setHudDragging(true)
                     return true
                 }
                 return false
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                isDraggingHud = false
+                setHudDragging(false)
                 touchStartedOnSeekBar = false
                 return false
             }
@@ -770,7 +777,7 @@ class FloatingHudView(
                 val dx = event.rawX - dragDownRawX
                 val dy = event.rawY - dragDownRawY
                 if (!isDraggingHud && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
-                    isDraggingHud = true
+                    setHudDragging(true)
                 }
                 if (isDraggingHud) {
                     setHudPosition(dragInitX + dx.toInt(), dragInitY + dy.toInt())
@@ -779,7 +786,7 @@ class FloatingHudView(
             }
             MotionEvent.ACTION_UP -> {
                 val wasDragging = isDraggingHud
-                isDraggingHud = false
+                setHudDragging(false)
                 touchStartedOnSeekBar = false
                 if (!wasDragging && isCollapsed) {
                     setCollapsed(false)
@@ -787,7 +794,7 @@ class FloatingHudView(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                isDraggingHud = false
+                setHudDragging(false)
                 touchStartedOnSeekBar = false
                 return true
             }
