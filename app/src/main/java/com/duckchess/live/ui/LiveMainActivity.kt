@@ -12,6 +12,7 @@ import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -75,6 +76,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     private lateinit var whiteSpinner: Spinner
     private lateinit var blackSpinner: Spinner
     private var isTrackingEloSeek = false
+    private var batteryOptimizationButton: Button? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,6 +128,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         super.onResume()
         LiveStateRepository.setMainActivityVisible(true)
         syncControlsFromSettings()
+        refreshBatteryOptimizationButton()
         onStateChanged(LiveStateRepository.current)
     }
 
@@ -731,6 +734,49 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         )
     }
 
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return powerManager.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun refreshBatteryOptimizationButton() {
+        val button = batteryOptimizationButton ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || isIgnoringBatteryOptimizations()) {
+            button.text = "Unrestricted battery usage: enabled"
+            button.isEnabled = false
+        } else {
+            button.text = "Allow unrestricted battery usage"
+            button.isEnabled = true
+        }
+    }
+
+    private fun requestUnrestrictedBatteryUsage() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || isIgnoringBatteryOptimizations()) {
+            refreshBatteryOptimizationButton()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Allow unrestricted battery usage?")
+            .setMessage("This lets DuckChess+ run its lightweight board-presence checks more reliably in the background. It can increase battery use. You can decline and continue using DuckChess+ normally.")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Continue") { _, _ ->
+                try {
+                    val request = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(request)
+                } catch (_: Throwable) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    } catch (_: Throwable) {
+                        Toast.makeText(this, "Open Android Settings → Apps → DuckChess+ → Battery to change this setting.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun openSettingsDialog() {
         val cfg = settingsStore.settings
         val box = LinearLayout(this).apply {
@@ -829,6 +875,21 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             setTextColor(Color.parseColor("#E8EBE2"))
         }
         box.addView(unclearProtectionCb)
+
+        box.addView(makeInfoLabel(
+            "BACKGROUND BATTERY ACCESS",
+            "Unrestricted battery usage can help Android avoid delaying DuckChess+ background capture checks. It may increase battery consumption. This is optional; Deep Idle continues to work if you decline."
+        ))
+        batteryOptimizationButton = Button(this).apply {
+            isAllCaps = false
+            setTextColor(Color.parseColor("#E8EBE2"))
+            background = cardBg("#222B1B", "#5E7429", 10)
+            setOnClickListener { requestUnrestrictedBatteryUsage() }
+        }
+        box.addView(batteryOptimizationButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(42)
+        ).apply { topMargin = dp(4), bottomMargin = dp(10) })
+        refreshBatteryOptimizationButton()
 
         val arrowsCb = CheckBox(this).apply {
             text = "Show arrows"
