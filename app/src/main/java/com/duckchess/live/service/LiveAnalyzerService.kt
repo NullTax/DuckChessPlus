@@ -489,6 +489,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val prev = lastAppliedSettings
         lastAppliedSettings = settings
         val needReanalysis = settings.requiresEngineReanalysis(prev)
+        if (prev?.unclearProtectionEnabled != settings.unclearProtectionEnabled &&
+            !settings.unclearProtectionEnabled
+        ) {
+            captureHandler?.post {
+                RustChessCore.resetUnclearProtection()
+                liveReconciliationWatchdog.reset()
+            }
+        }
 
         if (!needReanalysis && prev?.showOverlayArrows != settings.showOverlayArrows) {
             captureHandler?.post {
@@ -1436,25 +1444,41 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     /**
-     * Keeps a suspect visual change live until a fresh observation resolves it.
-     * A persistent mismatch escalates to the existing clean-sync path after 900 ms.
+     * Unclear Protection uses Rust-owned state and an eight-second hard verification window.
+     * A timeout pauses re-arming until a clear trusted frame is observed; the user setting stays on.
      */
     private fun noteUnresolvedLiveObservation(nowMs: Long, reason: String): Boolean {
         needsFollowUpCheck = true
         if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
             suppressOverlayArrowsForCleanRead()
         }
-        if (liveReconciliationWatchdog.noteUnresolved(nowMs)) {
-            requestCompositorNudge()
+        if (lastAppliedSettings?.unclearProtectionEnabled == true) {
+            val protection = RustChessCore.startUnclearProtection(System.nanoTime() / 1_000_000L)
+            when (protection) {
+                RustChessCore.UNCLEAR_ACTIVE, 2 -> {
+                    liveReconciliationWatchdog.reset()
+                    requestCompositorNudge()
+                    return false
+                }
+                RustChessCore.UNCLEAR_TIMED_OUT -> {
+                    liveReconciliationWatchdog.reset()
+                    needsFollowUpCheck = false
+                    Log.w("DuckChessLive", "Unclear Protection reached its 8-second limit ($reason); retaining trusted board until a clear frame returns")
+                    mainHandler.post {
+                        LiveStateRepository.update {
+                            it.copy(statusMessage = "Unclear Protection timed out · keeping last trusted board")
+                        }
+                        floatingHudView?.render(LiveStateRepository.current)
+                    }
+                    return true
+                }
+            }
         }
+        if (liveReconciliationWatchdog.noteUnresolved(nowMs)) requestCompositorNudge()
         if (!liveReconciliationWatchdog.shouldEscalate(nowMs)) return false
-
         val ageMs = liveReconciliationWatchdog.unresolvedAgeMs(nowMs)
         liveReconciliationWatchdog.reset()
-        Log.w(
-            "DuckChessLive",
-            "Unresolved board observation for ${ageMs}ms ($reason); escalating to clean sync"
-        )
+        Log.w("DuckChessLive", "Unresolved board observation for ${ageMs}ms ($reason); escalating to clean sync")
         triggerCleanSync(130L)
         return true
     }
@@ -1992,18 +2016,58 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
 
-        // Shared Rust core applies changed-square confidence, orientation mapping
-        // and independent-frame confirmation identically for every thinking level.
+        // Unclear Protection performs a Rust-owned full-board consensus over distinct
+        // fresh frames. The recognizer above has classified all 64 squares for this frame.
         val stableObservedPosition = observedPosition ?: return
-        val observation = RustChessCore.evaluateLiveObservation(
-            frameSequence = frameSequence,
-            captureTimestampNs = frameTimestampNs,
-            currentBoard = trackedPosition.board,
-            observedBoard = stableObservedPosition.board,
-            squareConfidences = rec.squareConfidences,
-            overallConfidence = rec.confidence,
-            blackOrientation = vision.orientation == "black"
-        )
+        val unclearStatus = if (lastAppliedSettings?.unclearProtectionEnabled == true) {
+            RustChessCore.observeUnclearProtection(
+                frameSequence = frameSequence,
+                nowElapsedMs = System.nanoTime() / 1_000_000L,
+                trustedBoard = trackedPosition.board,
+                observedBoard = stableObservedPosition.board,
+                blackOrientation = vision.orientation == "black",
+                confidence = rec.confidence
+            )
+        } else {
+            RustChessCore.UNCLEAR_IDLE
+        }
+        if (unclearStatus == RustChessCore.UNCLEAR_ACTIVE) {
+            if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) suppressOverlayArrowsForCleanRead()
+            needsFollowUpCheck = true
+            requestCompositorNudge()
+            return
+        }
+        if (unclearStatus == RustChessCore.UNCLEAR_TIMED_OUT) {
+            needsFollowUpCheck = false
+            liveReconciliationWatchdog.reset()
+            Log.w("DuckChessLive", "Unclear Protection timed out after 8 seconds; waiting for a clear trusted frame")
+            mainHandler.post {
+                LiveStateRepository.update {
+                    it.copy(statusMessage = "Unclear Protection timed out · keeping last trusted board")
+                }
+                floatingHudView?.render(LiveStateRepository.current)
+            }
+            return
+        }
+
+        // Normal observation confirmation remains unchanged when protection is idle.
+        // After Rust's three-frame deep verification, the same confirmed complete board
+        // can proceed directly to reconciliation without spending a second confirmation window.
+        val observation = if (unclearStatus == RustChessCore.UNCLEAR_CONFIRMED) {
+            RustLiveObservationDecision(
+                RustChessCore.OBSERVATION_CONFIRMED, 0, rec.confidence, 3
+            )
+        } else {
+            RustChessCore.evaluateLiveObservation(
+                frameSequence = frameSequence,
+                captureTimestampNs = frameTimestampNs,
+                currentBoard = trackedPosition.board,
+                observedBoard = stableObservedPosition.board,
+                squareConfidences = rec.squareConfidences,
+                overallConfidence = rec.confidence,
+                blackOrientation = vision.orientation == "black"
+            )
+        }
         val changedSquareCount = observation.changedSquares
         val minChangedSquareConfidence = observation.minimumChangedSquareConfidence
         val requiredConfirmations = observation.requiredFrames
