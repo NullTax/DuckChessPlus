@@ -2818,7 +2818,22 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 (possibleNewGame.orientation != vision.orientation || possibleNewGame.boardFen != gameTracker.position.boardFen())
             ) {
                 val newPos = ChessPosition.fromFen(possibleNewGame.fen)
-                if (newPos != null) {
+                val openingVision = vision.recognizeBestOrientation(
+                    canonical, activeMask, possibleNewGame.orientation
+                )
+                val openingPosition = ChessPosition.fromFen("${openingVision.boardFen} w - - 0 1")
+                val openingAgrees = newPos != null && openingPosition != null &&
+                    newPos.board.contentEquals(openingPosition.board) &&
+                    newPos.board.contentEquals(stableObservedPosition.board)
+                val fusedOpening = if (openingAgrees && openingPosition != null) {
+                    fuseRecognitionBoard(
+                        canonical, openingPosition.board, openingVision.squareConfidences,
+                        minOf(possibleNewGame.confidence, openingVision.confidence),
+                        trackedPosition.board, requireSecondary = true,
+                        orientation = possibleNewGame.orientation
+                    )
+                } else null
+                if (newPos != null && fusedOpening != null && fusedOpening.contentEquals(newPos.board)) {
                     vision.calibrate(canonical, newPos.boardFen(), possibleNewGame.orientation, arrowMask = activeMask)
                     gameTracker.reset(newPos, possibleNewGame.movesUci.lastOrNull())
                     pendingConfirmFen = null
