@@ -3771,9 +3771,10 @@ mod vision_bitboard_tests {
         );
         assert_eq!(black_bottom_white.count_ones(), 16);
         assert_eq!(black_bottom_black.count_ones(), 16);
-        // Black orientation flips files, but not visual row-to-rank mapping.
-        assert_ne!(black_bottom_white & (1u64 << 63), 0);
-        assert_ne!(black_bottom_black & (1u64 << 47), 0);
+        // Black-at-bottom rotates the visual board: visual row 0 maps to rank 1,
+        // and visual column 0 maps to file h (visual 16 therefore maps to h3).
+        assert_ne!(black_bottom_white & (1u64 << 7), 0);
+        assert_ne!(black_bottom_black & (1u64 << 23), 0);
     }
 
     #[test]
