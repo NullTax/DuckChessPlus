@@ -1675,7 +1675,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val heartbeatDue = currentSuggestions.isEmpty() && !isGameOver && (now - lastHeartbeatMs) >= 650L
 
         if (deltaFromEvaluated > 2.2f || needsFollowUpCheck || heartbeatDue) {
-            handleLivePixels(pixels, w, h, norm, curThumb, now)
+            handleLivePixels(pixels, w, h, norm, curThumb, now, frameSequence)
         } else if (prevEval != null) {
             settledBaseline = SettledBaseline(prevEval, norm)
         }
@@ -2041,7 +2041,8 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         h: Int,
         norm: NormalizedRect,
         curThumb: IntArray,
-        nowMs: Long
+        nowMs: Long,
+        frameSequence: Long
     ) {
         lastHeartbeatMs = nowMs
         val region = currentRegionForFrame(w, h, norm)
@@ -2065,15 +2066,91 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val canonical = vision.cropAndCanonicalize(pixels, w, h, region.left, region.top, region.size)
         // Overlays are never drawn into chessWebView's Canvas, so arrowMask is always null!
         val rec = vision.recognize(canonical, arrowMask = null)
+        val observedPosition = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
+        if (observedPosition == null || !observedPosition.isPlausiblePieceCounts()) {
+            pendingConfirmFen = null
+            needsFollowUpCheck = true
+            settledBaseline = null
+            invalidateStaleBoardAnalysis()
+            return
+        }
+        val trustedPosition = gameTracker.position
+        val fusedBoard = fuseRecognitionBoard(
+            canonical, observedPosition.board, rec.squareConfidences, rec.confidence,
+            trustedPosition.board, orientation = vision.orientation
+        )
+        if (fusedBoard == null || !fusedBoard.contentEquals(observedPosition.board)) {
+            pendingConfirmFen = null
+            needsFollowUpCheck = true
+            settledBaseline = null
+            if (!observedPosition.board.contentEquals(trustedPosition.board)) {
+                invalidateStaleBoardAnalysis()
+            }
+            return
+        }
+        val observation = RustChessCore.evaluateLiveObservation(
+            frameSequence = frameSequence,
+            captureTimestampNs = System.nanoTime(),
+            currentBoard = trustedPosition.board,
+            observedBoard = observedPosition.board,
+            squareConfidences = rec.squareConfidences,
+            overallConfidence = rec.confidence,
+            blackOrientation = vision.orientation == "black"
+        )
+        when (observation.status) {
+            RustChessCore.OBSERVATION_PENDING -> {
+                pendingConfirmFen = rec.boardFen
+                needsFollowUpCheck = true
+                settledBaseline = null
+                if (!observedPosition.board.contentEquals(trustedPosition.board)) {
+                    invalidateStaleBoardAnalysis()
+                }
+                return
+            }
+            RustChessCore.OBSERVATION_STALE -> {
+                needsFollowUpCheck = true
+                settledBaseline = null
+                if (!observedPosition.board.contentEquals(trustedPosition.board)) {
+                    invalidateStaleBoardAnalysis()
+                }
+                return
+            }
+            RustChessCore.OBSERVATION_INVALID -> {
+                pendingConfirmFen = null
+                needsFollowUpCheck = true
+                settledBaseline = null
+                if (!observedPosition.board.contentEquals(trustedPosition.board)) {
+                    invalidateStaleBoardAnalysis()
+                }
+                return
+            }
+            RustChessCore.OBSERVATION_CONFIRMED,
+            RustChessCore.OBSERVATION_UNCHANGED -> Unit
+            else -> {
+                pendingConfirmFen = null
+                needsFollowUpCheck = true
+                settledBaseline = null
+                invalidateStaleBoardAnalysis()
+                return
+            }
+        }
 
         val obsCount = java.lang.Long.bitCount(rec.occupiedBitboard)
         val curCount = java.lang.Long.bitCount(gameTracker.position.occupiedBitboard)
         if (obsCount == 32 && curCount <= 29) {
+            invalidateStaleBoardAnalysis()
             settledBaseline = null
             pendingSync = true
             return
         }
 
+        if (!RustChessCore.canAcceptLiveTransition(trustedPosition.board, observedPosition.board)) {
+            pendingConfirmFen = null
+            needsFollowUpCheck = true
+            settledBaseline = null
+            invalidateStaleBoardAnalysis()
+            return
+        }
         val secondConfirmReady = (pendingConfirmFen != null && pendingConfirmFen == rec.boardFen)
         var res = gameTracker.reconcilePiecePlacement(
             observedBoardFen = rec.boardFen,
@@ -2110,6 +2187,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
 
         if (res.outcome == GameStateTracker.Outcome.PREMOVE_QUEUED) {
+            if (!observedPosition.board.contentEquals(trustedPosition.board)) {
+                invalidateStaleBoardAnalysis()
+            }
             if (premoveQueuedSinceMs == 0L) {
                 premoveQueuedSinceMs = nowMs
             }
@@ -2180,7 +2260,20 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 (possibleNewGame.orientation != vision.orientation || possibleNewGame.boardFen != gameTracker.position.boardFen())
             ) {
                 val newPos = ChessPosition.fromFen(possibleNewGame.fen)
-                if (newPos != null) {
+                val openingVision = vision.recognizeBestOrientation(canonical, null, possibleNewGame.orientation)
+                val openingPosition = ChessPosition.fromFen("${openingVision.boardFen} w - - 0 1")
+                val openingAgrees = newPos != null && openingPosition != null &&
+                    newPos.board.contentEquals(openingPosition.board) &&
+                    newPos.board.contentEquals(observedPosition.board)
+                val fusedOpening = if (openingAgrees && openingPosition != null) {
+                    fuseRecognitionBoard(
+                        canonical, openingPosition.board, openingVision.squareConfidences,
+                        minOf(possibleNewGame.confidence, openingVision.confidence),
+                        trustedPosition.board, requireSecondary = true,
+                        orientation = possibleNewGame.orientation
+                    )
+                } else null
+                if (newPos != null && fusedOpening != null && fusedOpening.contentEquals(newPos.board)) {
                     vision.calibrate(canonical, newPos.boardFen(), possibleNewGame.orientation, arrowMask = null)
                     gameTracker.reset(newPos, possibleNewGame.movesUci.lastOrNull())
                     pendingConfirmFen = null
@@ -2203,11 +2296,15 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         when {
             res.needsSecondConfirmation -> {
+                if (!observedPosition.board.contentEquals(trustedPosition.board)) {
+                    invalidateStaleBoardAnalysis()
+                }
                 pendingConfirmFen = rec.boardFen
                 needsFollowUpCheck = true
                 settledBaseline = null
             }
             res.outcome == GameStateTracker.Outcome.UNCHANGED -> {
+                val restoreInvalidatedAnalysis = staleBoardAnalysisInvalidated
                 pendingConfirmFen = null
                 holdingPieceSinceMs = 0L
                 premoveQueuedSinceMs = 0L
@@ -2215,7 +2312,10 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 consecutiveRejectedFrames = 0
                 lastEvaluatedThumb = curThumb
                 settledBaseline = SettledBaseline(curThumb, norm)
-                if (gameTracker.correctTurnFromHighlight(rec.highlightedPair, rec.singleHighlightSquare)) {
+                if (restoreInvalidatedAnalysis) {
+                    staleBoardAnalysisInvalidated = false
+                    runEngineForCurrentPosition()
+                } else if (gameTracker.correctTurnFromHighlight(rec.highlightedPair, rec.singleHighlightSquare)) {
                     publishPositionUpdate(norm, "Đã tự chuẩn hoá lượt đi")
                     runEngineForCurrentPosition()
                 }
@@ -2236,6 +2336,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 runEngineForCurrentPosition()
             }
             else -> {
+                if (!observedPosition.board.contentEquals(trustedPosition.board)) {
+                    invalidateStaleBoardAnalysis()
+                }
                 pendingConfirmFen = null
                 needsFollowUpCheck = true
                 settledBaseline = null
@@ -2266,25 +2369,20 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private fun publishPositionUpdate(norm: NormalizedRect, statusMsg: String) {
         modalOccludedActive = false
+        staleBoardAnalysisInvalidated = false
+        currentSuggestions = emptyList()
         val pos = gameTracker.position
         val checkSq = if (pos.isInCheck(pos.whiteToMove)) {
             val k = pos.kingSquare(pos.whiteToMove)
             if (k >= 0) ChessPosition.squareName(k) else null
         } else null
 
-        // Keep the last trusted arrows visible while the new position's first
-        // matching Stockfish result is being prepared. Replace them atomically.
-        val transitionSuggestions = LiveStabilityPolicy.arrowsForPositionTransition(
-            currentSuggestions, emptyList(), hasValidBoardSync
-        )
-        currentSuggestions = transitionSuggestions
-
         mainHandler.post {
             boardOverlayView.setBoardNormRect(norm)
             boardOverlayView.setArrowsSuppressed(false)
             boardOverlayView.updateDisplay(
-                suggestions = transitionSuggestions,
-                evaluation = LiveStateRepository.current.analysis?.evaluation,
+                suggestions = emptyList(),
+                evaluation = null,
                 orientation = vision.orientation,
                 showArrows = settingsStore.settings.showOverlayArrows,
                 showEvalBar = settingsStore.settings.showOverlayEvalBar,
@@ -2303,6 +2401,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     fullmoveNumber = pos.fullmoveNumber,
                     lastMoveUci = gameTracker.lastMoveUci,
                     checkSquare = checkSq,
+                    analysis = null,
                     statusMessage = statusMsg,
                     learnedThemeCount = vision.learnedThemeCount,
                     boardNormRect = norm
@@ -2319,6 +2418,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     )
 
     private fun runEngineForCurrentPosition() {
+        if (staleBoardAnalysisInvalidated) return
         val pos = gameTracker.position
         val expectedFen = pos.toFen()
         val cfg = settingsStore.settings
