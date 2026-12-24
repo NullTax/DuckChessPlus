@@ -9,6 +9,9 @@ description = "Chess image to FEN using a pure-Rust embedded ONNX model"
 [lib]
 path = "src/lib.rs"
 
+[build-dependencies]
+sha1 = "0.10"
+
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 serde_json = "1.0.154"
