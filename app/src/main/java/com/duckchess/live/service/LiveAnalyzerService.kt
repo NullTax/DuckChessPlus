@@ -474,6 +474,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     settings.showOverlayArrows
                 ))
                 overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
+                    overlayBaselineRefreshSawMotion = false
             }
         }
 
@@ -1935,12 +1936,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (!rustValidatedObservation) {
             RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
-            needsFollowUpCheck = true
             consecutiveRejectedLiveFrames++
             if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
                 suppressOverlayArrowsForCleanRead()
             }
-            requestCompositorNudge()
+            noteUnresolvedLiveObservation(nowMs, "structurally invalid board read")
             return
         }
 
@@ -1963,7 +1963,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         when (observationDecision) {
             RustChessCore.OBSERVATION_PENDING -> {
-                needsFollowUpCheck = true
                 if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
                     suppressOverlayArrowsForCleanRead()
                 }
@@ -1972,12 +1971,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     "Board observation pending: frame=$frameSequence confidence=${rec.confidence} changedMin=$minChangedSquareConfidence changedSquares=$changedSquareCount required=$requiredConfirmations"
                 )
                 // A static board may not produce another ImageReader buffer on its own.
-                // Nudge the compositor so an independent confirmation frame arrives promptly.
-                requestCompositorNudge()
+                // The watchdog keeps requesting fresh frames and escalates if confirmation stalls.
+                noteUnresolvedLiveObservation(nowMs, "board observation pending")
                 return
             }
             RustChessCore.OBSERVATION_STALE -> {
-                // Same cached frame or an out-of-order timestamp: it cannot add confirmation weight.
+                // A stale frame cannot add confirmation weight; explicitly request a newer one.
+                if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+                    suppressOverlayArrowsForCleanRead()
+                }
+                noteUnresolvedLiveObservation(nowMs, "stale observation frame=$frameSequence")
                 return
             }
             RustChessCore.OBSERVATION_CONFIRMED -> {
@@ -1988,8 +1991,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             RustChessCore.OBSERVATION_UNCHANGED -> Unit
             else -> {
-                needsFollowUpCheck = true
                 Log.w("DuckChessLive", "Invalid live observation metadata: frame=$frameSequence")
+                noteUnresolvedLiveObservation(nowMs, "invalid observation metadata")
                 return
             }
         }
@@ -2007,11 +2010,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (!RustChessCore.canAcceptLiveTransition(trackedPosition.board, stableObservedPosition.board)) {
             RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
-            needsFollowUpCheck = true
             consecutiveRejectedLiveFrames++
             if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) suppressOverlayArrowsForCleanRead()
-            requestCompositorNudge()
             Log.w("DuckChessLive", "Rejected live board: observed material increased")
+            noteUnresolvedLiveObservation(nowMs, "material-increasing transition")
             return
         }
 
@@ -2038,9 +2040,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 rejectedWithArrowsCount = 0
                 consecutiveRejectedLiveFrames = 0
                 needsFollowUpCheck = true
-                if (arrowsTemporarilySuppressed) {
-                    restoreSuppressedArrowsIfUnchanged()
-                }
                 return
             } else {
                 // Persistent > 850ms HOLDING_PIECE (e.g. post-capture misread 26...Qxd5): escalate!
@@ -2070,6 +2069,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             if (arrowsTemporarilySuppressed) {
                 restoreSuppressedArrowsIfUnchanged()
                 overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
+                    overlayBaselineRefreshSawMotion = false
             }
             if (nowMs - premoveQueuedSinceMs < 350L) {
                 needsFollowUpCheck = true
@@ -2105,9 +2105,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     rejectedWithArrowsCount = 0
                     consecutiveRejectedLiveFrames = 0
                     needsFollowUpCheck = true
-                    if (arrowsTemporarilySuppressed) {
-                        restoreSuppressedArrowsIfUnchanged()
-                    }
                     return
                 }
             } else if (occRes.outcome == GameStateTracker.Outcome.PREMOVE_QUEUED) {
@@ -2120,6 +2117,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (arrowsTemporarilySuppressed) {
                     restoreSuppressedArrowsIfUnchanged()
                     overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
+                    overlayBaselineRefreshSawMotion = false
                 }
                 if (nowMs - premoveQueuedSinceMs < 350L) {
                     needsFollowUpCheck = true
@@ -2148,6 +2146,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     holdingPieceSinceMs = 0L
                     premoveQueuedSinceMs = 0L
                     needsFollowUpCheck = false
+                    liveReconciliationWatchdog.reset()
+                    missedVisualChangeLatched = false
+                    overlayBaselineRefreshAtMs = 0L
+                    overlayBaselineRefreshSawMotion = false
                     arrowsTemporarilySuppressed = false
                     arrowSuppressedOnceForCurrentMove = false
                     rejectedWithArrowsCount = 0
@@ -2164,10 +2166,33 @@ class LiveAnalyzerService : Service(), SettingsListener {
         when {
             res.needsSecondConfirmation -> {
                 pendingConfirmFen = rec.boardFen
-                needsFollowUpCheck = true
-                requestCompositorNudge()
+                noteUnresolvedLiveObservation(nowMs, "game-state second confirmation")
             }
             res.outcome == GameStateTracker.Outcome.UNCHANGED -> {
+                val trustedThumb = lastEvaluatedThumb
+                val visualDelta = trustedThumb?.let {
+                    maxSquareDiff48(it, curThumb, currentArrowMask)
+                } ?: 0f
+                if (trustedThumb != null &&
+                    !LiveReconciliationPolicy.shouldAcceptUnchangedVisualBaseline(visualDelta)
+                ) {
+                    missedVisualChangeLatched = true
+                }
+                if (missedVisualChangeLatched) {
+                    pendingConfirmFen = null
+                    needsFollowUpCheck = true
+                    if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) {
+                        suppressOverlayArrowsForCleanRead()
+                    }
+                    Log.w(
+                        "DuckChessLive",
+                        "Vision reported unchanged board despite visual delta=$visualDelta; keeping trusted baseline"
+                    )
+                    noteUnresolvedLiveObservation(nowMs, "unchanged position with visual mismatch")
+                    return
+                }
+
+                liveReconciliationWatchdog.reset()
                 pendingConfirmFen = null
                 holdingPieceSinceMs = 0L
                 premoveQueuedSinceMs = 0L
@@ -2176,9 +2201,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 consecutiveRejectedLiveFrames = 0
                 recordBlackFrameObservation(false)
                 lastEvaluatedThumb = curThumb
+                overlayBaselineRefreshAtMs = 0L
+                overlayBaselineRefreshSawMotion = false
                 if (arrowsTemporarilySuppressed) {
                     restoreSuppressedArrowsIfUnchanged()
                     overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
+                    overlayBaselineRefreshSawMotion = false
                 }
                 // Auto-fix stale turn if 2-square or unambiguous single highlight proves otherwise
                 if (gameTracker.correctTurnFromHighlight(rec.highlightedPair, rec.singleHighlightSquare)) {
@@ -2187,10 +2215,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 }
             }
             res.outcome == GameStateTracker.Outcome.ADVANCED -> {
+                liveReconciliationWatchdog.reset()
+                missedVisualChangeLatched = false
                 pendingConfirmFen = null
                 holdingPieceSinceMs = 0L
                 premoveQueuedSinceMs = 0L
                 needsFollowUpCheck = false
+                overlayBaselineRefreshAtMs = 0L
+                overlayBaselineRefreshSawMotion = false
                 arrowsTemporarilySuppressed = false
                 arrowSuppressedOnceForCurrentMove = false
                 rejectedWithArrowsCount = 0
@@ -2221,9 +2253,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 // retaining the monotonic frame sequence/timestamp watermark.
                 RustChessCore.rejectLiveObservationCandidate()
                 pendingConfirmFen = null
-                needsFollowUpCheck = true
                 consecutiveRejectedLiveFrames++
-                requestCompositorNudge()
 
                 if (isFrameBlackedOut(bmp)) {
                     recordBlackFrameObservation(true)
@@ -2260,7 +2290,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         rejectedWithArrowsCount = 0
                         suppressOverlayArrowsForCleanRead()
                     }
-                } else if (gameTracker.shouldAutoResync(rec.boardFen, isPlausible, nowMs)) {
+                }
+                if (noteUnresolvedLiveObservation(nowMs, "rejected or ambiguous board")) return
+                if (gameTracker.shouldAutoResync(rec.boardFen, isPlausible, nowMs)) {
                     consecutiveRejectedLiveFrames = 0
                     triggerCleanSync(130L)
                 }
@@ -2552,6 +2584,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 )
                 if (finalSnap.suggestions.isNotEmpty() && cfg.showOverlayArrows) {
                     overlayBaselineRefreshAtMs = System.currentTimeMillis() + 115L
+                    overlayBaselineRefreshSawMotion = false
                 }
                 LiveStateRepository.update {
                     val topSuggestion = finalSnap.suggestions.firstOrNull()
