@@ -275,6 +275,13 @@ pub(crate) fn observe_unclear_activation_gate(
     }
 }
 
+pub(crate) fn unclear_activation_force_timeout() {
+    unclear_activation_gate()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .force_timeout();
+}
+
 pub(crate) fn reset_unclear_activation_gate() {
     unclear_activation_gate()
         .lock()
