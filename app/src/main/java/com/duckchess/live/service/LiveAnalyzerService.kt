@@ -1290,14 +1290,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val staticFailedUnchanged = prevFailed != null &&
                     curFullThumb != null &&
                     maxSquareDiff48(prevFailed, curFullThumb) <= 2.5f
-                if (staticFailedUnchanged) {
+                // This sentinel is the one always-on Deep Idle job. It samples a tiny
+                // 64x64 grid even when the screen thumbnail is unchanged; only a candidate
+                // wakes full-resolution extraction and authoritative board recognition.
+                val sentinelCandidate = BoardPresenceSentinel.mightContainBoard(bmp)
+                if (staticFailedUnchanged && !sentinelCandidate) {
                     releaseLatestFrameBitmap()
                     if (!gotFreshImage && (now - lastAutoProbeMs) >= 1400L) {
                         lastAutoProbeMs = now
                         requestCompositorNudge()
                     }
                     nextDelay = 380L
-                } else if (now - lastAutoProbeMs >= 700L) {
+                } else if (sentinelCandidate || now - lastAutoProbeMs >= 700L) {
                     lastAutoProbeMs = now
                     requestCompositorNudge()
                     if (isFrameBlackedOut(bmp)) {
@@ -1307,10 +1311,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         nextDelay = 380L
                     } else {
                         recordBlackFrameObservation(isBlack = false)
-                        // Deep Idle performs only a tiny sampled checkerboard-presence probe.
-                        // Full-resolution extraction and authoritative board recognition run
-                        // only after this inexpensive candidate gate passes.
-                        if (!BoardPresenceSentinel.mightContainBoard(bmp)) {
+                        if (!sentinelCandidate) {
+                            // A changed screen without a board-like pattern is not worth
+                            // a full-resolution pixel-array allocation or Rust board search.
                             releaseLatestFrameBitmap()
                             lastFailedProbeThumb = curFullThumb
                             nextDelay = 380L
