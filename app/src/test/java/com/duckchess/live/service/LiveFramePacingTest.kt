@@ -28,6 +28,17 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun temporaryBoardOcclusionUsesBoundedProbesBeforeDeepIdle() {
+        assertTrue(LiveFramePacing.isBoardOcclusionProbeDue(1_000L, 0L))
+        assertFalse(LiveFramePacing.isBoardOcclusionProbeDue(1_249L, 1_000L))
+        assertTrue(LiveFramePacing.isBoardOcclusionProbeDue(1_250L, 1_000L))
+        assertFalse(LiveFramePacing.shouldEnterDeepIdleAfterOcclusion(3_499L, 1_000L))
+        assertTrue(LiveFramePacing.shouldEnterDeepIdleAfterOcclusion(3_500L, 1_000L))
+        assertFalse(LiveFramePacing.shouldEnterDeepIdleAfterOcclusion(900L, 1_000L))
+        assertFalse(LiveFramePacing.shouldEnterDeepIdleAfterOcclusion(3_500L, 0L))
+    }
+
+    @Test
     fun throttledFinalFrameStaysPendingUntilRecognized() {
         assertTrue(LiveFramePacing.hasUnprocessedFrame(8L, 7L))
         assertEquals(10L, LiveFramePacing.remainingGapMs(1010L, 1000L, false))
