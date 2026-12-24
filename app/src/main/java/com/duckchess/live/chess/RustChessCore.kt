@@ -227,6 +227,13 @@ internal object RustChessCore {
         return RustLiveObservationDecision(status, changedSquares, minChangedConfidence, required)
     }
 
+    fun updateBoardPresence(present: Boolean, nowElapsedMs: Long = System.nanoTime() / 1_000_000L) {
+        if (!available || nowElapsedMs < 0L) return
+        try { nativeSetBoardPresence(present, nowElapsedMs) }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
+    }
+
     @Synchronized
     fun startUnclearProtection(nowElapsedMs: Long): Int {
         if (!available || nowElapsedMs < 0L) return UNCLEAR_IDLE
@@ -864,6 +871,7 @@ internal object RustChessCore {
     ): IntArray
 
     @JvmStatic
+    private external fun nativeSetBoardPresence(present: Boolean, nowElapsedMs: Long)
     private external fun nativeStartUnclearProtection(nowElapsedMs: Long): Int
 
     @JvmStatic
