@@ -2,10 +2,12 @@ package com.duckchess.live.service
 
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
+import com.duckchess.live.debug.WirelessDebuggingPairingCoordinator
 
 /**
- * Optional, event-only assistance for waking Deep Idle after an app/window transition.
- * This service does not retrieve window contents, read text, perform gestures, or draw UI.
+ * Optional window awareness. It reads text only from Android Settings' pairing-code
+ * screen while the user has explicitly activated the Wireless Debugging assistant.
+ * It never performs gestures or controls apps.
  */
 class DuckChessAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
@@ -18,6 +20,10 @@ class DuckChessAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> AccessibilityWindowSignals.recordWindowChange()
         }
+        WirelessDebuggingPairingCoordinator.inspectSettingsPairingScreen(
+            this,
+            event?.packageName?.toString()
+        )
     }
 
     override fun onInterrupt() = Unit

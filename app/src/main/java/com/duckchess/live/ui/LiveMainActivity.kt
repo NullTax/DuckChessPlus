@@ -152,8 +152,8 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         AlertDialog.Builder(this)
             .setTitle("Enable Window Awareness?")
             .setMessage(
-                "DuckChess+ can use an optional Accessibility service to notice when you switch between apps. " +
-                    "It does not read screen text or control other apps. MediaProjection remains responsible for screen capture."
+                "DuckChess+ can use an optional Accessibility service for window awareness. It reads the six-digit Wireless Debugging pairing code from Android Settings only while you explicitly start the pairing assistant. " +
+                    "It never performs gestures or controls apps. MediaProjection remains responsible for chessboard capture."
             )
             .setPositiveButton("Open Accessibility Settings") { _, _ ->
                 try {

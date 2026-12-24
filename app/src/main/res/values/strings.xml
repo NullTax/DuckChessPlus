@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">DuckChess+</string>
     <string name="accessibility_service_label">DuckChess+ Window Awareness</string>
-    <string name="accessibility_service_description">Optional window-change awareness for faster chessboard rechecks. Does not read screen text or control apps.</string>
+    <string name="accessibility_service_description">Optional window awareness. Only while the user starts Wireless Debugging pairing, reads the six-digit pairing code from Android Settings. Never performs gestures or controls apps.</string>
 </resources>
