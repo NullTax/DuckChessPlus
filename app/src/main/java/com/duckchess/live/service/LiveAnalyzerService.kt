@@ -1024,7 +1024,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val now = System.currentTimeMillis()
 
             // Ignore compositor frames changed only by dragging the floating HUD.
-            if (hudDragActive || now < hudDragQuietUntilMs) {
+            if (LiveFramePacing.shouldPauseForHudDrag(hudDragActive, now, hudDragQuietUntilMs)) {
                 try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
                 nextDelay = 28L
                 return
@@ -1032,15 +1032,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
             // Deep idle: keep a low-frequency fresh-frame probe but drop intermediate images
             // before bitmap decoding and board vision when no chessboard is synchronized.
-            if (!hasValidBoardSync && !pendingSync) {
-                if (lastIdleProbeAtMs == 0L || now - lastIdleProbeAtMs >= 1_000L) {
-                    lastIdleProbeAtMs = now
-                } else {
-                    try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
-                    nextDelay = (1_000L - (now - lastIdleProbeAtMs)).coerceIn(80L, 1_000L)
-                    return
-                }
+            if (!LiveFramePacing.shouldDecodeFrame(hasValidBoardSync, pendingSync, now, lastIdleProbeAtMs)) {
+                try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
+                nextDelay = LiveFramePacing.idleProbeDelayMs(now, lastIdleProbeAtMs)
+                return
             }
+            if (!hasValidBoardSync && !pendingSync) lastIdleProbeAtMs = now
 
             if (liveReconciliationWatchdog.isActive && hasValidBoardSync && !pendingSync && !modalOccludedActive) {
                 if (noteUnresolvedLiveObservation(now, "fresh-frame watchdog")) {
