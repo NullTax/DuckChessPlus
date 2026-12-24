@@ -888,7 +888,10 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         box.addView(batteryOptimizationButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(42)
-        ).apply { topMargin = dp(4), bottomMargin = dp(10) })
+        ).apply {
+            topMargin = dp(4)
+            bottomMargin = dp(10)
+        })
         refreshBatteryOptimizationButton()
 
         val arrowsCb = CheckBox(this).apply {
