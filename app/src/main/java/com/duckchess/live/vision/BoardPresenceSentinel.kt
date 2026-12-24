@@ -22,33 +22,42 @@ internal object BoardPresenceSentinel {
 
     @Synchronized
     fun mightContainBoard(image: Image): Boolean {
-        if (image.width < 160 || image.height < 160) return false
-        val planes = image.planes
-        if (planes.isEmpty()) return false
-        val plane = planes[0]
-        val pixelStride = plane.pixelStride
-        val rowStride = plane.rowStride
-        if (pixelStride < 3 || rowStride <= 0) return false
-        val buffer = plane.buffer.duplicate()
-        val base = buffer.position()
-        val limit = buffer.limit()
-        for (y in 0 until SAMPLE_SIZE) {
-            val sourceY = ((y + 0.5f) * image.height / SAMPLE_SIZE).toInt()
-                .coerceIn(0, image.height - 1)
-            for (x in 0 until SAMPLE_SIZE) {
-                val sourceX = ((x + 0.5f) * image.width / SAMPLE_SIZE).toInt()
-                    .coerceIn(0, image.width - 1)
-                val offset = base + sourceY * rowStride + sourceX * pixelStride
-                if (offset < base || offset + 2 >= limit) return false
-                val first = buffer.get(offset).toInt() and 0xff
-                val second = buffer.get(offset + 1).toInt() and 0xff
-                val third = buffer.get(offset + 2).toInt() and 0xff
-                // Channel order is immaterial to the RGB-distance checkerboard score.
-                samplePixels[y * SAMPLE_SIZE + x] =
-                    (0xff shl 24) or (first shl 16) or (second shl 8) or third
+        return try {
+            if (image.width < 160 || image.height < 160) return false
+            val planes = image.planes
+            if (planes.isEmpty()) return false
+            val plane = planes[0]
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            // The capture surface is explicitly RGBA_8888. Reject unexpected plane layouts
+            // instead of indexing a malformed buffer and risking a capture-worker crash.
+            if (pixelStride != 4 || rowStride < image.width * pixelStride) return false
+            val buffer = plane.buffer.duplicate()
+            val base = buffer.position()
+            val limit = buffer.limit()
+            for (y in 0 until SAMPLE_SIZE) {
+                val sourceY = ((y + 0.5f) * image.height / SAMPLE_SIZE).toInt()
+                    .coerceIn(0, image.height - 1)
+                for (x in 0 until SAMPLE_SIZE) {
+                    val sourceX = ((x + 0.5f) * image.width / SAMPLE_SIZE).toInt()
+                        .coerceIn(0, image.width - 1)
+                    val offset = base + sourceY * rowStride + sourceX * pixelStride
+                    if (offset < base || offset + 2 >= limit) return false
+                    val first = buffer.get(offset).toInt() and 0xff
+                    val second = buffer.get(offset + 1).toInt() and 0xff
+                    val third = buffer.get(offset + 2).toInt() and 0xff
+                    // Channel order is immaterial to the RGB-distance checkerboard score.
+                    samplePixels[y * SAMPLE_SIZE + x] =
+                        (0xff shl 24) or (first shl 16) or (second shl 8) or third
+                }
             }
+            containsAlternatingBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
+        } catch (_: IllegalStateException) {
+            // A projection may be torn down while Android is dispatching a buffer callback.
+            false
+        } catch (_: IndexOutOfBoundsException) {
+            false
         }
-        return containsAlternatingBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
     }
 
     internal fun containsAlternatingBoardPattern(pixels: IntArray, width: Int, height: Int): Boolean {
