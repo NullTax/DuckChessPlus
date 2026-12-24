@@ -56,6 +56,7 @@ The universal release package is approximately **100 MB** when it includes the p
 ## Improvements in v3.5
 
 - **Idle memory reduction:** full-frame pixel arrays and reusable capture bitmaps are released after the board disappears, while the small screen signature needed for low-frequency change detection is retained.
+- **Native engine idle release:** after three seconds without a synchronized board (or while the device is locked / the host activity is foregrounded), the native Stockfish process is stopped and released, freeing its hash allocation. The next valid board relaunches the engine and reapplies the unchanged Threads/Hash profile.
 - **Strength preserved:** Stockfish Threads, Hash, search depth, continuous-search behavior, Elo settings, and Maximum/Ultra resource profiles are unchanged. No recognition thresholds were reduced to achieve idle savings.
 - **Rust scope stays focused:** no Adaptive Resource Manager or Recognition State Coordinator module was added. The new Rust work is limited to board presence, idle-state decisions, unclear-verification gating, overlay revision ordering, diagnostics, and tests.
 
