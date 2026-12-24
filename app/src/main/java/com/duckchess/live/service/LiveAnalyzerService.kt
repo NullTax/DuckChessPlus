@@ -1074,6 +1074,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         val alreadyPending = pendingSync
         pendingSync = true
+        floatingHudView?.setSyncing(true)
         syncRequestedAtMs = now
         syncRequestedFrameSequence = latestFrameSequence
         syncRequestedTimestampNs = latestFrameTimestampNs
@@ -1107,6 +1108,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun restoreOverlaysAfterSync() {
+        floatingHudView?.setSyncing(false)
         mainHandler.removeCallbacks(failsafeRestoreRunnable)
         mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
         arrowsTemporarilySuppressed = false
