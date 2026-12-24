@@ -247,6 +247,13 @@ internal object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun markIdleProbeCompleted(nowElapsedMs: Long = System.nanoTime() / 1_000_000L) {
+        if (!available || nowElapsedMs < 0L) return
+        try { nativeMarkIdleProbeCompleted(nowElapsedMs) }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
+    }
+
     fun resetLiveOperatingState(nowElapsedMs: Long = System.nanoTime() / 1_000_000L) {
         if (!available || nowElapsedMs < 0L) return
         try { nativeResetLiveOperatingState(nowElapsedMs) }
@@ -923,6 +930,7 @@ internal object RustChessCore {
     private external fun nativeIdleProbeDelayMs(
         nowElapsedMs: Long, boardPresent: Boolean, pendingSync: Boolean
     ): Long
+    private external fun nativeMarkIdleProbeCompleted(nowElapsedMs: Long)
     private external fun nativeResetLiveOperatingState(nowElapsedMs: Long)
     private external fun nativeAcceptOverlayRevision(
         generation: Long, frameSequence: Long, positionKey: String, blackOrientation: Boolean
