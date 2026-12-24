@@ -39,8 +39,8 @@ class SettingsStore private constructor(context: Context) {
             inAppChessUrl = safeUrl,
             engineMode = prefs.getString(KEY_ENGINE_MODE, "lite")?.takeIf { it == "lite" || it == "full" } ?: "lite",
             nativeEngineVersion = prefs.getString(KEY_NATIVE_ENGINE_VERSION, "stable")?.takeIf { it == "stable" || it == "pr" } ?: "stable",
-            playerSide = prefs.getString(KEY_PLAYER_SIDE, "auto")?.takeIf { it == "auto" || it == "white" || it == "black" } ?: "auto"
-            ,unclearProtectionEnabled = prefs.getBoolean(KEY_UNCLEAR_PROTECTION, true)
+            playerSide = prefs.getString(KEY_PLAYER_SIDE, "auto")?.takeIf { it == "auto" || it == "white" || it == "black" } ?: "auto",
+            unclearProtectionEnabled = prefs.getBoolean(KEY_UNCLEAR_PROTECTION, true)
         )
     }
 
