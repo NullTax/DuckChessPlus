@@ -227,6 +227,27 @@ internal object RustChessCore {
         return RustLiveObservationDecision(status, changedSquares, minChangedConfidence, required)
     }
 
+    fun acceptOverlayRevision(
+        generation: Long,
+        frameSequence: Long,
+        positionKey: String,
+        blackOrientation: Boolean
+    ): Boolean {
+        if (generation <= 0L || frameSequence <= 0L || positionKey.isBlank()) return false
+        if (!available) return true
+        return try {
+            nativeAcceptOverlayRevision(generation, frameSequence, positionKey, blackOrientation)
+        } catch (_: UnsatisfiedLinkError) { true }
+          catch (_: SecurityException) { true }
+    }
+
+    fun resetOverlayRevision() {
+        if (!available) return
+        try { nativeResetOverlayRevision() }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
+    }
+
     fun updateBoardPresence(present: Boolean, nowElapsedMs: Long = System.nanoTime() / 1_000_000L) {
         if (!available || nowElapsedMs < 0L) return
         try { nativeSetBoardPresence(present, nowElapsedMs) }
@@ -871,6 +892,10 @@ internal object RustChessCore {
     ): IntArray
 
     @JvmStatic
+    private external fun nativeAcceptOverlayRevision(
+        generation: Long, frameSequence: Long, positionKey: String, blackOrientation: Boolean
+    ): Boolean
+    private external fun nativeResetOverlayRevision()
     private external fun nativeSetBoardPresence(present: Boolean, nowElapsedMs: Long)
     private external fun nativeStartUnclearProtection(nowElapsedMs: Long): Int
 
