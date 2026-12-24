@@ -1138,9 +1138,18 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateB
     let (w,h)=(width as usize,height as usize);
     let expected=match w.checked_mul(h) {Some(n) if n<=32_000_000=>n,_=>return std::ptr::null_mut()};
     if (env.get_array_length(&pixels).unwrap_or(-1) as usize) < expected {return std::ptr::null_mut();}
-    let mut raw=vec![0i32;expected];
-    if env.get_int_array_region(&pixels,0,&mut raw).is_err(){return std::ptr::null_mut();}
-    let result=locate_board_rust(&raw,w,h);
+    // Capture is serialized by the Android vision worker. Reuse the native frame
+    // allocation as well as the Kotlin Bitmap pixel buffer to avoid per-frame Vec churn.
+    static FRAME_BUFFER: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
+    let frame_lock = FRAME_BUFFER.get_or_init(|| Mutex::new(Vec::new()));
+    let result = {
+        let mut raw = frame_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        raw.resize(expected, 0);
+        if env.get_int_array_region(&pixels, 0, &mut raw[..expected]).is_err() {
+            return std::ptr::null_mut();
+        }
+        locate_board_rust(&raw[..expected], w, h)
+    };
     let values:Vec<jint>=match result {
         Some((x,y,size,confidence))=>vec![x as jint,y as jint,size as jint,confidence.to_bits() as i32],
         None=>Vec::new(),
@@ -2191,13 +2200,24 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeExtract
     env:JNIEnv<'_>,_class:JClass,canonical:JIntArray,arrow_mask:JBooleanArray
 )->jfloatArray {
     if (env.get_array_length(&canonical).unwrap_or(-1) as usize)!=384*384{return std::ptr::null_mut();}
-    let mut pixels=vec![0i32;384*384];
-    if env.get_int_array_region(&canonical,0,&mut pixels).is_err(){return std::ptr::null_mut();}
     let mask_len=env.get_array_length(&arrow_mask).unwrap_or(-1);
-    if mask_len!=0&&mask_len as usize!=pixels.len(){return std::ptr::null_mut();}
-    let mut mask=vec![0u8;mask_len.max(0) as usize];
-    if !mask.is_empty()&&env.get_boolean_array_region(&arrow_mask,0,&mut mask).is_err(){return std::ptr::null_mut();}
-    let Some(result)=extract_all_signatures_rust(&pixels,&mask) else{return std::ptr::null_mut();};
+    if mask_len!=0&&mask_len as usize!=384*384{return std::ptr::null_mut();}
+    // Signature extraction is serialized with recognition. Keep reusable JNI input
+    // buffers so the 384x384 canonical frame and optional arrow mask do not allocate
+    // fresh vectors on every live update.
+    static SIGNATURE_INPUT: OnceLock<Mutex<(Vec<i32>, Vec<u8>)>> = OnceLock::new();
+    let input_lock = SIGNATURE_INPUT.get_or_init(|| Mutex::new((Vec::new(), Vec::new())));
+    let result = {
+        let mut input = input_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        input.0.resize(384*384, 0);
+        input.1.resize(mask_len.max(0) as usize, 0);
+        if env.get_int_array_region(&canonical,0,&mut input.0).is_err() ||
+            (!input.1.is_empty()&&env.get_boolean_array_region(&arrow_mask,0,&mut input.1).is_err()) {
+            return std::ptr::null_mut();
+        }
+        let Some(result)=extract_all_signatures_rust(&input.0,&input.1) else{return std::ptr::null_mut();};
+        result
+    };
     let out=match env.new_float_array(result.len() as i32){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
     if env.set_float_array_region(&out,0,&result).is_err(){return std::ptr::null_mut();}
     out.into_raw()
