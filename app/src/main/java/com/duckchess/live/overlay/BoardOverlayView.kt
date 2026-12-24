@@ -148,9 +148,19 @@ class BoardOverlayView(context: Context) : View(context) {
         }
         val cachedCoordinates = FloatArray(nextSuggestions.size * 4) { Float.NaN }
         if (squarePairs.isNotEmpty()) {
-            RustChessCore.overlayArrowCoordinates(squarePairs.toIntArray(), nextOrientation == "black")?.let { native ->
+            val pairs = squarePairs.toIntArray()
+            val fallback = OverlayArrowGeometry.normalizedCoordinates(pairs, nextOrientation)
+            if (fallback != null) {
                 validIndices.forEachIndexed { pairIndex, suggestionIndex ->
-                    native.copyInto(cachedCoordinates, suggestionIndex * 4, pairIndex * 4, pairIndex * 4 + 4)
+                    fallback.copyInto(cachedCoordinates, suggestionIndex * 4, pairIndex * 4, pairIndex * 4 + 4)
+                }
+                // Rust remains the fast geometry path, but never publish coordinates that
+                // disagree with the canonical board-orientation mapping used by the view.
+                val native = RustChessCore.overlayArrowCoordinates(pairs, nextOrientation == "black")
+                if (native != null && OverlayArrowGeometry.nativeMatchesFallback(native, fallback)) {
+                    validIndices.forEachIndexed { pairIndex, suggestionIndex ->
+                        native.copyInto(cachedCoordinates, suggestionIndex * 4, pairIndex * 4, pairIndex * 4 + 4)
+                    }
                 }
             }
         }
