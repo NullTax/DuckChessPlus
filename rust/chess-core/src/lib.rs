@@ -468,7 +468,12 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeStartUn
         live_intelligence::UnclearEntryDecision::Started => live_intelligence::record_unclear_start(),
         live_intelligence::UnclearEntryDecision::AlreadyActive => {}
     }
-    unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner()).start(now_elapsed_ms)
+    let result = unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner()).start(now_elapsed_ms);
+    if result == 3 {
+        live_intelligence::unclear_activation_force_timeout();
+        live_intelligence::record_unclear_timeout();
+    }
+    result
 }
 
 #[no_mangle]
@@ -487,10 +492,13 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeObserve
     );
     let waiting_for_clear = unclear_protection_state()
         .lock().unwrap_or_else(|p| p.into_inner()).waiting_for_clear;
+    if !board_present {
+        return if waiting_for_clear { 4 } else { 1 };
+    }
     let gate_confirmed = live_intelligence::observe_unclear_activation_gate(
         frame_sequence.max(0) as u64,
         now_elapsed_ms,
-        board_present,
+        true,
         &trusted,
         &observed,
         u8::from(black_orientation == JNI_TRUE),
@@ -500,10 +508,10 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeObserve
     let result = unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner())
         .observe(frame_sequence, now_elapsed_ms, &trusted, &observed, black_orientation == JNI_TRUE, confidence, &squares);
     if result == 3 {
+        live_intelligence::unclear_activation_force_timeout();
         live_intelligence::record_unclear_timeout();
     }
-    // Keep the independent entry gate's consensus in lockstep with the authoritative
-    // eight-second verifier. Its result is diagnostic; the established verifier owns commit.
+    // The independent gate mirrors the established verifier's three-frame consensus.
     let _ = gate_confirmed;
     result
 }
