@@ -6,6 +6,53 @@ use std::sync::{Mutex, OnceLock};
 
 mod duck_fusion;
 mod wireless_adb;
+mod board_finder;
+mod fen;
+mod imaging;
+mod recognizer;
+mod slicer;
+
+mod chesstal {
+    pub use crate::board_finder::Grid;
+    pub use crate::fen::FenFields;
+    pub use crate::imaging::Image;
+    pub use crate::recognizer::{PieceRecognizer, RecognizerError};
+    pub use crate::slicer::{Level, SlicedBoard, slice_board};
+    use std::path::Path;
+
+    #[derive(Debug)]
+    pub enum ScanError { Image(image::ImageError), Recognizer(RecognizerError) }
+    impl std::fmt::Display for ScanError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self { Self::Image(e) => write!(f, "image: {e}"), Self::Recognizer(e) => write!(f, "{e}") }
+        }
+    }
+    impl std::error::Error for ScanError {}
+    impl From<image::ImageError> for ScanError { fn from(e: image::ImageError) -> Self { Self::Image(e) } }
+    impl From<RecognizerError> for ScanError { fn from(e: RecognizerError) -> Self { Self::Recognizer(e) } }
+
+    #[derive(Clone, Debug)]
+    pub struct Scan {
+        pub squares: Vec<Option<char>>, pub grid: Grid, pub level: Level, pub score: f64,
+        pub square_confidences: Vec<f32>, pub square_margins: Vec<f32>,
+    }
+    impl Scan {
+        pub fn position(&self) -> String { crate::fen::position(&self.squares) }
+        pub fn fen(&self, fields: &FenFields) -> String { crate::fen::full(&self.squares, fields) }
+    }
+    pub fn scan_image(img: &image::DynamicImage, recognizer: &PieceRecognizer) -> Result<Scan, ScanError> {
+        let board = slice_board(&Image::from_dynamic(img));
+        let classified = recognizer.classify_board_with_confidence(&board.squares)?;
+        let squares = classified.iter().map(|(piece, _, _)| *piece).collect();
+        let square_confidences = classified.iter().map(|(_, confidence, _)| *confidence).collect();
+        let square_margins = classified.iter().map(|(_, _, margin)| *margin).collect();
+        Ok(Scan { squares, grid: board.grid, level: board.level, score: board.score, square_confidences, square_margins })
+    }
+    pub fn scan_path(path: impl AsRef<Path>, recognizer: &PieceRecognizer) -> Result<Scan, ScanError> {
+        scan_image(&image::open(path)?, recognizer)
+    }
+}
+
 
 mod chesstal_bridge {
 use image::{DynamicImage, RgbaImage};
@@ -14,7 +61,7 @@ use jni::sys::{jboolean, jint, jstring};
 use jni::JNIEnv;
 use std::sync::{Mutex, OnceLock};
 
-static RECOGNIZER: OnceLock<Result<Mutex<chesstal::PieceRecognizer>, String>> = OnceLock::new();
+static RECOGNIZER: OnceLock<Result<Mutex<crate::chesstal::PieceRecognizer>, String>> = OnceLock::new();
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeChessTalScan(
@@ -35,7 +82,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeChessTa
     }
 
     let recognizer = RECOGNIZER.get_or_init(|| {
-        chesstal::PieceRecognizer::with_threads(1)
+        crate::chesstal::PieceRecognizer::with_threads(1)
             .map(Mutex::new)
             .map_err(|error| error.to_string())
     });
@@ -65,7 +112,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeChessTa
     };
 
     let Ok(recognizer) = recognizer.lock() else { return std::ptr::null_mut(); };
-    let Ok(scan) = chesstal::scan_image(&DynamicImage::ImageRgba8(image), &recognizer) else {
+    let Ok(scan) = crate::chesstal::scan_image(&DynamicImage::ImageRgba8(image), &recognizer) else {
         return std::ptr::null_mut();
     };
     let confidence = scan.square_confidences.iter().map(|value| format!("{value:.4}")).collect::<Vec<_>>().join(",");

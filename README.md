@@ -9,13 +9,24 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.12-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.13-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v3.13
+
+### Changes
+- **Single Rust core crate:** Merged ChessTal-RS board finding, image processing, FEN generation, grid slicing, and ONNX recognition into `rust/chess-core`. The separate `rust/chesstal` Cargo package and path dependency are removed.
+- The native library remains `libduckchess_core.so`; JNI entry-point names and Kotlin-facing signatures are unchanged.
+
+### Improvements
+- The pinned ChessTal ONNX model is still downloaded at build time and verified by exact size and Git blob SHA-1 before being embedded. Its class map and MIT license are retained in the unified crate.
+- DuckFusion thresholds, three-frame confirmation, arrow-mask handling, Kotlin fallbacks, and Stockfish resource profiles are unchanged.
+- Recognition modules remain organized as separate Rust modules instead of being flattened into the core `lib.rs`.
 
 ## v3.12
 

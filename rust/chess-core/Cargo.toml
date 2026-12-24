@@ -2,6 +2,7 @@
 name = "duckchess-core"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.91"
 
 [lib]
 name = "duckchess_core"
@@ -9,7 +10,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 jni = "0.21"
-chesstal = { path = "../chesstal", default-features = false }
+serde_json = "1.0.154"
+tract-onnx = { version = "0.23.11", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 libadb = { version = "0.10.0", default-features = false, features = ["tokio", "pairing", "host-keys"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
+
+[build-dependencies]
+sha1 = "0.10"
