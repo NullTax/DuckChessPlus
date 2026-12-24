@@ -2074,7 +2074,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 trustedBoard = trackedPosition.board,
                 observedBoard = stableObservedPosition.board,
                 blackOrientation = vision.orientation == "black",
-                confidence = rec.confidence
+                confidence = rec.confidence,
+                squareConfidences = rec.squareConfidences
             )
         } else {
             RustChessCore.UNCLEAR_IDLE
