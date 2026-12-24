@@ -7,6 +7,7 @@ use libadb::shell::v2;
 use libadb::transport::tls::MaybeTls;
 use libadb::{Connection, ConnectionConfig, Feature, HostBanner, TlsClientConfig, TlsIdentity, TokioTcp};
 use std::future::Future;
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::runtime::Builder;
 
@@ -125,6 +126,10 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbPair
         return std::ptr::null_mut();
     }
     let host: String = match env.get_string(&host) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    if host != "127.0.0.1" {
+        return env.new_string("ERR:only local ADB pairing is supported")
+            .map_or(std::ptr::null_mut(), |value| value.into_raw());
+    }
     let code: String = match env.get_string(&code) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
     let key_der = match env.convert_byte_array(&key_der) { Ok(value) => value, Err(_) => return std::ptr::null_mut() };
     if !code.bytes().all(|value| value.is_ascii_digit()) || code.len() != 6 {
@@ -137,6 +142,27 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbPair
         Err(error) => format!("ERR:{error}"),
     };
     env.new_string(message).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+async fn start_helper_with_pairing_retry(
+    host: String,
+    port: u16,
+    key_der: Vec<u8>,
+    command: String,
+) -> Result<String, String> {
+    let mut last_error = String::from("ADB helper launch did not complete");
+    for attempt in 0..4u64 {
+        match shell_impl(host.clone(), port, key_der.clone(), command.clone()).await {
+            Ok(output) => return Ok(output),
+            Err(error) => {
+                last_error = error;
+                if attempt < 3 {
+                    tokio::time::sleep(Duration::from_millis(250 * (attempt + 1))).await;
+                }
+            }
+        }
+    }
+    Err(last_error)
 }
 
 fn shell_quote(value: &str) -> String {
@@ -216,10 +242,67 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbStar
         Err(error) => return env.new_string(format!("ERR:{error}"))
             .map_or(std::ptr::null_mut(), |value| value.into_raw()),
     };
-    let result = runtime_block_on(shell_impl(host, port as u16, key_der, command));
+    // The pairing server sends its final response before the key is necessarily
+    // visible to the TLS server. Retry short TLS handshakes during that hand-off.
+    let result = runtime_block_on(start_helper_with_pairing_retry(host, port as u16, key_der, command));
     let message = match result {
         Ok(output) => output,
         Err(error) => format!("ERR:{error}"),
     };
     env.new_string(message).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APK: &str = "/data/app/~~ExampleToken==/com.duckchess.plus-AbCdEf/base.apk";
+    const STATUS: &str = "/data/local/tmp/duckchessplus_com_duckchess_plus_Ab12cd34.status";
+    const LOG: &str = "/data/local/tmp/duckchessplus_com_duckchess_plus_Ab12cd34.log";
+    const TOKEN: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHJKLMN";
+
+    #[test]
+    fn builds_only_the_fixed_detached_helper_command() {
+        let command = build_helper_command(APK, 12345, STATUS, LOG, TOKEN).unwrap();
+        assert!(command.contains("app_process /system/bin"));
+        assert!(command.contains("com.duckchess.live.debug.DetachedHelper 12345"));
+        assert!(command.contains("duckchessplus_debug_helper"));
+        assert!(!command.contains("exec "));
+    }
+
+    #[test]
+    fn rejects_apk_shell_injection() {
+        assert!(build_helper_command(
+            "/data/app/base.apk; id",
+            12345,
+            STATUS,
+            LOG,
+            TOKEN
+        ).is_err());
+    }
+
+    #[test]
+    fn rejects_status_path_traversal_and_mismatched_log_paths() {
+        assert!(build_helper_command(
+            APK,
+            12345,
+            "/data/local/tmp/duckchessplus_../victim.status",
+            LOG,
+            TOKEN
+        ).is_err());
+        assert!(build_helper_command(
+            APK,
+            12345,
+            STATUS,
+            "/data/local/tmp/duckchessplus_other.log",
+            TOKEN
+        ).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_app_pid_and_non_random_token() {
+        assert!(build_helper_command(APK, 1, STATUS, LOG, TOKEN).is_err());
+        assert!(build_helper_command(APK, 12345, STATUS, LOG, "not-a-token").is_err());
+    }
 }

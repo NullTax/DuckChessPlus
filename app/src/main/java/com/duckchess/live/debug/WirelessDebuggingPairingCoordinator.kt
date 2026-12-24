@@ -31,15 +31,7 @@ internal object WirelessDebuggingPairingCoordinator {
         try {
             val text = StringBuilder()
             collectText(root, text, 0)
-            val content = text.toString()
-            val lower = content.lowercase()
-            val pairingScreen = lower.contains("pairing code") &&
-                (lower.contains("wireless debugging") || lower.contains("pair device") ||
-                    lower.contains("pair with device"))
-            if (!pairingScreen) return
-
-            val match = Regex("(?<!\\d)(\\d{3})[-\\s]?(\\d{3})(?!\\d)").find(content) ?: return
-            val code = match.groupValues[1] + match.groupValues[2]
+            val code = parsePairingCode(text.toString()) ?: return
             if (!active.compareAndSet(true, false)) return
             val receiver = callback
             callback = null
@@ -48,6 +40,16 @@ internal object WirelessDebuggingPairingCoordinator {
         } finally {
             try { root.recycle() } catch (_: Throwable) {}
         }
+    }
+
+    internal fun parsePairingCode(content: String): String? {
+        val lower = content.lowercase()
+        val pairingScreen = lower.contains("pairing code") &&
+            (lower.contains("wireless debugging") || lower.contains("pair device") ||
+                lower.contains("pair with device"))
+        if (!pairingScreen) return null
+        val match = Regex("(?<!\\d)(\\d{3})[-\\s]?(\\d{3})(?!\\d)").find(content) ?: return null
+        return match.groupValues[1] + match.groupValues[2]
     }
 
     private fun collectText(node: AccessibilityNodeInfo, output: StringBuilder, depth: Int) {
