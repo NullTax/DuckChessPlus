@@ -1156,8 +1156,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 nextDelay = idleDelay.coerceIn(80L, LiveFramePacing.IDLE_PROBE_INTERVAL_MS)
                 return
             }
-            if (!hasValidBoardSync && !pendingSync) lastIdleProbeAtMs = now
-
             if (liveReconciliationWatchdog.isActive && hasValidBoardSync && !pendingSync &&
                 !modalOccludedActive && boardOcclusionSinceMs <= 0L
             ) {
@@ -1184,6 +1182,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     return
                 }
                 deepIdleBoardCandidate = BoardPresenceSentinel.mightContainBoard(idleImage)
+                // Advance the one-second deadline only after a real capture frame was sampled.
+                // If ImageReader is empty, leave the probe due so its next callback can wake us.
+                lastIdleProbeAtMs = now
+                RustChessCore.markIdleProbeCompleted()
                 if (!deepIdleBoardCandidate) {
                     try { idleImage.close() } catch (_: Throwable) { }
                     img = null
