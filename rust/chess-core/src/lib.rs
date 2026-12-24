@@ -1207,9 +1207,14 @@ impl UnclearProtectionState {
             self.candidate_count = 1;
         }
         if self.candidate_count >= 3 {
+            // Successful verification is not a timeout cooldown. The caller may
+            // immediately reconcile a genuinely changed position, so retaining the
+            // pre-verification trusted board here would make every later frame wait
+            // forever for the old position to reappear.
             self.active = false;
-            self.waiting_for_clear = true;
+            self.waiting_for_clear = false;
             self.started_at_ms = 0;
+            self.last_sequence = sequence;
             self.candidate_board.clear();
             self.candidate_count = 0;
             return 2;
@@ -1236,11 +1241,10 @@ mod unclear_protection_tests {
         assert_eq!(state.observe(1, 140, START_BOARD, START_BOARD, false, 0.99, &squares), -2);
         assert_eq!(state.observe(2, 160, START_BOARD, START_BOARD, false, 0.99, &squares), 1);
         assert_eq!(state.observe(3, 180, START_BOARD, START_BOARD, false, 0.99, &squares), 2);
-        assert_eq!(state.start(200), 4);
-        assert_eq!(state.observe(4, 220, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
-        assert_eq!(state.observe(5, 240, START_BOARD, START_BOARD, false, 0.99, &squares), 4);
-        assert_eq!(state.observe(6, 260, START_BOARD, START_BOARD, false, 0.99, &squares), 0);
-        assert_eq!(state.start(280), 1);
+        // A successful verification immediately returns ownership to normal live
+        // reconciliation; the old trusted board must not remain a cooldown target.
+        assert_eq!(state.start(200), 1);
+        assert_eq!(state.observe(4, 220, START_BOARD, START_BOARD, false, 0.99, &squares), 1);
     }
 
     #[test]
