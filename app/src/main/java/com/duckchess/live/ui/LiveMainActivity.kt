@@ -648,7 +648,8 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                 snapshot.phase == DebuggingPhase.HELPER_RUNNING -> "Connected · helper running\n${snapshot.message}"
                 snapshot.phase == DebuggingPhase.DISCOVERING_CONNECT ||
                     snapshot.phase == DebuggingPhase.STARTING_HELPER -> "Connecting…\n${snapshot.message}"
-                snapshot.message.contains("Wireless Debugging is unavailable", ignoreCase = true) ->
+                (snapshot.message.contains("Wireless Debugging is unavailable", ignoreCase = true) ||
+                    snapshot.message.contains("Wireless Debugging is off", ignoreCase = true)) ->
                     "Wireless Debugging is off or unavailable\nEnable it in Developer Options. DuckChess+ will reconnect automatically."
                 else -> "${snapshot.phase}\n${snapshot.message}"
             }
@@ -669,7 +670,8 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                 snapshot.phase == DebuggingPhase.HELPER_RUNNING -> "Verify Connection"
                 snapshot.phase == DebuggingPhase.DISCOVERING_CONNECT ||
                     snapshot.phase == DebuggingPhase.STARTING_HELPER -> "Connecting…"
-                snapshot.message.contains("Wireless Debugging is unavailable", ignoreCase = true) ->
+                (snapshot.message.contains("Wireless Debugging is unavailable", ignoreCase = true) ||
+                    snapshot.message.contains("Wireless Debugging is off", ignoreCase = true)) ->
                     "Open Developer Options"
                 else -> "Retry Connection"
             }
