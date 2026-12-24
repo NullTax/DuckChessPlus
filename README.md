@@ -31,7 +31,7 @@ The universal release package is approximately **100 MB** when it includes the p
 
 ## New in v3.9
 
-- **Stable trusted-arrow hand-off:** the last accepted arrow snapshot remains displayed while a confirmed board position waits for its matching Stockfish update. A fresh analysis replaces the prior snapshot in one UI update instead of clearing the arrows first.
+- **Stable trusted-arrow hand-off:** the last accepted arrow snapshot remains displayed in both the in-app board and floating overlay while a confirmed board position waits for its matching Stockfish update. A fresh analysis replaces the prior snapshot in one UI update instead of clearing the arrows first.
 - **Unclear Protection session wake-up:** the compositor is nudged once when a verification session starts, not repeatedly for every frame received during the same active session.
 - **Coalesced recovery sync:** duplicate automatic clean-sync requests share one pending capture baseline. A manual sync can still upgrade an in-progress automatic request.
 
@@ -45,6 +45,7 @@ The universal release package is approximately **100 MB** when it includes the p
 - **Unclear Protection OFF boundary:** disabling the setting immediately clears the active Rust verification session, cancels its recovery watchdog state, and removes pending arrow-unsuppression callbacks. The unresolved-frame path no longer suppresses arrows before checking the setting.
 - **Repeated verification refreshes:** active verification requests a compositor wake only on the transition into a session. Repeated active frames no longer trigger a refresh loop or repeatedly re-render the activation status.
 - **Automatic sync flicker:** duplicate automatic sync requests no longer reset the post-request frame baseline or queue repeated hide/show cycles.
+- **Successful verification re-arm:** Rust no longer enters the timeout-only trusted-board cooldown after a successful three-frame verification. This prevents a changed, verified position from being stuck waiting for the old board to return.
 - **Transient arrow blanking:** invalid, pending, stale, and otherwise uncertain frames retain the last trusted arrows. The renderer no longer blanks them just because one frame is inconclusive.
 
 ## Improvements in v3.9
