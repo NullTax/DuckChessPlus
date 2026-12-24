@@ -363,6 +363,35 @@ internal object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    /**
+     * Evaluates orientation using Rust's occupancy, LAB army, pawn-placement and back-rank pass.
+     * Returns null when native execution is unavailable so Kotlin can run the exact fallback.
+     */
+    fun evaluateOrientationEvidence(
+        signaturesFlat: FloatArray,
+        occupancyScores: FloatArray,
+        fillLabs: FloatArray,
+        prototypeClasses: IntArray,
+        prototypeCounts: IntArray,
+        prototypeData: FloatArray,
+        calibratedWhiteL: Float,
+        calibratedBlackL: Float
+    ): Float? {
+        if (!available || signaturesFlat.size != 64 * 2592 ||
+            occupancyScores.size != 64 || fillLabs.size != 192 ||
+            prototypeClasses.size != 13 || prototypeCounts.size != 13 ||
+            prototypeCounts.any { it !in 0..8 } ||
+            prototypeData.size != 13 * 8 * 2592) return null
+        return try {
+            nativeEvaluateOrientationEvidence(
+                signaturesFlat, occupancyScores, fillLabs, prototypeClasses, prototypeCounts,
+                prototypeData, calibratedWhiteL, calibratedBlackL
+            ).firstOrNull()?.takeIf { it.isFinite() }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     /** Scores every square against a theme's flattened prototype bank in Rust. */
     fun scoreThemeProfile(signaturesFlat: FloatArray, prototypeData: FloatArray): Float? {
         if (!available || signaturesFlat.size != 64 * 2592 ||
@@ -799,6 +828,18 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeResetLiveObservationGate()
+
+    @JvmStatic
+    private external fun nativeEvaluateOrientationEvidence(
+        signatures: FloatArray,
+        occupancyScores: FloatArray,
+        fillLabs: FloatArray,
+        prototypeClasses: IntArray,
+        prototypeCounts: IntArray,
+        prototypeData: FloatArray,
+        calibratedWhiteL: Float,
+        calibratedBlackL: Float
+    ): FloatArray
 
     @JvmStatic
     private external fun nativeScoreThemeProfile(

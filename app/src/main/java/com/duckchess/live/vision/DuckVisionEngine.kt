@@ -293,7 +293,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             calibratedWhiteL = bestUser.whiteL
             calibratedBlackL = bestUser.blackL
             if (!keepOrientation) {
-                val inferredOri = inferMidGameOrientation(canonicalPixels, sigs, arrowMask)
+                val inferredOri = inferMidGameOrientation(canonicalPixels, sigs, arrowMask, packedSignatures)
                 orientation = inferredOri ?: bestUser.orientation
             }
             return true
@@ -348,7 +348,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             else -> null
         }
 
-        val directMidOri = inferMidGameOrientationFromFeatures(sigs, features)
+        val directMidOri = inferMidGameOrientationFromFeatures(sigs, features, nativeBatch?.packed)
         val evidenceScore = evaluateOrientationEvidence(sigs, features, nativeBatch?.packed)
 
         val resolvedOri = when {
@@ -374,15 +374,17 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     private fun inferMidGameOrientation(
         canonicalPixels: IntArray,
         sigs: Array<FloatArray>,
-        arrowMask: BooleanArray?
+        arrowMask: BooleanArray?,
+        packedSignatures: FloatArray? = null
     ): String? {
         val features = extractBoardColorFeatures(canonicalPixels, sigs, arrowMask)
-        return inferMidGameOrientationFromFeatures(sigs, features)
+        return inferMidGameOrientationFromFeatures(sigs, features, packedSignatures)
     }
 
     private fun inferMidGameOrientationFromFeatures(
         sigs: Array<FloatArray>,
-        features: ColorFeatures
+        features: ColorFeatures,
+        packedSignatures: FloatArray? = null
     ): String? {
         val order = (0 until 64).sortedByDescending { features.occScores[it] }
         var bestK = 0
@@ -419,7 +421,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
 
         // Fallback when |whiteBottomScore| < 3 or bestRatio < 1.85f:
         // combine LAB army row balance with prototype-classified Pawn & back-rank King/Rook asymmetry
-        val combined = evaluateOrientationEvidence(sigs, features)
+        val combined = evaluateOrientationEvidence(sigs, features, packedSignatures)
         return when {
             combined >= 2.0f -> "white"
             combined <= -2.0f -> "black"
@@ -432,6 +434,38 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         features: ColorFeatures,
         packedSignatures: FloatArray? = null
     ): Float {
+        val protos = resolvePrototypesForSigs(sigs, packedSignatures) ?: universalPriors
+        val orderedClasses = protos.keys.sorted()
+        val prototypeClasses = IntArray(MAX_PROTO_CLASSES)
+        val prototypeCounts = IntArray(MAX_PROTO_CLASSES)
+        val prototypeData = FloatArray(MAX_PROTO_CLASSES * MAX_PROTOS_PER_CLASS * 2 * SIG_AREA)
+        for ((classIndex, piece) in orderedClasses.withIndex()) {
+            if (classIndex >= MAX_PROTO_CLASSES) break
+            prototypeClasses[classIndex] = piece.code
+            val vectors = protos[piece].orEmpty().take(MAX_PROTOS_PER_CLASS)
+            prototypeCounts[classIndex] = vectors.size
+            for ((prototypeIndex, vector) in vectors.withIndex()) {
+                if (vector.size != 2 * SIG_AREA) continue
+                vector.copyInto(
+                    prototypeData,
+                    (classIndex * MAX_PROTOS_PER_CLASS + prototypeIndex) * 2 * SIG_AREA
+                )
+            }
+        }
+        if (packedSignatures != null) {
+            RustChessCore.evaluateOrientationEvidence(
+                signaturesFlat = packedSignatures,
+                occupancyScores = features.occScores,
+                fillLabs = features.fillLabs,
+                prototypeClasses = prototypeClasses,
+                prototypeCounts = prototypeCounts,
+                prototypeData = prototypeData,
+                calibratedWhiteL = calibratedWhiteL,
+                calibratedBlackL = calibratedBlackL
+            )?.let { return it }
+        }
+
+        // Compatibility implementation when native code/signature batch is unavailable.
         val order = (0 until 64).sortedByDescending { features.occScores[it] }
         var bestK = 0
         var bestRatio = 0f
@@ -491,7 +525,6 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             }
         }
 
-        val protos = resolvePrototypesForSigs(sigs, packedSignatures) ?: universalPriors
         val allClasses = protos.keys.toList()
         val whiteClasses = allClasses.filter { it != '.' && it.isUpperCase() }
         val blackClasses = allClasses.filter { it != '.' && it.isLowerCase() }

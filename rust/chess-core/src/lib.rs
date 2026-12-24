@@ -4699,3 +4699,284 @@ mod theme_profile_scoring_tests {
         assert_eq!(score_theme_profile_rust(&[0.0;64*2592], &[0.0;2591]), None);
     }
 }
+
+
+// Orientation fallback scoring used by DuckVisionEngine. Preserve the Kotlin thresholds
+// and score weights: occupancy cutoffs, LAB army row balance, pawn distribution,
+// and back-rank King/Rook/Queen/Bishop/Knight asymmetry.
+fn evaluate_orientation_evidence_rust(
+    signatures: &[f32],
+    occupancy_scores: &[f32],
+    fill_labs: &[f32],
+    class_codes: &[i32],
+    counts: &[i32],
+    prototypes: &[f32],
+    calibrated_white_l: f32,
+    calibrated_black_l: f32,
+) -> Option<f32> {
+    const SIG_LEN: usize = 2592;
+    const CLASS_COUNT: usize = 13;
+    const MAX_PER_CLASS: usize = 8;
+    if signatures.len() != 64 * SIG_LEN ||
+        occupancy_scores.len() != 64 || fill_labs.len() != 192 ||
+        class_codes.len() != CLASS_COUNT || counts.len() != CLASS_COUNT ||
+        prototypes.len() != CLASS_COUNT * MAX_PER_CLASS * SIG_LEN ||
+        counts.iter().any(|count| *count < 0 || *count as usize > MAX_PER_CLASS) ||
+        occupancy_scores.iter().any(|value| !value.is_finite()) ||
+        fill_labs.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+
+    let mut order: Vec<usize> = (0..64).collect();
+    order.sort_by(|a, b| occupancy_scores[*b].total_cmp(&occupancy_scores[*a]));
+    let mut best_k = 0usize;
+    let mut best_ratio = 0.0f32;
+    for k in 2..=32 {
+        let occupied_min = occupancy_scores[order[k - 1]];
+        let empty_max = occupancy_scores[order[k]];
+        if occupied_min < 0.10 || empty_max > occupied_min * 0.56 { continue; }
+        let ratio = (occupied_min + 0.01) / (empty_max + 0.01);
+        if ratio > best_ratio {
+            best_ratio = ratio;
+            best_k = k;
+        }
+    }
+    if best_k < 2 || best_ratio < 1.85 {
+        best_k = 0;
+        best_ratio = 0.0;
+        for k in 2..=32 {
+            let occupied_min = occupancy_scores[order[k - 1]];
+            let empty_max = occupancy_scores[order[k]];
+            if occupied_min < 0.08 || empty_max > occupied_min * 0.72 { continue; }
+            let ratio = (occupied_min + 0.01) / (empty_max + 0.01);
+            if ratio > best_ratio {
+                best_ratio = ratio;
+                best_k = k;
+            }
+        }
+    }
+
+    let occupied_visual: Vec<usize> = if best_k >= 2 && best_ratio >= 1.38 {
+        order[..best_k].to_vec()
+    } else {
+        let active: Vec<usize> = order.iter().take(32)
+            .copied().filter(|&visual| occupancy_scores[visual] >= 0.11).collect();
+        if active.len() < 2 { return Some(0.0); }
+        active
+    };
+    let occupied_i32: Vec<i32> = occupied_visual.iter().map(|&visual| visual as i32).collect();
+    let army = classify_two_army_colors(
+        fill_labs, &occupied_i32, calibrated_white_l, calibrated_black_l
+    );
+    let has_army = occupied_visual.iter().all(|&visual| army[visual * 2] != 0.0);
+
+    let mut lab_row_score = 0.0f32;
+    if has_army {
+        for &visual in &occupied_visual {
+            let row = visual / 8;
+            let is_white = army[visual * 2] > 0.0;
+            if row <= 1 {
+                lab_row_score += if is_white { -2.0 } else { 2.0 };
+            } else if row == 2 {
+                lab_row_score += if is_white { -1.0 } else { 1.0 };
+            } else if row == 5 {
+                lab_row_score += if is_white { 1.0 } else { -1.0 };
+            } else if row >= 6 {
+                lab_row_score += if is_white { 2.0 } else { -2.0 };
+            }
+        }
+    }
+
+    // class_codes are packed in Kotlin Char.sorted() order so strict '<' preserves
+    // the same first-class tie break as the prior Kotlin loop.
+    let all_classes: Vec<usize> = (0..CLASS_COUNT)
+        .filter(|&index| class_codes[index] != 0 && counts[index] > 0).collect();
+    let white_classes: Vec<usize> = all_classes.iter().copied()
+        .filter(|&index| {
+            let code = class_codes[index] as u8;
+            code != b'.' && code.is_ascii_uppercase()
+        }).collect();
+    let black_classes: Vec<usize> = all_classes.iter().copied()
+        .filter(|&index| (class_codes[index] as u8).is_ascii_lowercase()).collect();
+
+    let mut detected = [b'.'; 64];
+    let mut total_pawns = 0usize;
+    for &visual in &occupied_visual {
+        let pool = if has_army {
+            if army[visual * 2] > 0.0 { &white_classes } else { &black_classes }
+        } else {
+            &all_classes
+        };
+        let signature = &signatures[visual * SIG_LEN..(visual + 1) * SIG_LEN];
+        let mut best_piece = b'.';
+        let mut best_distance = f32::MAX;
+        for &class_index in pool {
+            let mut class_min = f32::MAX;
+            let base = class_index * MAX_PER_CLASS * SIG_LEN;
+            for prototype_index in 0..counts[class_index] as usize {
+                let start = base + prototype_index * SIG_LEN;
+                let distance = shift_search_mse_rust(
+                    signature, &prototypes[start..start + SIG_LEN]
+                );
+                if distance < class_min { class_min = distance; }
+                if class_min <= 0.008 { break; }
+            }
+            if class_min < best_distance {
+                best_distance = class_min;
+                best_piece = class_codes[class_index] as u8;
+            }
+        }
+        detected[visual] = best_piece;
+        if best_piece == b'P' || best_piece == b'p' { total_pawns += 1; }
+    }
+
+    let pawn_weight = if total_pawns <= 1 { 0.35f32 } else { 1.0 };
+    let mut pawn_score = 0.0f32;
+    let mut back_rank_score = 0.0f32;
+    for &visual in &occupied_visual {
+        let piece = detected[visual];
+        if piece == b'.' { continue; }
+        let row = visual / 8;
+        match piece {
+            b'P' => match row {
+                6 => pawn_score += 2.2 * pawn_weight,
+                4 | 5 => pawn_score += 1.15 * pawn_weight,
+                1 => pawn_score -= 2.2 * pawn_weight,
+                2 | 3 => pawn_score -= 1.15 * pawn_weight,
+                _ => {}
+            },
+            b'p' => match row {
+                1 => pawn_score += 2.2 * pawn_weight,
+                2 | 3 => pawn_score += 1.15 * pawn_weight,
+                6 => pawn_score -= 2.2 * pawn_weight,
+                4 | 5 => pawn_score -= 1.15 * pawn_weight,
+                _ => {}
+            },
+            b'K' | b'R' => {
+                if row == 7 { back_rank_score += 2.0; }
+                else if row == 0 { back_rank_score -= 2.0; }
+            }
+            b'k' | b'r' => {
+                if row == 0 { back_rank_score += 2.0; }
+                else if row == 7 { back_rank_score -= 2.0; }
+            }
+            b'Q' | b'B' | b'N' => {
+                if row == 7 { back_rank_score += 0.9; }
+                else if row == 0 { back_rank_score -= 0.9; }
+            }
+            b'q' | b'b' | b'n' => {
+                if row == 0 { back_rank_score += 0.9; }
+                else if row == 7 { back_rank_score -= 0.9; }
+            }
+            _ => {}
+        }
+    }
+    Some(lab_row_score * 0.65 + pawn_score + back_rank_score)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEvaluateOrientationEvidence(
+    mut env: JNIEnv<'_>, _class: JClass,
+    signatures: JFloatArray, occupancy_scores: JFloatArray, fill_labs: JFloatArray,
+    class_codes: JIntArray, counts: JIntArray, prototypes: JFloatArray,
+    calibrated_white_l: jfloat, calibrated_black_l: jfloat,
+) -> jfloatArray {
+    if env.get_array_length(&signatures).unwrap_or(-1) != 64 * 2592 ||
+        env.get_array_length(&occupancy_scores).unwrap_or(-1) != 64 ||
+        env.get_array_length(&fill_labs).unwrap_or(-1) != 192 ||
+        env.get_array_length(&class_codes).unwrap_or(-1) != 13 ||
+        env.get_array_length(&counts).unwrap_or(-1) != 13 ||
+        env.get_array_length(&prototypes).unwrap_or(-1) != 13 * 8 * 2592 {
+        return std::ptr::null_mut();
+    }
+    let mut sig = vec![0.0f32; 64 * 2592];
+    let mut occupancy = vec![0.0f32; 64];
+    let mut labs = vec![0.0f32; 192];
+    let mut codes = vec![0i32; 13];
+    let mut proto_counts = vec![0i32; 13];
+    let mut proto_data = vec![0.0f32; 13 * 8 * 2592];
+    if env.get_float_array_region(&signatures, 0, &mut sig).is_err() ||
+        env.get_float_array_region(&occupancy_scores, 0, &mut occupancy).is_err() ||
+        env.get_float_array_region(&fill_labs, 0, &mut labs).is_err() ||
+        env.get_int_array_region(&class_codes, 0, &mut codes).is_err() ||
+        env.get_int_array_region(&counts, 0, &mut proto_counts).is_err() ||
+        env.get_float_array_region(&prototypes, 0, &mut proto_data).is_err() {
+        return std::ptr::null_mut();
+    }
+    let Some(score) = evaluate_orientation_evidence_rust(
+        &sig, &occupancy, &labs, &codes, &proto_counts, &proto_data,
+        calibrated_white_l, calibrated_black_l,
+    ) else { return std::ptr::null_mut(); };
+    let output = match env.new_float_array(1) {
+        Ok(array) => array, Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_float_array_region(&output, 0, &[score]).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
+#[cfg(test)]
+mod orientation_evidence_tests {
+    use super::*;
+
+    fn sample_inputs(white_bottom: bool) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<i32>, Vec<i32>, Vec<f32>) {
+        let mut signatures = vec![0.2f32; 64 * 2592];
+        let mut occupancy = vec![0.02f32; 64];
+        let mut labs = vec![128.0f32; 192];
+        for visual in 0..64 {
+            let row = visual / 8;
+            let occupied = if white_bottom { row < 2 || row >= 6 } else { row < 2 || row >= 6 };
+            if occupied { occupancy[visual] = 0.92; }
+            let is_light_army = if white_bottom { row >= 6 } else { row < 2 };
+            labs[visual * 3] = if is_light_army { 220.0 } else { 40.0 };
+            labs[visual * 3 + 1] = 128.0;
+            labs[visual * 3 + 2] = 128.0;
+            if !occupied { signatures[visual * 2592..(visual + 1) * 2592].fill(0.8); }
+        }
+        let mut codes = vec![0i32; 13];
+        let mut counts = vec![0i32; 13];
+        let prototypes = vec![0.2f32; 13 * 8 * 2592];
+        for (index, piece) in RECOGNITION_CLASSES.iter().enumerate() {
+            codes[index] = *piece as i32;
+            if *piece != b'.' { counts[index] = 1; }
+        }
+        (signatures, occupancy, labs, codes, counts, prototypes)
+    }
+
+    #[test]
+    fn orientation_score_prefers_white_at_bottom_for_white_bottom_armies() {
+        let (sig, occ, labs, codes, counts, protos) = sample_inputs(true);
+        let score = evaluate_orientation_evidence_rust(
+            &sig, &occ, &labs, &codes, &counts, &protos, f32::NAN, f32::NAN
+        ).unwrap();
+        assert!(score > 2.0, "expected positive White-at-bottom evidence, got {score}");
+    }
+
+    #[test]
+    fn orientation_score_reverses_for_black_at_bottom_armies() {
+        let (sig, occ, mut labs, codes, counts, protos) = sample_inputs(false);
+        // Black pieces are bright on the bottom two rows, White bright on the top two.
+        for visual in 0..64 {
+            let row = visual / 8;
+            labs[visual * 3] = if row < 2 { 220.0 } else { 40.0 };
+        }
+        let score = evaluate_orientation_evidence_rust(
+            &sig, &occ, &labs, &codes, &counts, &protos, f32::NAN, f32::NAN
+        ).unwrap();
+        assert!(score < -2.0, "expected negative Black-at-bottom evidence, got {score}");
+    }
+
+    #[test]
+    fn orientation_score_returns_zero_for_no_occupied_squares() {
+        let sig = vec![0.2f32; 64 * 2592];
+        let occ = vec![0.02f32; 64];
+        let labs = vec![128.0f32; 192];
+        let codes = vec![0i32; 13];
+        let counts = vec![0i32; 13];
+        let protos = vec![0.0f32; 13 * 8 * 2592];
+        assert_eq!(evaluate_orientation_evidence_rust(
+            &sig, &occ, &labs, &codes, &counts, &protos, f32::NAN, f32::NAN
+        ), Some(0.0));
+    }
+}
