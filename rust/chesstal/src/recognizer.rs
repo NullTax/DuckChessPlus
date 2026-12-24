@@ -147,17 +147,21 @@ impl PieceRecognizer {
         let probs = out[0].to_plain_array_view::<f32>()?;
         let mut result = Vec::with_capacity(squares.len());
         for row in probs.outer_iter().take(squares.len()) {
-            let mut ranked: Vec<(usize, f32)> = row.iter().copied().enumerate()
-                .filter(|(_, value)| value.is_finite()).collect();
-            ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-            if ranked.len() < 2 {
+            let (mut best_index, mut best, mut second) = (0usize, f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for (index, score) in row.iter().copied().enumerate() {
+                if !score.is_finite() { continue; }
+                if score > best {
+                    second = best;
+                    best = score;
+                    best_index = index;
+                } else if score > second {
+                    second = score;
+                }
+            }
+            if !best.is_finite() || !second.is_finite() {
                 return Err(RecognizerError("CNN returned fewer than two finite class scores".into()));
             }
-            result.push((
-                ranked[0].0,
-                ranked[0].1.clamp(0.0, 1.0),
-                (ranked[0].1 - ranked[1].1).clamp(0.0, 1.0),
-            ));
+            result.push((best_index, best.clamp(0.0, 1.0), (best - second).clamp(0.0, 1.0)));
         }
         Ok(result)
     }

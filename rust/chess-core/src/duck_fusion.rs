@@ -49,18 +49,25 @@ fn fuse(
         let changed = primary_piece != trusted[square];
 
         let evidence = if let Some((second, class_confidence, class_margin)) = secondary {
-            if second[square] != primary_piece { return None; }
+            if second[square] != primary_piece {
+                fused[square] = SquareEvidence::Unknown;
+                continue;
+            }
             if changed {
                 let fen_index = fen_index_for_board_square(square);
                 if confidences[visual_index] < 0.62 ||
                     class_confidence[fen_index] < 0.52 ||
                     class_margin[fen_index] < 0.08 {
-                    return None;
+                    fused[square] = SquareEvidence::Unknown;
+                    continue;
                 }
             }
             SquareEvidence::Agreed(primary_piece)
         } else {
-            if changed && confidences[visual_index] < 0.93 { return None; }
+            if changed && confidences[visual_index] < 0.93 {
+                fused[square] = SquareEvidence::Unknown;
+                continue;
+            }
             SquareEvidence::Agreed(primary_piece)
         };
         fused[square] = evidence;
@@ -181,11 +188,45 @@ mod tests {
     #[test]
     fn black_orientation_maps_visual_and_fen_confidence_indices() {
         let trusted = board(); let moved = changed_board();
-        let mut primary = [0.99f32; 64]; primary[3] = 0.90; primary[27] = 0.90;
+        let mut primary = [0.99f32; 64]; primary[11] = 0.90; primary[27] = 0.90;
         let (mut secondary, margins) = secondary_scores();
         secondary[52] = 0.88; secondary[36] = 0.91;
         assert!(fuse(&trusted, &moved, Some((&moved, &secondary, &margins)),
             &primary, 0.95, 1.2, true).is_some());
+    }
+
+    #[test]
+    fn capture_transition_checks_the_vacated_and_captured_squares() {
+        let mut trusted = board();
+        trusted[28] = b'p';
+        let mut moved = trusted.clone();
+        moved[12] = b'.';
+        moved[28] = b'P';
+        let mut primary = [0.99f32; 64];
+        primary[52] = 0.90;
+        primary[36] = 0.90;
+        let (mut secondary, margins) = secondary_scores();
+        secondary[52] = 0.88;
+        secondary[36] = 0.91;
+        assert!(fuse(&trusted, &moved, Some((&moved, &secondary, &margins)),
+            &primary, 0.95, 1.2, false).is_some());
+    }
+
+    #[test]
+    fn promotion_capture_requires_confident_empty_and_promoted_piece_squares() {
+        let mut trusted = board();
+        trusted[48] = b'P';
+        let mut moved = trusted.clone();
+        moved[48] = b'.';
+        moved[56] = b'Q';
+        let mut primary = [0.99f32; 64];
+        primary[8] = 0.90;
+        primary[0] = 0.90;
+        let (mut secondary, margins) = secondary_scores();
+        secondary[8] = 0.88;
+        secondary[0] = 0.91;
+        assert!(fuse(&trusted, &moved, Some((&moved, &secondary, &margins)),
+            &primary, 0.95, 1.2, false).is_some());
     }
 
     #[test]
