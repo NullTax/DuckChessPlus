@@ -1068,7 +1068,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val now = System.currentTimeMillis()
         // Coalesce automatic recovery requests. Repeated uncertain frames must not
         // restart the sync baseline or enqueue repeated overlay hide/show transitions.
-        if (pendingSync && !manualUserRequest) return
+        if (!LiveStabilityPolicy.shouldStartSync(pendingSync, manualUserRequest)) return
 
         val alreadyPending = pendingSync
         pendingSync = true
@@ -2437,7 +2437,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val newlyActive = !unclearProtectionActive
             unclearProtectionActive = true
             needsFollowUpCheck = true
-            if (newlyActive) requestCompositorNudge()
+            if (LiveStabilityPolicy.shouldWakeVerification(newlyActive)) requestCompositorNudge()
             return
         }
         if (unclearStatus == RustChessCore.UNCLEAR_TIMED_OUT) {
@@ -2899,7 +2899,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         // Keep the last trusted arrow snapshot visible during the hand-off from a
         // confirmed position to its first matching Stockfish update.
-        val transitionSuggestions = LiveArrowSnapshotPolicy.forPositionTransition(
+        val transitionSuggestions = LiveStabilityPolicy.arrowsForPositionTransition(
             currentSuggestions, emptyList(), hasValidBoardSync
         )
         currentSuggestions = transitionSuggestions
