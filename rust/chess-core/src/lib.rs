@@ -1542,12 +1542,12 @@ mod live_confirmation_policy_tests {
     }
 
     #[test]
-    fn clear_ordinary_move_uses_two_fresh_frames() {
+    fn clear_ordinary_move_requires_three_fresh_frames() {
         let (current, observed) = move_fixture();
         let confidences = vec![0.98f32; 64];
         let result = live_confirmation_requirements(&current, &observed, &confidences, 0.97, false).unwrap();
         assert_eq!(result.0, 2);
-        assert_eq!(result.2, 2);
+        assert_eq!(result.2, 3);
     }
 
     #[test]
