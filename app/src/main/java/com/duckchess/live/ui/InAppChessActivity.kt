@@ -77,6 +77,7 @@ import com.duckchess.live.overlay.BoardOverlayView
 import com.duckchess.live.overlay.FloatingHudView
 import com.duckchess.live.security.UrlSecurityValidator
 import com.duckchess.live.security.WebSessionCleaner
+import com.duckchess.live.service.LiveStabilityPolicy
 import com.duckchess.live.service.ForceSyncConsensus
 import com.duckchess.live.service.LiveAnalyzerService
 import com.duckchess.live.vision.BoardDetector
@@ -2170,13 +2171,18 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             if (k >= 0) ChessPosition.squareName(k) else null
         } else null
 
-        currentSuggestions = emptyList()
+        // Keep the last trusted arrows visible while the new position's first
+        // matching Stockfish result is being prepared. Replace them atomically.
+        val transitionSuggestions = LiveStabilityPolicy.arrowsForPositionTransition(
+            currentSuggestions, emptyList(), hasValidBoardSync
+        )
+        currentSuggestions = transitionSuggestions
 
         mainHandler.post {
             boardOverlayView.setBoardNormRect(norm)
             boardOverlayView.setArrowsSuppressed(false)
             boardOverlayView.updateDisplay(
-                suggestions = emptyList(),
+                suggestions = transitionSuggestions,
                 evaluation = LiveStateRepository.current.analysis?.evaluation,
                 orientation = vision.orientation,
                 showArrows = settingsStore.settings.showOverlayArrows,
