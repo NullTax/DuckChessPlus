@@ -267,7 +267,7 @@ mod unclear_protection_tests {
         assert_eq!(state.start(10), 1);
         let squares = [0.99f32; 64];
         assert_eq!(state.observe(1, 20, START_BOARD, START_BOARD, false, 0.70, &squares), 1);
-        assert_eq!(state.observe(2, 30, "................................................................", false, 0.99, &squares), 1);
+        assert_eq!(state.observe(2, 30, START_BOARD, "................................................................", false, 0.99, &squares), 1);
         let mut weak_square = squares;
         weak_square[37] = 0.20;
         assert_eq!(state.observe(3, 40, START_BOARD, START_BOARD, false, 0.99, &weak_square), 1);
