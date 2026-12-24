@@ -322,7 +322,7 @@ object WirelessDebuggingController {
                     val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
                     launch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     try { if (launch != null) context.startActivity(launch) } catch (_: Throwable) { }
-                    mainHandler.post { connectAndStartHelper() }
+                    mainHandler.post { retryConnection() }
                 } else {
                     publish(
                         phase = DebuggingPhase.ERROR,
