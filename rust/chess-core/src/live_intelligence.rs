@@ -274,6 +274,52 @@ impl OverlayRevisionLedger {
     }
 }
 
+fn overlay_revision_ledger() -> &'static Mutex<OverlayRevisionLedger> {
+    static LEDGER: OnceLock<Mutex<OverlayRevisionLedger>> = OnceLock::new();
+    LEDGER.get_or_init(|| Mutex::new(OverlayRevisionLedger::default()))
+}
+
+pub(crate) fn accept_overlay_revision(
+    generation: u64,
+    frame_sequence: u64,
+    position_key: &str,
+    black_orientation: bool,
+) -> bool {
+    overlay_revision_ledger()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .publish(OverlayRevision {
+            generation,
+            frame_sequence,
+            position_key: position_key.to_owned(),
+            orientation: u8::from(black_orientation),
+        })
+}
+
+pub(crate) fn overlay_revision_matches(
+    generation: u64,
+    frame_sequence: u64,
+    position_key: &str,
+    black_orientation: bool,
+) -> bool {
+    overlay_revision_ledger()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .matches_position(generation, position_key, u8::from(black_orientation))
+        && overlay_revision_ledger()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .current()
+            .is_some_and(|current| current.frame_sequence == frame_sequence)
+}
+
+pub(crate) fn invalidate_overlay_revision(generation: u64) {
+    overlay_revision_ledger()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .invalidate(generation);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UnclearEntryDecision {
     RejectedNoBoard,
