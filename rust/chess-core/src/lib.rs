@@ -132,7 +132,7 @@ impl UnclearProtectionState {
 
     fn start(&mut self, now_ms: i64) -> i32 {
         if now_ms < 0 { return 0; }
-        if self.waiting_for_clear { return 2; }
+        if self.waiting_for_clear { return 4; }
         if self.active && now_ms.saturating_sub(self.started_at_ms) >= Self::WINDOW_MS {
             self.active = false;
             self.waiting_for_clear = true;
@@ -226,7 +226,7 @@ mod unclear_protection_tests {
         let mut state = UnclearProtectionState::default();
         assert_eq!(state.start(100), 1);
         assert_eq!(state.start(8_100), 3);
-        assert_eq!(state.start(8_200), 2);
+        assert_eq!(state.start(8_200), 4);
         assert_eq!(state.observe(1, 8_300, START_BOARD, START_BOARD, false, 0.99), 0);
         assert_eq!(state.start(8_400), 1);
     }
