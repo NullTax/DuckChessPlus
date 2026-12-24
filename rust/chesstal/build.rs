@@ -36,5 +36,6 @@ fn main() {
         let _ = fs::remove_file(&temporary);
         panic!("ChessTal model download failed pinned Git blob SHA-1 or size verification");
     }
+    let _ = fs::remove_file(&model);
     fs::rename(&temporary, &model).expect("install verified ChessTal model");
 }
