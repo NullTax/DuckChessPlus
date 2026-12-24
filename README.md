@@ -20,7 +20,7 @@
 ## v3.10
 
 ### New
-- **Vision 4.0 foundation:** ChessTal-RS is included as a Rust path dependency. Its 13-class ONNX model is embedded at native compile time, so inference runs inside `libduckchess_core.so` rather than a separate Python process or runtime.
+- **Vision 4.0 foundation:** [ChessTal-RS](https://github.com/tuliovianna-lab/chesstal-rs) is included as a Rust path dependency under its MIT license. Its 13-class ONNX model is embedded at native compile time, so inference runs inside `libduckchess_core.so` rather than a separate Python process or runtime.
 - **Pinned model delivery:** the build downloads the upstream model from a fixed ChessTal-RS commit and verifies its Git blob SHA-1 and exact size before compiling the native library.
 - **Rust Deep Idle probe:** the lightweight 64×64 board-pattern scan now runs in Rust, with the Kotlin probe retained as a fallback.
 - **Accessibility startup guidance:** an optional Window Awareness prompt explains the service and links to Android Accessibility Settings.
