@@ -744,8 +744,8 @@ mod tests {
         assert_eq!(first.mode, LiveOperatingMode::DeepIdle);
         assert!(first.decode_frame);
         // A scheduled probe is not complete until Android actually supplies a frame.
-        let stillDue = state.observe(1_500, absent);
-        assert!(stillDue.decode_frame);
+        let still_due = state.observe(1_500, absent);
+        assert!(still_due.decode_frame);
         state.mark_probe_completed(1_500);
         let second = state.observe(2_000, absent);
         assert!(!second.decode_frame);
