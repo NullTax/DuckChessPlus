@@ -227,6 +227,14 @@ internal object RustChessCore {
         return RustLiveObservationDecision(status, changedSquares, minChangedConfidence, required)
     }
 
+    fun liveDiagnostics(): LongArray? {
+        if (!available) return null
+        return try {
+            nativeGetLiveDiagnostics().takeIf { it.size == 8 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun idleProbeDelayMs(
         hasValidBoardSync: Boolean,
         pendingSync: Boolean,
@@ -911,6 +919,7 @@ internal object RustChessCore {
     ): IntArray
 
     @JvmStatic
+    private external fun nativeGetLiveDiagnostics(): LongArray
     private external fun nativeIdleProbeDelayMs(
         nowElapsedMs: Long, boardPresent: Boolean, pendingSync: Boolean
     ): Long
