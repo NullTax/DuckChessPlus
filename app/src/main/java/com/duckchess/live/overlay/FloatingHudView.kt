@@ -764,7 +764,13 @@ class FloatingHudView(
                 }
                 return false
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                // The intercepted drag's ACTION_UP is finalized in onTouchEvent so its
+                // wasDragging state remains available for collapsed-bubble tap handling.
+                touchStartedOnSeekBar = false
+                return false
+            }
+            MotionEvent.ACTION_CANCEL -> {
                 setHudDragging(false)
                 touchStartedOnSeekBar = false
                 return false
