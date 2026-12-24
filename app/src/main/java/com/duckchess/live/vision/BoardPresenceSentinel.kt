@@ -1,6 +1,5 @@
 package com.duckchess.live.vision
 
-import android.graphics.Bitmap
 import android.media.Image
 import kotlin.math.abs
 import kotlin.math.max
@@ -19,26 +18,6 @@ internal object BoardPresenceSentinel {
     private const val MAX_CLASS_ERROR_RATIO = 0.82f
 
     private var samplePixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
-
-    @Synchronized
-    fun mightContainBoard(bitmap: Bitmap): Boolean {
-        if (bitmap.isRecycled || bitmap.width < 160 || bitmap.height < 160) return false
-        if (samplePixels.size != SAMPLE_SIZE * SAMPLE_SIZE) {
-            samplePixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
-        }
-
-        // Sample the frame uniformly without allocating a full-resolution pixel array.
-        for (y in 0 until SAMPLE_SIZE) {
-            val sourceY = ((y + 0.5f) * bitmap.height / SAMPLE_SIZE).toInt()
-                .coerceIn(0, bitmap.height - 1)
-            for (x in 0 until SAMPLE_SIZE) {
-                val sourceX = ((x + 0.5f) * bitmap.width / SAMPLE_SIZE).toInt()
-                    .coerceIn(0, bitmap.width - 1)
-                samplePixels[y * SAMPLE_SIZE + x] = bitmap.getPixel(sourceX, sourceY)
-            }
-        }
-        return containsAlternatingBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
-    }
 
     @Synchronized
     fun mightContainBoard(image: Image): Boolean {
