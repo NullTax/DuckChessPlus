@@ -151,6 +151,21 @@ object WirelessDebuggingController {
         )
     }
 
+    fun retryConnection() {
+        autoReconnectEnabled = WirelessAdbKeyStore.load(appContext ?: return)?.let { key ->
+            key.fill(0)
+            true
+        } ?: false
+        if (!autoReconnectEnabled) {
+            publish(phase = DebuggingPhase.IDLE, paired = false,
+                message = "Pair this device once before automatic reconnection.")
+            return
+        }
+        autoReconnectInFlight = false
+        mainHandler.removeCallbacks(autoReconnectRunnable)
+        mainHandler.post(autoReconnectRunnable)
+    }
+
     fun status(): WirelessDebuggingStatus = current
 
     fun addListener(listener: (WirelessDebuggingStatus) -> Unit) {
