@@ -75,6 +75,7 @@ class FloatingHudView(
     private val openingDropdownList: LinearLayout
     private lateinit var syncButton: ImageButton
     private var syncRotationAnimator: ObjectAnimator? = null
+    private var syncing = false
 
     private var isCollapsed = false
     private var isQuickOpen = false
@@ -363,6 +364,7 @@ class FloatingHudView(
     }
 
     fun setSyncing(syncing: Boolean) {
+        this.syncing = syncing
         post {
             if (syncing) {
                 if (syncRotationAnimator?.isStarted == true) return@post
@@ -383,6 +385,11 @@ class FloatingHudView(
                 syncButton.animate().rotation(0f).scaleX(1f).scaleY(1f).setDuration(180L).start()
             }
         }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (syncing) setSyncing(true)
     }
 
     override fun onDetachedFromWindow() {
