@@ -10,6 +10,11 @@ internal data class RustPositionAnalysis(
     val plausible: Boolean
 )
 
+internal data class RustSignatureBatch(
+    val rows: Array<FloatArray>,
+    val packed: FloatArray
+)
+
 internal data class RustLiveObservationDecision(
     val status: Int,
     val changedSquares: Int,
@@ -308,16 +313,14 @@ internal object RustChessCore {
         blackOrientation: Boolean,
         maskAllowed: Boolean
     ): FloatArray? {
-        if (!available || signatures.size != 64 || signatures.any { it.size != 2592 } ||
-            prototypeClasses.size != 13 || prototypeCounts.size != 13 ||
-            prototypeData.size != 13 * 8 * 2592 ||
-            (arrowMask != null && arrowMask.size != 384 * 384)) return null
+        if (!available || signatures.size != 64 || signatures.any { it.size != 2592 }) return null
         return try {
             val flat = FloatArray(64 * 2592)
             for (i in 0 until 64) signatures[i].copyInto(flat, i * 2592)
-            nativeClassifyPieceSignatures(flat, prototypeClasses, prototypeCounts, prototypeData,
-                arrowMask ?: BooleanArray(0), whiteBitboard, blackBitboard, occupiedBitboard, blackOrientation, maskAllowed)
-                .takeIf { it.size >= 1 + 64 + 64 + 64 * 13 }
+            classifyPieceSignaturesFlat(
+                flat, prototypeClasses, prototypeCounts, prototypeData, arrowMask,
+                whiteBitboard, blackBitboard, occupiedBitboard, blackOrientation, maskAllowed
+            )
         } catch (_: NullPointerException) {
             null
         } catch (_: UnsatisfiedLinkError) {
@@ -325,6 +328,33 @@ internal object RustChessCore {
         } catch (_: SecurityException) {
             null
         }
+    }
+
+    fun classifyPieceSignaturesFlat(
+        signaturesFlat: FloatArray,
+        prototypeClasses: IntArray,
+        prototypeCounts: IntArray,
+        prototypeData: FloatArray,
+        arrowMask: BooleanArray?,
+        whiteBitboard: Long,
+        blackBitboard: Long,
+        occupiedBitboard: Long,
+        blackOrientation: Boolean,
+        maskAllowed: Boolean
+    ): FloatArray? {
+        if (!available || signaturesFlat.size != 64 * 2592 ||
+            prototypeClasses.size != 13 || prototypeCounts.size != 13 ||
+            prototypeData.size != 13 * 8 * 2592 ||
+            (arrowMask != null && arrowMask.size != 384 * 384)) return null
+        return try {
+            nativeClassifyPieceSignatures(
+                signaturesFlat, prototypeClasses, prototypeCounts, prototypeData,
+                arrowMask ?: BooleanArray(0), whiteBitboard, blackBitboard,
+                occupiedBitboard, blackOrientation, maskAllowed
+            ).takeIf { it.size >= 1 + 64 + 64 + 64 * 13 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
     }
 
     /**
@@ -368,13 +398,17 @@ internal object RustChessCore {
         }
     }
 
-    fun extractAllSignatures(canonical: IntArray, arrowMask: BooleanArray?): Array<FloatArray>? {
+    fun extractAllSignaturesBatch(
+        canonical: IntArray,
+        arrowMask: BooleanArray?
+    ): RustSignatureBatch? {
         if (!available || canonical.size != 384 * 384 ||
             (arrowMask != null && arrowMask.size != canonical.size)) return null
         return try {
             val flat = nativeExtractAllSignatures(canonical, arrowMask ?: BooleanArray(0))
             if (flat.size != 64 * 2592) return null
-            Array(64) { index -> flat.copyOfRange(index * 2592, (index + 1) * 2592) }
+            val rows = Array(64) { index -> flat.copyOfRange(index * 2592, (index + 1) * 2592) }
+            RustSignatureBatch(rows, flat)
         } catch (_: NullPointerException) {
             null
         } catch (_: UnsatisfiedLinkError) {
@@ -383,6 +417,9 @@ internal object RustChessCore {
             null
         }
     }
+
+    fun extractAllSignatures(canonical: IntArray, arrowMask: BooleanArray?): Array<FloatArray>? =
+        extractAllSignaturesBatch(canonical, arrowMask)?.rows
 
     fun extractBoardColorFeatures(
         canonical: IntArray,

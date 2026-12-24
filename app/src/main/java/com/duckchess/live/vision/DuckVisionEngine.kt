@@ -745,16 +745,21 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
      * highlight/premove filtering + universal legal chess piece-count, non-adjacent King, & back-rank repair.
      */
     fun recognize(canonicalPixels: IntArray, arrowMask: BooleanArray? = null): RecognitionOutput {
-        val sigs = extractAllSignatures(canonicalPixels, arrowMask)
+        // Keep the Rust-produced contiguous signature buffer alive through classification.
+        // The per-square views remain available to theme matching, repair and temporal checks,
+        // but we no longer flatten those 64 arrays into a second FloatArray before JNI.
+        val nativeBatch = RustChessCore.extractAllSignaturesBatch(canonicalPixels, arrowMask)
+        val sigs = nativeBatch?.rows ?: extractAllSignatures(canonicalPixels, arrowMask)
         val features = extractBoardColorFeatures(canonicalPixels, sigs, arrowMask)
-        return recognizeWithPrecomputed(canonicalPixels, sigs, features, arrowMask)
+        return recognizeWithPrecomputed(canonicalPixels, sigs, features, arrowMask, nativeBatch?.packed)
     }
 
     private fun recognizeWithPrecomputed(
         canonicalPixels: IntArray,
         sigs: Array<FloatArray>,
         features: ColorFeatures,
-        arrowMask: BooleanArray?
+        arrowMask: BooleanArray?,
+        packedSignatures: FloatArray? = null
     ): RecognitionOutput {
         val (whiteBb, blackBb, occBb) = computeBitboards(features)
 
@@ -785,18 +790,33 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             }
         }
 
-        val nativeRecognition = RustChessCore.classifyPieceSignatures(
-            signatures = sigs,
-            prototypeClasses = packedClasses,
-            prototypeCounts = packedCounts,
-            prototypeData = packedPrototypes,
-            arrowMask = arrowMask,
-            whiteBitboard = whiteBb,
-            blackBitboard = blackBb,
-            occupiedBitboard = occBb,
-            blackOrientation = orientation == "black",
-            maskAllowed = protos != null
-        )
+        val nativeRecognition = if (packedSignatures != null) {
+            RustChessCore.classifyPieceSignaturesFlat(
+                signaturesFlat = packedSignatures,
+                prototypeClasses = packedClasses,
+                prototypeCounts = packedCounts,
+                prototypeData = packedPrototypes,
+                arrowMask = arrowMask,
+                whiteBitboard = whiteBb,
+                blackBitboard = blackBb,
+                occupiedBitboard = occBb,
+                blackOrientation = orientation == "black",
+                maskAllowed = protos != null
+            )
+        } else {
+            RustChessCore.classifyPieceSignatures(
+                signatures = sigs,
+                prototypeClasses = packedClasses,
+                prototypeCounts = packedCounts,
+                prototypeData = packedPrototypes,
+                arrowMask = arrowMask,
+                whiteBitboard = whiteBb,
+                blackBitboard = blackBb,
+                occupiedBitboard = occBb,
+                blackOrientation = orientation == "black",
+                maskAllowed = protos != null
+            )
+        }
         var classifierCacheHits = 0
         if (nativeRecognition != null && nativeRecognition.size >= 1 + 64 + 64 + 64 * MAX_PROTO_CLASSES) {
             val cacheHitIndex = 1 + 64 + 64 + 64 * MAX_PROTO_CLASSES
