@@ -2477,7 +2477,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // Periodically relocate the board from the full frame even when the old rectangle
         // still contains a plausible board. This catches boards that move or resize without
         // relying exclusively on a cached crop remaining valid.
-        val periodicFullBoardScan = liveFrameVerifyCounter % 32 == 0
+        val periodicFullBoardScan = liveFrameVerifyCounter % 90 == 0
         if (unclearProtectionActive || liveFrameVerifyCounter % 8 == 0 || periodicFullBoardScan) {
             if (!cachedRegionValid || periodicFullBoardScan) {
                 val freshRegion = deepDetectedRegion
