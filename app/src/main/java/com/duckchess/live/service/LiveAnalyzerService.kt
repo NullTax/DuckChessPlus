@@ -1923,7 +1923,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         primaryBoard: CharArray,
         squareConfidences: FloatArray,
         overallConfidence: Float,
-        trustedBoard: CharArray
+        trustedBoard: CharArray,
+        requireSecondary: Boolean = false
     ): CharArray? {
         if (primaryBoard.size != 64 || squareConfidences.size != 64) return null
         val secondaryScan = RustChessCore.chessTalScan(
@@ -1933,6 +1934,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val secondaryPosition = secondaryScan?.takeIf { it.second >= 1.0f }?.let {
             ChessPosition.fromFen("${it.first} w - - 0 1")
         }
+        if (requireSecondary && secondaryPosition == null) return null
         return RustChessCore.fuseBoardEvidence(
             trustedBoard = trustedBoard,
             primaryBoard = primaryBoard,
@@ -2118,7 +2120,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val fused = pos?.let {
                     fuseRecognitionBoard(
                         canonical, it.board, FloatArray(64) { 1f },
-                        opening.confidence, fusionTrusted
+                        opening.confidence, fusionTrusted, requireSecondary = true
                     )
                 }
                 if (pos != null && fused != null) {
