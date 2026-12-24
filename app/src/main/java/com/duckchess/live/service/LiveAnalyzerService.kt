@@ -2019,6 +2019,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             fuseRecognitionBoard(canonical, it.board, reading.squareConfidences, reading.confidence, fusionTrusted)
         }
         if (parsed == null || !parsed.isPlausiblePieceCounts() || fused == null) {
+            if (parsed != null && !parsed.board.contentEquals(fusionTrusted)) {
+                invalidateStaleBoardAnalysis()
+            }
             forceSyncConsensus.reset()
             LiveStateRepository.update { it.copy(statusMessage = "Force sync: checking piece recognition…") }
             return false
@@ -2201,6 +2204,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 fuseRecognitionBoard(canonical, it.board, rec.squareConfidences, rec.confidence, fusionTrusted)
             }
             if (recognizedPosition == null || !recognizedPosition.isPlausiblePieceCounts() || fusedBoard == null) {
+                if (recognizedPosition != null && !recognizedPosition.board.contentEquals(fusionTrusted)) {
+                    invalidateStaleBoardAnalysis()
+                }
                 if (isManualUserSync && wasSynced) {
                     retainTrustedPositionAfterForceSyncFailure(
                         true,
