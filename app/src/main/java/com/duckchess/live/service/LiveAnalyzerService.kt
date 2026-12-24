@@ -2079,6 +2079,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
         } else {
             RustChessCore.UNCLEAR_IDLE
         }
+        if (unclearStatus == RustChessCore.UNCLEAR_WAITING_FOR_CLEAR) {
+            // The timeout cooldown only exits after three fresh, consistent, high-confidence
+            // complete-board readings. Do not feed uncertain frames into normal reconciliation.
+            unclearProtectionActive = false
+            needsFollowUpCheck = false
+            return
+        }
         if (unclearStatus == RustChessCore.UNCLEAR_ACTIVE) {
             unclearProtectionActive = true
             if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) suppressOverlayArrowsForCleanRead()
