@@ -15,6 +15,12 @@ internal data class RustSignatureBatch(
     val packed: FloatArray
 )
 
+internal data class RustLegalBoardRepair(
+    val board: CharArray,
+    val whiteBitboard: Long,
+    val blackBitboard: Long
+)
+
 internal data class RustLiveObservationDecision(
     val status: Int,
     val changedSquares: Int,
@@ -352,6 +358,54 @@ internal object RustChessCore {
                 arrowMask ?: BooleanArray(0), whiteBitboard, blackBitboard,
                 occupiedBitboard, blackOrientation, maskAllowed
             ).takeIf { it.size >= 1 + 64 + 64 + 64 * 13 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
+    /** Completes the 64-square prototype-distance matrix inside Rust for rare repair frames. */
+    fun completePieceClassDistances(
+        signaturesFlat: FloatArray,
+        prototypeClasses: IntArray,
+        prototypeCounts: IntArray,
+        prototypeData: FloatArray,
+        initialCosts: FloatArray,
+        blackOrientation: Boolean
+    ): FloatArray? {
+        if (!available || signaturesFlat.size != 64 * 2592 ||
+            prototypeClasses.size != 13 || prototypeCounts.size != 13 ||
+            prototypeData.size != 13 * 8 * 2592 || initialCosts.size != 64 * 13 ||
+            prototypeCounts.any { it !in 0..8 }) return null
+        return try {
+            nativeCompletePieceClassDistances(
+                signaturesFlat, prototypeClasses, prototypeCounts, prototypeData, initialCosts, blackOrientation
+            ).takeIf { it.size == 64 * 13 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
+    /** Rust-first structural board repair; the vision engine keeps a Kotlin fallback. */
+    fun repairLegalVisualBoard(
+        board: CharArray,
+        costs: FloatArray,
+        fillLabs: FloatArray,
+        occupiedBitboard: Long,
+        whiteBitboard: Long,
+        blackBitboard: Long,
+        blackOrientation: Boolean
+    ): RustLegalBoardRepair? {
+        if (!available || board.size != 64 || board.any { it !in ".PNBRQKpnbrqk" } ||
+            costs.size != 64 * 13 || fillLabs.size != 192) return null
+        return try {
+            val result = nativeRepairLegalVisualBoard(
+                board.concatToString(), costs, fillLabs,
+                occupiedBitboard, whiteBitboard, blackBitboard, blackOrientation
+            )
+            if (result.size != 66 || result.take(64).any { it !in 46L..122L }) return null
+            val repaired = CharArray(64) { index -> result[index].toInt().toChar() }
+            if (repaired.any { it !in ".PNBRQKpnbrqk" }) return null
+            RustLegalBoardRepair(repaired, result[64], result[65])
         } catch (_: NullPointerException) { null }
           catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
@@ -733,6 +787,27 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeResetLiveObservationGate()
+
+    @JvmStatic
+    private external fun nativeCompletePieceClassDistances(
+        signatures: FloatArray,
+        prototypeClasses: IntArray,
+        prototypeCounts: IntArray,
+        prototypeData: FloatArray,
+        initialCosts: FloatArray,
+        blackOrientation: Boolean
+    ): FloatArray
+
+    @JvmStatic
+    private external fun nativeRepairLegalVisualBoard(
+        board: String,
+        costs: FloatArray,
+        fillLabs: FloatArray,
+        occupiedBitboard: Long,
+        whiteBitboard: Long,
+        blackBitboard: Long,
+        blackOrientation: Boolean
+    ): LongArray
 
     @JvmStatic
     private external fun nativeClassifyPieceSignatures(

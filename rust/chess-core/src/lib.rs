@@ -4051,3 +4051,578 @@ mod highlighted_rendering_regression_tests {
         assert_eq!(detect_highlighted_visual_pair_rust(&pixels, &[]), Some((-1, -1, 9)));
     }
 }
+
+
+// Complete the 64x13 prototype-distance matrix only when structural board repair is
+// required. The classifier may intentionally skip the opposite army's classes on a
+// confidently colored square; repair needs those alternatives, but should not calculate
+// them in Kotlin's per-square loops.
+fn complete_piece_class_distances_rust(
+    signatures: &[f32],
+    class_codes: &[i32],
+    counts: &[i32],
+    prototypes: &[f32],
+    initial_costs: &[f32],
+    black_orientation: bool,
+) -> Option<Vec<f32>> {
+    const SIG_LEN: usize = 2592;
+    const MAX_PER: usize = 8;
+    if signatures.len() != 64 * SIG_LEN ||
+        class_codes.len() != 13 || counts.len() != 13 ||
+        prototypes.len() != 13 * MAX_PER * SIG_LEN ||
+        initial_costs.len() != 64 * 13 ||
+        counts.iter().any(|count| *count < 0 || *count as usize > MAX_PER) {
+        return None;
+    }
+    let mut output = initial_costs.to_vec();
+    for square in 0..64 {
+        let visual_index = if black_orientation {
+            (square / 8) * 8 + (7 - square % 8)
+        } else {
+            (7 - square / 8) * 8 + square % 8
+        };
+        let signature = &signatures[visual_index * SIG_LEN..(visual_index + 1) * SIG_LEN];
+        for (target_index, piece) in RECOGNITION_CLASSES.iter().copied().enumerate().skip(1) {
+            let cost_index = square * 13 + target_index;
+            if output[cost_index].is_finite() && output[cost_index] < f32::MAX / 2.0 {
+                continue;
+            }
+            let class_slot = match class_codes.iter().position(|code| *code == piece as i32) {
+                Some(slot) if counts[slot] > 0 => slot,
+                _ => continue,
+            };
+            let mut best = f32::MAX;
+            let base = class_slot * MAX_PER * SIG_LEN;
+            for prototype_index in 0..counts[class_slot] as usize {
+                let start = base + prototype_index * SIG_LEN;
+                let prototype = &prototypes[start..start + SIG_LEN];
+                let distance = shift_search_mse_rust(signature, prototype);
+                if distance < best { best = distance; }
+                if best <= 0.008 { break; }
+            }
+            output[cost_index] = best;
+        }
+    }
+    Some(output)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCompletePieceClassDistances(
+    mut env: JNIEnv<'_>, _class: JClass,
+    signatures: JFloatArray, class_codes: JIntArray, counts: JIntArray,
+    prototypes: JFloatArray, initial_costs: JFloatArray, black_orientation: jboolean,
+) -> jfloatArray {
+    if env.get_array_length(&signatures).unwrap_or(-1) != 64 * 2592 ||
+        env.get_array_length(&class_codes).unwrap_or(-1) != 13 ||
+        env.get_array_length(&counts).unwrap_or(-1) != 13 ||
+        env.get_array_length(&prototypes).unwrap_or(-1) != 13 * 8 * 2592 ||
+        env.get_array_length(&initial_costs).unwrap_or(-1) != 64 * 13 {
+        return std::ptr::null_mut();
+    }
+    let mut sig = vec![0.0f32; 64 * 2592];
+    let mut codes = vec![0i32; 13];
+    let mut proto_counts = vec![0i32; 13];
+    let mut proto_data = vec![0.0f32; 13 * 8 * 2592];
+    let mut initial = vec![f32::MAX; 64 * 13];
+    if env.get_float_array_region(&signatures, 0, &mut sig).is_err() ||
+        env.get_int_array_region(&class_codes, 0, &mut codes).is_err() ||
+        env.get_int_array_region(&counts, 0, &mut proto_counts).is_err() ||
+        env.get_float_array_region(&prototypes, 0, &mut proto_data).is_err() ||
+        env.get_float_array_region(&initial_costs, 0, &mut initial).is_err() {
+        return std::ptr::null_mut();
+    }
+    let Some(result) = complete_piece_class_distances_rust(
+        &sig, &codes, &proto_counts, &proto_data, &initial, black_orientation == JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
+    let output = match env.new_float_array(result.len() as i32) {
+        Ok(array) => array, Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_float_array_region(&output, 0, &result).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
+#[cfg(test)]
+mod complete_piece_cost_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_existing_costs_and_fills_missing_classes_in_rust() {
+        let signatures = vec![0.0f32; 64 * 2592];
+        let mut codes = vec![0i32; 13];
+        let mut counts = vec![0i32; 13];
+        let mut prototypes = vec![0.0f32; 13 * 8 * 2592];
+        for (index, piece) in RECOGNITION_CLASSES.iter().enumerate() {
+            codes[index] = *piece as i32;
+            if index > 0 {
+                counts[index] = 1;
+            }
+        }
+        let mut initial = vec![f32::MAX; 64 * 13];
+        initial[0 * 13 + 1] = 0.123;
+        let result = complete_piece_class_distances_rust(
+            &signatures, &codes, &counts, &prototypes, &initial, false
+        ).unwrap();
+        assert_eq!(result[1], 0.123, "existing classifier costs must be retained");
+        assert_eq!(result[2], 0.0, "missing class distances must be computed");
+        assert_eq!(result.len(), 64 * 13);
+    }
+
+    #[test]
+    fn missing_class_cost_uses_the_correct_visual_signature_for_each_orientation() {
+        let mut signatures = vec![0.0f32; 64 * 2592];
+        let mut codes = vec![0i32; 13];
+        let mut counts = vec![0i32; 13];
+        let mut prototypes = vec![0.0f32; 13 * 8 * 2592];
+        for (index, piece) in RECOGNITION_CLASSES.iter().enumerate() {
+            codes[index] = *piece as i32;
+        }
+        counts[1] = 1;
+        let pbase = 1 * 8 * 2592;
+        prototypes[pbase..pbase + 2592].fill(0.25);
+        // Chess square a2 (index 8) is visual index 48 in White orientation,
+        // and visual index 15 in Black orientation.
+        signatures[48 * 2592..49 * 2592].fill(0.25);
+        let initial = vec![f32::MAX; 64 * 13];
+        let white = complete_piece_class_distances_rust(
+            &signatures, &codes, &counts, &prototypes, &initial, false
+        ).unwrap();
+        let black = complete_piece_class_distances_rust(
+            &signatures, &codes, &counts, &prototypes, &initial, true
+        ).unwrap();
+        assert_eq!(white[8 * 13 + 1], 0.0);
+        assert!(black[8 * 13 + 1] > 0.0);
+    }
+
+    #[test]
+    fn rejects_malformed_repair_distance_inputs() {
+        assert!(complete_piece_class_distances_rust(&[], &[0;13], &[0;13], &[], &[], false).is_none());
+    }
+}
+
+fn vision_king_distance(a: usize, b: usize) -> usize {
+    let rank_a = a / 8;
+    let file_a = a % 8;
+    let rank_b = b / 8;
+    let file_b = b % 8;
+    rank_a.abs_diff(rank_b).max(file_a.abs_diff(file_b))
+}
+
+fn vision_class_cost(costs: &[f32], square: usize, piece: u8) -> f32 {
+    match class_index(piece) {
+        Some(index) if costs.len() == 64 * 13 => costs[square * 13 + index],
+        _ => f32::MAX,
+    }
+}
+
+fn vision_best_replacement(costs: &[f32], square: usize, candidates: &[u8]) -> u8 {
+    let mut best_piece = *candidates.first().unwrap_or(&b'.');
+    let mut best_cost = f32::MAX;
+    for piece in candidates.iter().copied() {
+        let cost = vision_class_cost(costs, square, piece);
+        if cost < best_cost {
+            best_cost = cost;
+            best_piece = piece;
+        }
+    }
+    best_piece
+}
+
+fn vision_alt_pieces(square: usize, white: bool) -> &'static [u8] {
+    let back_rank = square / 8 == 0 || square / 8 == 7;
+    match (white, back_rank) {
+        (true, true) => b"QRBN",
+        (false, true) => b"qrbn",
+        (true, false) => b"QRBNP",
+        (false, false) => b"qrbnp",
+    }
+}
+
+fn vision_square_lightness(fill_labs: &[f32], square: usize, black_orientation: bool) -> f32 {
+    if fill_labs.len() != 192 { return 128.0; }
+    let rank = square / 8;
+    let file = square % 8;
+    let visual = if black_orientation {
+        rank * 8 + (7 - file)
+    } else {
+        (7 - rank) * 8 + file
+    };
+    fill_labs[visual * 3]
+}
+
+fn vision_find_king_candidate(
+    repaired: &[u8; 64],
+    costs: &[f32],
+    occupied_bb: u64,
+    army_bb: u64,
+    other_king_square: Option<usize>,
+    king_piece: u8,
+    white: bool,
+    require_same_army: bool,
+    require_non_adjacent: bool,
+) -> Option<usize> {
+    let mut best_square = None;
+    let mut best_score = f32::MAX;
+    for square in 0..64 {
+        let current = repaired[square];
+        if current == b'K' || current == b'k' { continue; }
+        if require_non_adjacent {
+            if let Some(other) = other_king_square {
+                if vision_king_distance(square, other) < 2 { continue; }
+            }
+        }
+        let bit = 1u64 << square;
+        let occupied = if occupied_bb != 0 { occupied_bb & bit != 0 } else { current != b'.' };
+        if !occupied { continue; }
+        if require_same_army {
+            let belongs = if army_bb != 0 {
+                army_bb & bit != 0
+            } else {
+                current != b'.' && current.is_ascii_uppercase() == white
+            };
+            if !belongs { continue; }
+        }
+        let alternatives = vision_alt_pieces(square, white);
+        let alt_best = alternatives.iter().map(|piece| vision_class_cost(costs, square, *piece))
+            .fold(f32::MAX, f32::min);
+        let score = vision_class_cost(costs, square, king_piece) - 0.55 * alt_best;
+        if score < best_score {
+            best_score = score;
+            best_square = Some(square);
+        }
+    }
+    best_square
+}
+
+fn vision_best_relocate_king(
+    repaired: &[u8; 64],
+    costs: &[f32],
+    occupied_bb: u64,
+    army_bb: u64,
+    king_piece: u8,
+    white: bool,
+    fixed_other_king: usize,
+    exclude_square: usize,
+) -> (Option<usize>, f32) {
+    for pass in 0..2 {
+        let mut best_square = None;
+        let mut best_cost = f32::MAX;
+        for square in 0..64 {
+            if square == fixed_other_king || square == exclude_square ||
+                vision_king_distance(square, fixed_other_king) < 2 {
+                continue;
+            }
+            let current = repaired[square];
+            let bit = 1u64 << square;
+            let occupied = if occupied_bb != 0 { occupied_bb & bit != 0 } else { current != b'.' };
+            if !occupied { continue; }
+            let same_army = if army_bb != 0 {
+                army_bb & bit != 0
+            } else {
+                current != b'.' && current.is_ascii_uppercase() == white
+            };
+            if pass == 0 && !same_army { continue; }
+            let alternatives = vision_alt_pieces(square, white);
+            let alt_best = alternatives.iter().map(|piece| vision_class_cost(costs, square, *piece))
+                .fold(f32::MAX, f32::min);
+            let cross_penalty = if same_army { 0.0 } else { 0.04 };
+            let score = vision_class_cost(costs, square, king_piece) - 0.55 * alt_best + cross_penalty;
+            if score < best_cost {
+                best_cost = score;
+                best_square = Some(square);
+            }
+        }
+        if best_square.is_some() { return (best_square, best_cost); }
+    }
+    (None, f32::MAX)
+}
+
+// Rust-first structural repair port. The Kotlin caller keeps its existing implementation
+// as a compatibility fallback if native data is unavailable or the JNI result is invalid.
+fn repair_legal_visual_board_rust(
+    board: &[u8],
+    costs: &[f32],
+    fill_labs: &[f32],
+    occupied_bb: u64,
+    white_bb: u64,
+    black_bb: u64,
+    black_orientation: bool,
+) -> Option<([u8; 64], u64, u64)> {
+    if board.len() != 64 || costs.len() != 64 * 13 || fill_labs.len() != 192 ||
+        !board.iter().all(|piece| RECOGNITION_CLASSES.contains(piece)) {
+        return None;
+    }
+    let mut repaired = [b'.'; 64];
+    repaired.copy_from_slice(board);
+    let mut adjusted_white = white_bb;
+    let mut adjusted_black = black_bb;
+
+    // Fast exit for already plausible board material and non-adjacent kings.
+    if plausible_position(&repaired) {
+        return Some((repaired, adjusted_white, adjusted_black));
+    }
+
+    // 1. Pawns cannot remain on the first or eighth rank.
+    for square in 0..64 {
+        if square / 8 != 0 && square / 8 != 7 { continue; }
+        if repaired[square] == b'P' {
+            repaired[square] = vision_best_replacement(costs, square, b"NBRQ");
+        } else if repaired[square] == b'p' {
+            repaired[square] = vision_best_replacement(costs, square, b"nbrq");
+        }
+    }
+
+    // 2a. If the classifier produced two same-color kings and no opposite king,
+    // flip the less plausible king according to lightness, then prototype-cost margin.
+    let raw_white_kings: Vec<usize> = (0..64).filter(|&sq| repaired[sq] == b'K').collect();
+    let raw_black_kings: Vec<usize> = (0..64).filter(|&sq| repaired[sq] == b'k').collect();
+    if raw_white_kings.len() == 2 && raw_black_kings.is_empty() &&
+        vision_king_distance(raw_white_kings[0], raw_white_kings[1]) >= 2 {
+        let s0 = raw_white_kings[0];
+        let s1 = raw_white_kings[1];
+        let l0 = vision_square_lightness(fill_labs, s0, black_orientation);
+        let l1 = vision_square_lightness(fill_labs, s1, black_orientation);
+        let flip = if (l0 - l1).abs() >= 2.0 {
+            if l0 <= l1 { s0 } else { s1 }
+        } else {
+            let m0 = vision_class_cost(costs, s0, b'k') - vision_class_cost(costs, s0, b'K');
+            let m1 = vision_class_cost(costs, s1, b'k') - vision_class_cost(costs, s1, b'K');
+            if m0 <= m1 { s0 } else { s1 }
+        };
+        repaired[flip] = b'k';
+        let bit = 1u64 << flip;
+        adjusted_white &= !bit;
+        adjusted_black |= bit;
+    } else if raw_black_kings.len() == 2 && raw_white_kings.is_empty() &&
+        vision_king_distance(raw_black_kings[0], raw_black_kings[1]) >= 2 {
+        let s0 = raw_black_kings[0];
+        let s1 = raw_black_kings[1];
+        let l0 = vision_square_lightness(fill_labs, s0, black_orientation);
+        let l1 = vision_square_lightness(fill_labs, s1, black_orientation);
+        let flip = if (l0 - l1).abs() >= 2.0 {
+            if l0 >= l1 { s0 } else { s1 }
+        } else {
+            let m0 = vision_class_cost(costs, s0, b'K') - vision_class_cost(costs, s0, b'k');
+            let m1 = vision_class_cost(costs, s1, b'K') - vision_class_cost(costs, s1, b'k');
+            if m0 <= m1 { s0 } else { s1 }
+        };
+        repaired[flip] = b'K';
+        let bit = 1u64 << flip;
+        adjusted_black &= !bit;
+        adjusted_white |= bit;
+    }
+
+    // 2b. Enforce exactly one king per army, never choosing a keeper that is adjacent
+    // to the opposite king when a non-adjacent alternative exists.
+    for (king_piece, white) in [(b'K', true), (b'k', false)] {
+        let other_piece = if white { b'k' } else { b'K' };
+        let army_bb = if white { adjusted_white } else { adjusted_black };
+        let king_squares: Vec<usize> = (0..64).filter(|&sq| repaired[sq] == king_piece).collect();
+        let other_king = (0..64).find(|&sq| repaired[sq] == other_piece);
+        if king_squares.len() > 1 {
+            let mut valid_pool: Vec<usize> = if let Some(other) = other_king {
+                king_squares.iter().copied().filter(|&sq| vision_king_distance(sq, other) >= 2).collect()
+            } else { king_squares.clone() };
+            if valid_pool.is_empty() { valid_pool = king_squares.clone(); }
+            let keeper = valid_pool.into_iter().min_by(|a,b| {
+                let alt_a = vision_alt_pieces(*a, white).iter().map(|p| vision_class_cost(costs,*a,*p)).fold(f32::MAX,f32::min);
+                let alt_b = vision_alt_pieces(*b, white).iter().map(|p| vision_class_cost(costs,*b,*p)).fold(f32::MAX,f32::min);
+                (vision_class_cost(costs,*a,king_piece)-alt_a).total_cmp(
+                    &(vision_class_cost(costs,*b,king_piece)-alt_b)
+                )
+            });
+            for square in king_squares {
+                if Some(square) != keeper {
+                    repaired[square] = vision_best_replacement(costs, square, vision_alt_pieces(square, white));
+                }
+            }
+        } else if king_squares.is_empty() {
+            let mut best = vision_find_king_candidate(
+                &repaired, costs, occupied_bb, army_bb, other_king,
+                king_piece, white, true, true
+            );
+            if best.is_none() {
+                best = vision_find_king_candidate(
+                    &repaired, costs, occupied_bb, army_bb, other_king,
+                    king_piece, white, false, true
+                );
+            }
+            if best.is_none() {
+                best = vision_find_king_candidate(
+                    &repaired, costs, occupied_bb, army_bb, other_king,
+                    king_piece, white, true, false
+                );
+            }
+            if let Some(square) = best {
+                repaired[square] = king_piece;
+                let bit = 1u64 << square;
+                if white {
+                    adjusted_white |= bit;
+                    adjusted_black &= !bit;
+                } else {
+                    adjusted_black |= bit;
+                    adjusted_white &= !bit;
+                }
+            }
+        }
+    }
+
+    // 2c. If the surviving kings are adjacent, compare demoting/moving Black vs White.
+    let current_white_king = (0..64).find(|&sq| repaired[sq] == b'K');
+    let current_black_king = (0..64).find(|&sq| repaired[sq] == b'k');
+    if let (Some(white_king), Some(black_king)) = (current_white_king, current_black_king) {
+        if vision_king_distance(white_king, black_king) < 2 {
+            let white_alts = vision_alt_pieces(white_king, true);
+            let black_alts = vision_alt_pieces(black_king, false);
+            let white_demote = white_alts.iter().map(|p| vision_class_cost(costs,white_king,*p))
+                .fold(f32::MAX,f32::min) - vision_class_cost(costs,white_king,b'K');
+            let black_demote = black_alts.iter().map(|p| vision_class_cost(costs,black_king,*p))
+                .fold(f32::MAX,f32::min) - vision_class_cost(costs,black_king,b'k');
+            let (new_black, new_black_cost) = vision_best_relocate_king(
+                &repaired,costs,occupied_bb,adjusted_black,b'k',false,white_king,black_king
+            );
+            let (new_white, new_white_cost) = vision_best_relocate_king(
+                &repaired,costs,occupied_bb,adjusted_white,b'K',true,black_king,white_king
+            );
+            let move_black_total = if new_black.is_some() { black_demote + new_black_cost } else { f32::MAX };
+            let move_white_total = if new_white.is_some() { white_demote + new_white_cost } else { f32::MAX };
+            if let Some(square) = new_black.filter(|_| move_black_total <= move_white_total) {
+                repaired[black_king] = vision_best_replacement(costs, black_king, black_alts);
+                repaired[square] = b'k';
+                let bit = 1u64 << square;
+                adjusted_black |= bit;
+                adjusted_white &= !bit;
+            } else if let Some(square) = new_white {
+                repaired[white_king] = vision_best_replacement(costs, white_king, white_alts);
+                repaired[square] = b'K';
+                let bit = 1u64 << square;
+                adjusted_white |= bit;
+                adjusted_black &= !bit;
+            }
+        }
+    }
+
+    // 3. Cap pawns at eight per army; relabel the least plausible excess pawns first.
+    for (pawn, officers) in [(b'P', &b"NBRQ"[..]), (b'p', &b"nbrq"[..])] {
+        let pawn_squares: Vec<usize> = (0..64).filter(|&sq| repaired[sq] == pawn).collect();
+        if pawn_squares.len() > 8 {
+            let mut ranked = pawn_squares.clone();
+            ranked.sort_by(|a,b| {
+                let best_alt_a = officers.iter().map(|p| vision_class_cost(costs,*a,*p)).fold(f32::MAX,f32::min);
+                let best_alt_b = officers.iter().map(|p| vision_class_cost(costs,*b,*p)).fold(f32::MAX,f32::min);
+                let score_a = vision_class_cost(costs,*a,pawn)-best_alt_a;
+                let score_b = vision_class_cost(costs,*b,pawn)-best_alt_b;
+                score_b.total_cmp(&score_a)
+            });
+            for square in ranked.into_iter().take(pawn_squares.len()-8) {
+                repaired[square] = vision_best_replacement(costs,square,officers);
+            }
+        }
+    }
+
+    // 4. Reuse the existing Rust material-conservation repair and update army masks
+    // for any cross-army or same-army relabels it makes.
+    if let Some(material_repaired) = repair_material_overflow(&repaired, costs) {
+        for square in 0..64 {
+            if material_repaired[square] == repaired[square] { continue; }
+            repaired[square] = material_repaired[square];
+            let bit = 1u64 << square;
+            if repaired[square].is_ascii_uppercase() {
+                adjusted_white |= bit;
+                adjusted_black &= !bit;
+            } else {
+                adjusted_black |= bit;
+                adjusted_white &= !bit;
+            }
+        }
+    }
+    Some((repaired, adjusted_white, adjusted_black))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairLegalVisualBoard(
+    mut env: JNIEnv<'_>, _class: JClass,
+    board: JString, costs: JFloatArray, fill_labs: JFloatArray,
+    occupied_bb: jlong, white_bb: jlong, black_bb: jlong, black_orientation: jboolean,
+) -> jlongArray {
+    let board_string: String = match env.get_string(&board) {
+        Ok(value) => value.into(), Err(_) => return std::ptr::null_mut(),
+    };
+    if board_string.as_bytes().len()!=64 ||
+        env.get_array_length(&costs).unwrap_or(-1)!=64*13 ||
+        env.get_array_length(&fill_labs).unwrap_or(-1)!=192 {
+        return std::ptr::null_mut();
+    }
+    let mut raw_costs=vec![f32::MAX;64*13];
+    let mut labs=vec![0.0f32;192];
+    if env.get_float_array_region(&costs,0,&mut raw_costs).is_err() ||
+        env.get_float_array_region(&fill_labs,0,&mut labs).is_err() {
+        return std::ptr::null_mut();
+    }
+    let Some((repaired,white,black))=repair_legal_visual_board_rust(
+        board_string.as_bytes(),&raw_costs,&labs,occupied_bb as u64,white_bb as u64,black_bb as u64,
+        black_orientation==JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
+    let mut values=vec![0i64;66];
+    for i in 0..64 { values[i]=repaired[i] as i64; }
+    values[64]=white as i64;
+    values[65]=black as i64;
+    let output=match env.new_long_array(66){Ok(array)=>array,Err(_)=>return std::ptr::null_mut()};
+    if env.set_long_array_region(&output,0,&values).is_err(){return std::ptr::null_mut();}
+    output.into_raw()
+}
+
+#[cfg(test)]
+mod legal_visual_repair_tests {
+    use super::*;
+
+    fn costs_with_preferences(preferences: &[(usize,u8,f32)]) -> Vec<f32> {
+        let mut costs=vec![10.0f32;64*13];
+        for (square,piece,cost) in preferences {
+            let index=class_index(*piece).unwrap();
+            costs[*square*13+index]=*cost;
+        }
+        costs
+    }
+
+    #[test]
+    fn rust_repair_corrects_back_rank_pawn_and_preserves_masks() {
+        let mut board=[b'.';64];
+        board[4]=b'K'; board[60]=b'k'; board[0]=b'P';
+        let costs=costs_with_preferences(&[(0,b'R',0.01),(0,b'P',0.5)]);
+        let (fixed,white,black)=repair_legal_visual_board_rust(
+            &board,&costs,&[128.0;192],(1u64<<4)|(1u64<<60)|(1u64<<0),
+            (1u64<<4)|(1u64<<0),1u64<<60,false
+        ).unwrap();
+        assert_eq!(fixed[0],b'R');
+        assert_ne!(white&(1u64<<0),0);
+        assert_eq!(black&(1u64<<0),0);
+    }
+
+    #[test]
+    fn rust_repair_adds_a_missing_king_on_an_occupied_square() {
+        let mut board=[b'.';64];
+        board[4]=b'K'; board[12]=b'P'; board[60]=b'Q';
+        let costs=costs_with_preferences(&[(60,b'k',0.001),(60,b'q',0.2)]);
+        let occupied=(1u64<<4)|(1u64<<12)|(1u64<<60);
+        let (fixed,white,black)=repair_legal_visual_board_rust(
+            &board,&costs,&[128.0;192],occupied,(1u64<<4)|(1u64<<12)|(1u64<<60),0,false
+        ).unwrap();
+        assert_eq!(fixed[60],b'k');
+        assert_ne!(black&(1u64<<60),0);
+        assert_eq!(white&(1u64<<60),0);
+        costs.fill(10.0);
+    }
+
+    #[test]
+    fn plausible_board_is_returned_unchanged() {
+        let start=b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        assert_eq!(start.len(),64);
+        let costs=vec![1.0f32;64*13];
+        let result=repair_legal_visual_board_rust(
+            start,&costs,&[128.0;192],u64::MAX,0,0,false
+        ).unwrap();
+        assert_eq!(&result.0,start);
+    }
+}

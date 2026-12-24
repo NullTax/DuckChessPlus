@@ -971,7 +971,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             boardFen = labelsToBoardFen(recognizedLabels),
             occBb = occBb,
             whiteBb = whiteBb,
-            blackBb = blackBb
+            blackBb = blackBb,
+            packedSignatures = packedSignatures
         )
 
         // If structural repair changed a recognized square, treat that square as uncertain
@@ -1235,7 +1236,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         boardFen: String,
         occBb: Long,
         whiteBb: Long,
-        blackBb: Long
+        blackBb: Long,
+        packedSignatures: FloatArray?
     ): Triple<String, Long, Long> {
         val pos = ChessPosition.fromFen("$boardFen w - - 0 1") ?: return Triple(boardFen, whiteBb, blackBb)
         val initWk = pos.kingSquare(true)
@@ -1248,8 +1250,74 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         var adjWhiteBb = whiteBb
         var adjBlackBb = blackBb
 
+        val repairClassOrder = ".PNBRQKpnbrqk"
+        var nativeRepairCosts: FloatArray? = null
+        if (packedSignatures != null) {
+            val initialCosts = FloatArray(64 * repairClassOrder.length) { Float.MAX_VALUE }
+            for (square in 0 until 64) {
+                for ((piece, distance) in sqClassDists[square]) {
+                    val classIndex = repairClassOrder.indexOf(piece)
+                    if (classIndex >= 0) initialCosts[square * repairClassOrder.length + classIndex] = distance
+                }
+            }
+            val repairClasses = IntArray(repairClassOrder.length) { repairClassOrder[it].code }
+            val repairCounts = IntArray(repairClassOrder.length)
+            val repairPrototypes = FloatArray(repairClassOrder.length * MAX_PROTOS_PER_CLASS * 2 * SIG_AREA)
+            for (classIndex in 1 until repairClassOrder.length) {
+                val piece = repairClassOrder[classIndex]
+                val vectors = (protos[piece] ?: universalPriors[piece]).orEmpty().take(MAX_PROTOS_PER_CLASS)
+                repairCounts[classIndex] = vectors.size
+                for ((prototypeIndex, vector) in vectors.withIndex()) {
+                    if (vector.size == 2 * SIG_AREA) {
+                        vector.copyInto(
+                            repairPrototypes,
+                            (classIndex * MAX_PROTOS_PER_CLASS + prototypeIndex) * 2 * SIG_AREA
+                        )
+                    }
+                }
+            }
+            nativeRepairCosts = RustChessCore.completePieceClassDistances(
+                signaturesFlat = packedSignatures,
+                prototypeClasses = repairClasses,
+                prototypeCounts = repairCounts,
+                prototypeData = repairPrototypes,
+                initialCosts = initialCosts,
+                blackOrientation = orientation == "black"
+            )
+        }
+
+        // The native path mirrors the full repair policy and is used only when the
+        // contiguous Rust signature batch and complete distance matrix are available.
+        // Keep the original Kotlin implementation below as the exact compatibility fallback.
+        nativeRepairCosts?.let { costs ->
+            val nativeRepair = RustChessCore.repairLegalVisualBoard(
+                board = repaired,
+                costs = costs,
+                fillLabs = fillLabs,
+                occupiedBitboard = occBb,
+                whiteBitboard = adjWhiteBb,
+                blackBitboard = adjBlackBb,
+                blackOrientation = orientation == "black"
+            )
+            if (nativeRepair != null) {
+                val nativeFen = boardArrayToFen(nativeRepair.board)
+                val nativePosition = ChessPosition.fromFen("$nativeFen w - - 0 1")
+                if (nativePosition != null) {
+                    return Triple(nativePosition.boardFen(), nativeRepair.whiteBitboard, nativeRepair.blackBitboard)
+                }
+            }
+        }
+
         fun distFor(sq: Int, ch: Char): Float {
             sqClassDists[sq][ch]?.let { return it }
+            val classIndex = repairClassOrder.indexOf(ch)
+            if (classIndex >= 0) {
+                val nativeDistance = nativeRepairCosts?.get(sq * repairClassOrder.length + classIndex)
+                if (nativeDistance != null && nativeDistance.isFinite() && nativeDistance < Float.MAX_VALUE / 2f) {
+                    sqClassDists[sq][ch] = nativeDistance
+                    return nativeDistance
+                }
+            }
             val list = protos[ch] ?: universalPriors[ch] ?: return 1f
             val visIdx = ChessPosition.squareToVisualIndex(sq, orientation)
             var minD = Float.MAX_VALUE
