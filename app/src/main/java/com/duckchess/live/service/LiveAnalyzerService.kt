@@ -1095,6 +1095,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         var nextDelay = 35L
         var img: Image? = null
         var consumedFreshImageFrame = false
+        var deepIdleBoardCandidate = false
         try {
             val pm = getSystemService(PowerManager::class.java)
             val km = getSystemService(KeyguardManager::class.java)
@@ -1167,6 +1168,35 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             img = reader.acquireLatestImage()
             var gotFreshImage = false
+
+            // In true Deep Idle, inspect the ImageReader plane directly. A negative
+            // 64x64 sentinel result drops the frame before Bitmap conversion, full-screen
+            // IntArray allocation, Rust board location, or piece recognition.
+            if (!hasValidBoardSync && !pendingSync && boardOcclusionSinceMs <= 0L) {
+                val idleImage = img
+                if (idleImage == null) {
+                    if (now - lastAutoProbeMs >= 1_400L) {
+                        lastAutoProbeMs = now
+                        requestCompositorNudge()
+                    }
+                    releaseLatestFrameBitmap()
+                    nextDelay = LiveFramePacing.IDLE_PROBE_INTERVAL_MS
+                    return
+                }
+                deepIdleBoardCandidate = BoardPresenceSentinel.mightContainBoard(idleImage)
+                if (!deepIdleBoardCandidate) {
+                    try { idleImage.close() } catch (_: Throwable) { }
+                    img = null
+                    releaseLatestFrameBitmap()
+                    if (now - lastAutoProbeMs >= 1_400L) {
+                        lastAutoProbeMs = now
+                        requestCompositorNudge()
+                    }
+                    nextDelay = LiveFramePacing.IDLE_PROBE_INTERVAL_MS
+                    return
+                }
+            }
+
             if (img != null) {
                 val captureTimestampNs = img.timestamp.takeIf { it > 0L } ?: System.nanoTime()
                 val decoded = imageToBitmap(img)
@@ -1293,7 +1323,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 // This sentinel is the one always-on Deep Idle job. It samples a tiny
                 // 64x64 grid even when the screen thumbnail is unchanged; only a candidate
                 // wakes full-resolution extraction and authoritative board recognition.
-                val sentinelCandidate = BoardPresenceSentinel.mightContainBoard(bmp)
+                val sentinelCandidate = deepIdleBoardCandidate
                 if (staticFailedUnchanged && !sentinelCandidate) {
                     releaseLatestFrameBitmap()
                     if (!gotFreshImage && (now - lastAutoProbeMs) >= 1400L) {
