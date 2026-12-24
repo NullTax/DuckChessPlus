@@ -28,6 +28,18 @@ class OverlayArrowGeometryTest {
     }
 
     @Test
+    fun everySquareCenterMapsInsideTheOverlayViewportInBothOrientations() {
+        val pairs = IntArray(64 * 2) { index ->
+            if (index % 2 == 0) index / 2 else (index / 2 + 1) % 64
+        }
+        for (orientation in listOf("white", "black")) {
+            val coordinates = requireNotNull(OverlayArrowGeometry.normalizedCoordinates(pairs, orientation))
+            assertEquals(64 * 4, coordinates.size)
+            assertTrue(coordinates.all { it.isFinite() && it > 0f && it < 1f })
+        }
+    }
+
+    @Test
     fun invalidMovePairsAreRejected() {
         assertNull(OverlayArrowGeometry.normalizedCoordinates(intArrayOf(0), "white"))
         assertNull(OverlayArrowGeometry.normalizedCoordinates(intArrayOf(0, 64), "white"))
