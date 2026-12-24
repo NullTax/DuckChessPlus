@@ -286,6 +286,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var lastFollowUpNudgeMs = 0L
     private var lastProcessedLiveFrameSequence = 0L
     private var needsFollowUpCheck = false
+    @Volatile private var unclearProtectionActive = false
     private var arrowsTemporarilySuppressed = false
     private var arrowSuppressedOnceForCurrentMove = false
     private var rejectedWithArrowsCount = 0
@@ -494,6 +495,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             !settings.unclearProtectionEnabled
         ) {
             captureHandler?.post {
+                unclearProtectionActive = false
                 RustChessCore.resetUnclearProtection()
                 liveReconciliationWatchdog.reset()
             }
@@ -1457,11 +1459,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val protection = RustChessCore.startUnclearProtection(System.nanoTime() / 1_000_000L)
             when (protection) {
                 RustChessCore.UNCLEAR_ACTIVE, 2 -> {
+                    unclearProtectionActive = protection == RustChessCore.UNCLEAR_ACTIVE
                     liveReconciliationWatchdog.reset()
                     requestCompositorNudge()
                     return false
                 }
                 RustChessCore.UNCLEAR_TIMED_OUT -> {
+                    unclearProtectionActive = false
                     liveReconciliationWatchdog.reset()
                     needsFollowUpCheck = false
                     Log.w("DuckChessLive", "Unclear Protection reached its 8-second limit ($reason); retaining trusted board until a clear frame returns")
@@ -1951,7 +1955,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         liveFrameVerifyCounter++
-        if (liveFrameVerifyCounter % 8 == 0) {
+        if (unclearProtectionActive || liveFrameVerifyCounter % 8 == 0) {
             if (!BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, region)) {
                 cachedDetectedRegion = null
                 triggerCleanSync(130L)
@@ -1982,7 +1986,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
         // Avoid running legal-path search on every animation/transient frame. It is reserved for
         // changed squares where the visual classifier actually retained a plausible alternative.
-        val rec = if (uncertainChangedSquares > 0) {
+        val rec = if (unclearProtectionActive || uncertainChangedSquares > 0) {
             vision.selectLegalContinuation(rawRecognition, trackedPosition, maxPlies = 2)
         } else {
             rawRecognition
@@ -2033,12 +2037,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
             RustChessCore.UNCLEAR_IDLE
         }
         if (unclearStatus == RustChessCore.UNCLEAR_ACTIVE) {
+            unclearProtectionActive = true
             if (currentSuggestions.isNotEmpty() && !arrowsTemporarilySuppressed) suppressOverlayArrowsForCleanRead()
             needsFollowUpCheck = true
             requestCompositorNudge()
             return
         }
         if (unclearStatus == RustChessCore.UNCLEAR_TIMED_OUT) {
+            unclearProtectionActive = false
             needsFollowUpCheck = false
             liveReconciliationWatchdog.reset()
             Log.w("DuckChessLive", "Unclear Protection timed out after 8 seconds; waiting for a clear trusted frame")
@@ -2054,6 +2060,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // Normal observation confirmation remains unchanged when protection is idle.
         // After Rust's three-frame deep verification, the same confirmed complete board
         // can proceed directly to reconciliation without spending a second confirmation window.
+        if (unclearStatus == RustChessCore.UNCLEAR_CONFIRMED) unclearProtectionActive = false
         val observation = if (unclearStatus == RustChessCore.UNCLEAR_CONFIRMED) {
             RustLiveObservationDecision(
                 RustChessCore.OBSERVATION_CONFIRMED, 0, rec.confidence, 3
