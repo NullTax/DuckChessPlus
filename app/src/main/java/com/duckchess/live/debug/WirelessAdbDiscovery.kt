@@ -115,6 +115,14 @@ internal class WirelessAdbDiscovery(context: Context) {
         }
     }
 
+    fun stopPairingDiscovery() {
+        stopDiscovery(true)
+    }
+
+    fun stopConnectDiscovery() {
+        stopDiscovery(false)
+    }
+
     @Suppress("DEPRECATION")
     private fun stopDiscovery(pairing: Boolean) {
         val listener = synchronized(lock) {
