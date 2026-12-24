@@ -23,6 +23,16 @@ internal object LiveFramePacing {
         nowMs - lastRecognitionMs >= STALLED_REDRAW_MS && nowMs - lastRedrawMs >= STALLED_REDRAW_MS
 }
 
+internal object LiveOverlayMaskPolicy {
+    fun excludesPixel(
+        index: Int,
+        currentMask: BooleanArray?,
+        baselineMask: BooleanArray?
+    ): Boolean =
+        index >= 0 &&
+            (currentMask?.getOrNull(index) == true || baselineMask?.getOrNull(index) == true)
+}
+
 internal object LiveReconciliationPolicy {
     const val VISUAL_MISMATCH_THRESHOLD = 1.25f
 
