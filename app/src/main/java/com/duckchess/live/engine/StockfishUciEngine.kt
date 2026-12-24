@@ -158,29 +158,28 @@ class StockfishUciEngine(private val context: Context) {
         )?.let { return it[0] to it[1] }
 
         // Conservative fallback for unsupported ABIs and JVM-only tests.
-        var threads = min(4, availableCores)
-        if (lowMemory || powerSave) threads = min(threads, 2)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) threads = min(threads, 3)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) threads = min(threads, 2)
+        var threads = min(8, availableCores)
+        if (lowMemory || powerSave) threads = min(threads, max(1, availableCores / 2))
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) threads = min(threads, max(1, (availableCores * 3) / 4))
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) threads = min(threads, 3)
         if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) threads = 1
         var maxHashMb = when {
-            totalRamMb <= 4_096 -> 384
-            totalRamMb <= 6_144 -> 512
-            totalRamMb <= 8_192 -> 768
+            totalRamMb <= 4_096 -> 512
+            totalRamMb <= 6_144 -> 768
             else -> 1_024
         }
         if (lowMemory) maxHashMb = min(maxHashMb, 256)
-        if (powerSave) maxHashMb = min(maxHashMb, 384)
+        if (powerSave) maxHashMb = min(maxHashMb, 512)
         if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) maxHashMb = min(maxHashMb, 512)
         if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) maxHashMb = min(maxHashMb, 384)
         val physicalCeiling = min(totalRamMb - max(512, totalRamMb / 4),
             availableRamMb - max(384, totalRamMb / 8)).coerceAtLeast(32).coerceAtMost(maxHashMb)
-        var fraction = 0.30
+        var fraction = 0.40
         if (lowMemory) fraction = min(fraction, 0.16)
-        if (powerSave) fraction = min(fraction, 0.22)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) fraction = min(fraction, 0.24)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) fraction = min(fraction, 0.18)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) fraction = min(fraction, 0.12)
+        if (powerSave) fraction = min(fraction, 0.28)
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) fraction = min(fraction, 0.32)
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) fraction = min(fraction, 0.24)
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) fraction = min(fraction, 0.16)
         val hashMb = (((totalRamMb * fraction).toInt() / 64) * 64).coerceAtLeast(32).coerceAtMost(physicalCeiling)
         return threads.coerceIn(1, availableCores) to hashMb
     }
@@ -477,7 +476,8 @@ class StockfishUciEngine(private val context: Context) {
     private fun nativeFailureSummary(): String {
         val detail = lastNativeFailureDetail.orEmpty().lowercase()
         return when {
-            detail.contains("permission denied") || detail.contains("eacces") -> "Full launch blocked"
+            detail.contains("permission denied") || detail.contains("eacces") || detail.contains("not readable/executable") -> "Full launch blocked"
+            detail.contains("no executable") || detail.contains("binary does not exist") -> "Full binary missing"
             detail.contains("exec format") || detail.contains("wrong elf") || detail.contains("abi mismatch") -> "Full binary incompatible"
             detail.contains("stream closed") || detail.contains("process exited") -> "Full process exited"
             detail.contains("handshake") || detail.contains("ready") || detail.contains("deadline") -> "Full engine stalled"
@@ -1229,7 +1229,7 @@ class StockfishUciEngine(private val context: Context) {
 
     companion object {
         private val NEXT_NATIVE_RECOVERY_SESSION_ID = AtomicLong(1L)
-        private const val CONTINUOUS_IDLE_TIMEOUT_MS = 45_000L
+        private const val CONTINUOUS_IDLE_TIMEOUT_MS = 120_000L
         private const val LIVE_UPDATE_INTERVAL_MS = 60L
         private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 256
