@@ -379,6 +379,27 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSetBoar
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIdleProbeDelayMs(
+    _env: JNIEnv<'_>, _class: JClass, now_elapsed_ms: jlong,
+    board_present: jboolean, pending_sync: jboolean,
+) -> jlong {
+    let delay = live_intelligence::idle_probe_delay_ms(
+        now_elapsed_ms,
+        board_present == JNI_TRUE,
+        pending_sync == JNI_TRUE,
+    );
+    live_intelligence::record_idle_probe(delay > 0);
+    delay
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetLiveOperatingState(
+    _env: JNIEnv<'_>, _class: JClass, now_elapsed_ms: jlong,
+) {
+    live_intelligence::reset_live_operating_state(now_elapsed_ms);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetOverlayRevision(
     _env: JNIEnv<'_>, _class: JClass,
 ) {
@@ -408,10 +429,15 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAcceptO
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeStartUnclearProtection(
     _env: JNIEnv<'_>, _class: JClass, now_elapsed_ms: jlong,
 ) -> jint {
-    if !live_intelligence::board_presence_is_fresh(
+    let board_present = live_intelligence::board_presence_is_fresh(
         now_elapsed_ms, live_intelligence::BOARD_PRESENCE_MAX_AGE_MS
-    ) {
-        return 0;
+    );
+    match live_intelligence::start_unclear_activation_gate(now_elapsed_ms, board_present) {
+        live_intelligence::UnclearEntryDecision::RejectedNoBoard
+        | live_intelligence::UnclearEntryDecision::InvalidClock => return 0,
+        live_intelligence::UnclearEntryDecision::Cooldown => return 4,
+        live_intelligence::UnclearEntryDecision::Started => live_intelligence::record_unclear_start(),
+        live_intelligence::UnclearEntryDecision::AlreadyActive => {}
     }
     unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner()).start(now_elapsed_ms)
 }
@@ -427,8 +453,30 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeObserve
     if env.get_array_length(&square_confidences).unwrap_or(-1) != 64 { return -1; }
     let mut squares = [0.0f32; 64];
     if env.get_float_array_region(&square_confidences, 0, &mut squares).is_err() { return -1; }
-    unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner())
-        .observe(frame_sequence, now_elapsed_ms, &trusted, &observed, black_orientation == JNI_TRUE, confidence, &squares)
+    let board_present = live_intelligence::board_presence_is_fresh(
+        now_elapsed_ms, live_intelligence::BOARD_PRESENCE_MAX_AGE_MS
+    );
+    let waiting_for_clear = unclear_protection_state()
+        .lock().unwrap_or_else(|p| p.into_inner()).waiting_for_clear;
+    let gate_confirmed = live_intelligence::observe_unclear_activation_gate(
+        frame_sequence.max(0) as u64,
+        now_elapsed_ms,
+        board_present,
+        &trusted,
+        &observed,
+        u8::from(black_orientation == JNI_TRUE),
+        confidence,
+        waiting_for_clear,
+    );
+    let result = unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner())
+        .observe(frame_sequence, now_elapsed_ms, &trusted, &observed, black_orientation == JNI_TRUE, confidence, &squares);
+    if result == 3 {
+        live_intelligence::record_unclear_timeout();
+    }
+    // Keep the independent entry gate's consensus in lockstep with the authoritative
+    // eight-second verifier. Its result is diagnostic; the established verifier owns commit.
+    let _ = gate_confirmed;
+    result
 }
 
 #[no_mangle]
@@ -436,6 +484,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetUn
     _env: JNIEnv<'_>, _class: JClass,
 ) {
     unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner()).reset();
+    live_intelligence::reset_unclear_activation_gate();
 }
 
 #[no_mangle]
