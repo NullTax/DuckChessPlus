@@ -2074,11 +2074,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 detected.top,
                 detected.size
             )
-            val opening = vision.inferOpeningPosition(canonical, maxPlies = 5, arrowMask = null)
+            val opening = vision.inferOpeningPosition(canonical, maxPlies = 5, arrowMask = currentArrowMask)
 
             if (opening != null) {
                 val pos = ChessPosition.fromFen(opening.fen) ?: ChessPosition.start()
-                vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = null)
+                vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = currentArrowMask)
                 gameTracker.reset(pos, opening.movesUci.lastOrNull())
                 hasValidBoardSync = true
                 captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
@@ -2164,7 +2164,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (!synced) {
                     val altOri = if (vision.orientation == "white") "black" else "white"
                     vision.orientation = altOri
-                    rec = vision.recognize(canonical, arrowMask = null)
+                    rec = vision.recognize(canonical, arrowMask = currentArrowMask)
                     obsPos = ChessPosition.fromFen("${rec.boardFen} w - - 0 1")
                     geoHl = if (obsPos != null) inferGeometricHighlightMove(obsPos, rec.highlightedPair) else null
                     inferredTurn = resolveSyncTurn(
