@@ -2776,7 +2776,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             val maskY = (((thumbY + 0.5f) * boardSize) / 48f).toInt()
                                 .coerceIn(0, boardSize - 1)
                             val maskIndex = maskY * boardSize + maskX
-                            if (mask?.get(maskIndex) == true || baselineMask?.get(maskIndex) == true) continue
+                            if (LiveOverlayMaskPolicy.excludesPixel(maskIndex, mask, baselineMask)) continue
                         }
                         val c1 = a[rowOff + dx]
                         val c2 = b[rowOff + dx]
