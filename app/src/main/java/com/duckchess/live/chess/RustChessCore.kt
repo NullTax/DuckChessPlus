@@ -432,7 +432,7 @@ object RustChessCore {
             nativeFuseBoardEvidence(
                 trustedBoard.concatToString(), primaryBoard.concatToString(),
                 secondaryBoard?.concatToString() ?: "",
-                secondaryMaskedSquares ?: if (secondaryBoard != null) BooleanArray(64) else BooleanArray(0),
+                if (secondaryBoard != null) (secondaryMaskedSquares ?: BooleanArray(64)) else BooleanArray(0),
                 secondarySquareConfidences ?: FloatArray(0),
                 secondarySquareMargins ?: FloatArray(0),
                 squareConfidences, overallConfidence, secondaryScore, blackOrientation
