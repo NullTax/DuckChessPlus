@@ -821,7 +821,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         box.addView(makeInfoLabel(
             "UNCLEAR PROTECTION",
-            "Rust-powered full-board verification activates automatically when recognition becomes unclear. It checks fresh complete-board readings for up to 8 seconds, then pauses until a clear trusted frame appears before it can activate again. Enabled by default."
+            "Rust-powered full-board verification activates automatically when recognition becomes unclear. It checks fresh complete-board readings for up to 8 seconds, then waits for three consistent, high-confidence full-board frames before re-arming. Enabled by default."
         ))
         val unclearProtectionCb = CheckBox(this).apply {
             text = "Unclear Protection"
