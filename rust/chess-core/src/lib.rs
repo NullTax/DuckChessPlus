@@ -182,7 +182,6 @@ impl LiveOperatingState {
                     || now_ms < self.last_probe_at_ms
                     || now_ms.saturating_sub(self.last_probe_at_ms) >= IDLE_PROBE_INTERVAL_MS
                 {
-                    self.last_probe_at_ms = now_ms.max(1);
                     true
                 } else {
                     false
@@ -207,6 +206,10 @@ impl LiveOperatingState {
             decode_frame,
             probe_after_ms,
         }
+    }
+
+    pub fn mark_probe_completed(&mut self, now_ms: i64) {
+        self.last_probe_at_ms = now_ms.max(1);
     }
 
     pub fn reset(&mut self, now_ms: i64) {
@@ -237,6 +240,13 @@ pub(crate) fn idle_probe_delay_ms(now_ms: i64, board_present: bool, pending_sync
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .observe(now_ms, inputs);
     if decision.decode_frame { 0 } else { decision.probe_after_ms }
+}
+
+pub(crate) fn mark_idle_probe_completed(now_ms: i64) {
+    live_operating_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .mark_probe_completed(now_ms);
 }
 
 pub(crate) fn reset_live_operating_state(now_ms: i64) {
@@ -733,10 +743,14 @@ mod tests {
         let first = state.observe(1_000, absent);
         assert_eq!(first.mode, LiveOperatingMode::DeepIdle);
         assert!(first.decode_frame);
-        let second = state.observe(1_500, absent);
+        // A scheduled probe is not complete until Android actually supplies a frame.
+        let stillDue = state.observe(1_500, absent);
+        assert!(stillDue.decode_frame);
+        state.mark_probe_completed(1_500);
+        let second = state.observe(2_000, absent);
         assert!(!second.decode_frame);
         assert_eq!(second.probe_after_ms, 500);
-        let third = state.observe(2_000, absent);
+        let third = state.observe(2_500, absent);
         assert!(third.decode_frame);
     }
 
@@ -1371,6 +1385,13 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIdlePro
     );
     live_intelligence::record_idle_probe(delay > 0);
     delay
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeMarkIdleProbeCompleted(
+    _env: JNIEnv<'_>, _class: JClass, now_elapsed_ms: jlong,
+) {
+    live_intelligence::mark_idle_probe_completed(now_elapsed_ms);
 }
 
 #[no_mangle]
