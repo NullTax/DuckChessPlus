@@ -1,0 +1,484 @@
+package com.duckchess.live.debug
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.provider.Settings
+import com.duckchess.live.chess.RustChessCore
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.io.PrintWriter
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.SecureRandom
+import java.util.concurrent.CopyOnWriteArraySet
+import kotlin.concurrent.thread
+
+enum class DebuggingKind { WIRELESS_ADB }
+enum class DebuggingPhase {
+    IDLE, DISCOVERING_PAIRING, WAITING_FOR_CODE, PAIRING, PAIRED,
+    DISCOVERING_CONNECT, STARTING_HELPER, HELPER_RUNNING, ERROR
+}
+
+data class WirelessDebuggingStatus(
+    val kind: DebuggingKind = DebuggingKind.WIRELESS_ADB,
+    val phase: DebuggingPhase = DebuggingPhase.IDLE,
+    val message: String = "Wireless Debugging is optional and disconnected.",
+    val paired: Boolean = false,
+    val pairingPort: Int? = null,
+    val connectPort: Int? = null,
+    val helperPid: Int? = null,
+    val helperUid: Int? = null,
+    val helperOomAdj: Int? = null,
+    val appPid: Int = 0,
+    val appOomAdj: Int? = null,
+    val helperAppAlive: Boolean? = null
+)
+
+/**
+ * Optional same-device ADB workflow. The app private key is encrypted at rest.
+ * Pairing codes stay in memory only. ADB shell is used only to start/inspect/stop
+ * this app's named helper; the helper never exposes arbitrary shell execution.
+ */
+object WirelessDebuggingController {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val listeners = CopyOnWriteArraySet<(WirelessDebuggingStatus) -> Unit>()
+    private val lock = Any()
+
+    @Volatile private var appContext: Context? = null
+    @Volatile private var discovery: WirelessAdbDiscovery? = null
+    @Volatile private var current = WirelessDebuggingStatus()
+    @Volatile private var pairingPort: Int? = null
+    @Volatile private var pendingCode: String? = null
+    @Volatile private var pairInFlight = false
+    @Volatile private var connectPort: Int? = null
+    @Volatile private var pendingHelperStart = false
+    @Volatile private var helperPort: Int? = null
+    @Volatile private var helperToken: String? = null
+    @Volatile private var helperPid: Int? = null
+    @Volatile private var helperStatusPath: String? = null
+
+    fun initialize(context: Context) {
+        val app = context.applicationContext
+        if (appContext == null) {
+            synchronized(lock) {
+                if (appContext == null) {
+                    appContext = app
+                    discovery = WirelessAdbDiscovery(app)
+                }
+            }
+        }
+    }
+
+    fun status(): WirelessDebuggingStatus = current
+
+    fun addListener(listener: (WirelessDebuggingStatus) -> Unit) {
+        listeners.add(listener)
+        val snapshot = current
+        mainHandler.post { if (listeners.contains(listener)) listener(snapshot) }
+    }
+
+    fun removeListener(listener: (WirelessDebuggingStatus) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    fun startPairingAssistant(activity: Activity) {
+        initialize(activity)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            publish(phase = DebuggingPhase.ERROR, message = "Wireless Debugging pairing requires Android 11 or newer.")
+            return
+        }
+        synchronized(lock) {
+            pairingPort = null
+            pendingCode = null
+            pairInFlight = false
+        }
+        WirelessDebuggingPairingCoordinator.stop()
+        WirelessDebuggingPairingCoordinator.start { code -> submitPairingCode(code) }
+        publish(
+            phase = DebuggingPhase.DISCOVERING_PAIRING,
+            paired = false,
+            pairingPort = null,
+            message = "Pairing assistant active. Enable Wireless debugging, then open “Pair device with pairing code”."
+        )
+        discovery?.startPairingDiscovery(
+            onPort = { port ->
+                pairingPort = port
+                publish(
+                    phase = DebuggingPhase.WAITING_FOR_CODE,
+                    pairingPort = port,
+                    message = "Found the local pairing port. Waiting for the six-digit code from Android Settings."
+                )
+                tryPairWhenReady()
+            },
+            onError = { error ->
+                publish(phase = DebuggingPhase.WAITING_FOR_CODE, message = "$error You can still enter the code manually.")
+            }
+        )
+        openDeveloperOptions(activity)
+    }
+
+    fun openDeveloperOptions(activity: Activity) {
+        try {
+            activity.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        } catch (_: Throwable) {
+            publish(message = "Open Android Settings → Developer options → Wireless debugging manually.")
+        }
+    }
+
+    fun openAccessibilitySettings(activity: Activity) {
+        try {
+            activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: Throwable) {
+            publish(message = "Unable to open Accessibility Settings.")
+        }
+    }
+
+    fun submitManualCode(code: String) {
+        submitPairingCode(code)
+    }
+
+    private fun submitPairingCode(rawCode: String) {
+        val code = rawCode.filter { it in '0'..'9' }
+        if (code.length != 6) {
+            publish(phase = DebuggingPhase.ERROR, message = "Pairing code must contain exactly six digits.")
+            return
+        }
+        pendingCode = code
+        publish(
+            phase = DebuggingPhase.WAITING_FOR_CODE,
+            message = "Pairing code received in memory. Waiting for the local ADB pairing port."
+        )
+        tryPairWhenReady()
+    }
+
+    private fun tryPairWhenReady() {
+        val port: Int
+        val code: String
+        synchronized(lock) {
+            if (pairInFlight) return
+            port = pairingPort ?: return
+            code = pendingCode ?: return
+            pairInFlight = true
+            pendingCode = null
+        }
+        val context = appContext ?: run {
+            synchronized(lock) { pairInFlight = false }
+            return
+        }
+        WirelessDebuggingPairingCoordinator.stop()
+        publish(phase = DebuggingPhase.PAIRING, message = "Pairing with the local Android ADB service…")
+        thread(name = "DuckChess-AdbPair") {
+            var key: ByteArray? = null
+            val result = try {
+                key = WirelessAdbKeyStore.loadOrCreate(context)
+                    ?: throw IllegalStateException("Could not create the encrypted ADB host key.")
+                RustChessCore.adbPair("127.0.0.1", port, code, key)
+            } catch (error: Throwable) {
+                "ERR:${error.message ?: error.javaClass.simpleName}"
+            } finally {
+                key?.fill(0)
+                synchronized(lock) { pairInFlight = false }
+            }
+            mainHandler.post {
+                if (result == "OK") {
+                    discovery?.stopPairingDiscovery()
+                    pairingPort = null
+                    publish(
+                        phase = DebuggingPhase.PAIRED,
+                        paired = true,
+                        pairingPort = null,
+                        message = "Paired. Tap “Connect & start helper” to launch the separate helper, then verify both process values."
+                    )
+                } else {
+                    publish(
+                        phase = DebuggingPhase.ERROR,
+                        paired = false,
+                        message = "Pairing failed: ${result.removePrefix("ERR:").take(220)}. Generate a fresh code and retry."
+                    )
+                }
+            }
+        }
+    }
+
+    fun connectAndStartHelper() {
+        val context = appContext
+        if (context == null) {
+            publish(phase = DebuggingPhase.ERROR, message = "Debugging controller is not initialized.")
+            return
+        }
+        val savedKey = WirelessAdbKeyStore.load(context)
+        if (savedKey == null) {
+            publish(phase = DebuggingPhase.ERROR, paired = false, message = "Pair first; no encrypted local ADB key is stored.")
+            return
+        }
+        savedKey.fill(0)
+        pendingHelperStart = true
+        connectPort = null
+        publish(phase = DebuggingPhase.DISCOVERING_CONNECT, paired = true, message = "Finding the current local ADB connection port…")
+        discovery?.startConnectDiscovery(
+            onPort = { port ->
+                connectPort = port
+                publish(phase = DebuggingPhase.STARTING_HELPER, connectPort = port, message = "Connecting to local ADB and starting the detached helper…")
+                if (pendingHelperStart) launchHelper(context, port)
+            },
+            onError = { error ->
+                pendingHelperStart = false
+                publish(phase = DebuggingPhase.ERROR, message = "$error Re-enable Wireless debugging and try again.")
+            }
+        )
+    }
+
+    private fun launchHelper(context: Context, port: Int) {
+        if (!pendingHelperStart) return
+        pendingHelperStart = false
+        thread(name = "DuckChess-AdbHelperLaunch") {
+            var key: ByteArray? = null
+            val token = newToken()
+            val packageSlug = context.packageName.replace(Regex("[^A-Za-z0-9_]"), "_")
+            val statusPath = "/data/local/tmp/duckchessplus_${packageSlug}.status"
+            val logPath = "/data/local/tmp/duckchessplus_${packageSlug}.log"
+            val result = try {
+                key = WirelessAdbKeyStore.load(context)
+                    ?: throw IllegalStateException("Encrypted ADB key is unavailable; pair again.")
+                val apkPath = context.applicationInfo.sourceDir
+                val appPid = Process.myPid()
+                val command = buildHelperLaunchCommand(apkPath, appPid, statusPath, logPath, token)
+                RustChessCore.adbRunShell("127.0.0.1", port, key, command)
+            } catch (error: Throwable) {
+                "ERR:${error.message ?: error.javaClass.simpleName}"
+            } finally {
+                key?.fill(0)
+            }
+            val stdout = result.substringAfter("STDOUT:\n", "").substringBefore("\nSTDERR:\n").trim()
+            val statusLine = stdout.lineSequence().map { it.trim() }
+                .lastOrNull { it.matches(Regex("\\d+\\|\\d+\\|-?\\d+\\|\\d+\\|-?\\d+\\|\\d+")) }
+            val fields = statusLine?.split('|')
+            if (!result.startsWith("OK") || fields == null || fields.size != 6) {
+                mainHandler.post {
+                    publish(
+                        phase = DebuggingPhase.ERROR,
+                        message = "Helper launch was not verified. ${result.removePrefix("ERR:").take(220)} ${stdout.takeLast(180)}"
+                    )
+                }
+                return@thread
+            }
+            val pid = fields[0].toIntOrNull()
+            val uid = fields[1].toIntOrNull()
+            val helperOom = fields[2].toIntOrNull()
+            val appPid = fields[3].toIntOrNull()
+            val appOom = fields[4].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
+            val localPort = fields[5].toIntOrNull()
+            if (pid == null || uid == null || helperOom == null || localPort == null || localPort !in 1..65535) {
+                mainHandler.post { publish(phase = DebuggingPhase.ERROR, message = "Helper returned an invalid status record.") }
+                return@thread
+            }
+            helperPort = localPort
+            helperToken = token
+            helperPid = pid
+            helperStatusPath = statusPath
+            mainHandler.post {
+                publish(
+                    phase = DebuggingPhase.HELPER_RUNNING,
+                    paired = true,
+                    connectPort = port,
+                    helperPid = pid,
+                    helperUid = uid,
+                    helperOomAdj = helperOom,
+                    appPid = appPid ?: Process.myPid(),
+                    appOomAdj = appOom,
+                    message = "Detached helper started. Tap “Verify processes” to re-read live OOM values."
+                )
+            }
+        }
+    }
+
+    private fun buildHelperLaunchCommand(
+        apkPath: String,
+        appPid: Int,
+        statusPath: String,
+        logPath: String,
+        token: String
+    ): String {
+        val status = shellQuote(statusPath)
+        val log = shellQuote(logPath)
+        val apk = shellQuote(apkPath)
+        val secret = shellQuote(token)
+        return "if [ -s $status ]; then oldpid=\$(cut -d'|' -f1 $status); " +
+            "case \"\$oldpid\" in ''|*[!0-9]*) ;; *) kill \"\$oldpid\" 2>/dev/null ;; esac; fi; " +
+            "rm -f $status $log; " +
+            "CLASSPATH=$apk nohup app_process /system/bin --nice-name=duckchessplus_debug_helper " +
+            "com.duckchess.live.debug.DetachedHelper $appPid $status $secret " +
+            "</dev/null >$log 2>&1 & echo \$!; " +
+            "i=0; while [ \$i -lt 60 ] && [ ! -s $status ]; do sleep 0.1; i=\$((i+1)); done; " +
+            "if [ -s $status ]; then cat $status; else cat $log 2>/dev/null; fi"
+    }
+
+    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    fun verifyHelper() {
+        val port = helperPort
+        val token = helperToken
+        if (port == null || token == null) {
+            publish(phase = DebuggingPhase.ERROR, message = "Start the helper first; no live helper session is available.")
+            return
+        }
+        thread(name = "DuckChess-AdbHelperVerify") {
+            val response = try {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress("127.0.0.1", port), 2000)
+                    socket.soTimeout = 2000
+                    val writer = PrintWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), true)
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                    writer.println("PING $token")
+                    reader.readLine()
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            val fields = response?.split('|')
+            if (fields == null || fields.size != 7 || fields[0] != "OK") {
+                mainHandler.post {
+                    publish(phase = DebuggingPhase.ERROR, message = "Helper did not answer the authenticated loopback check. It may have exited or been killed.")
+                }
+                return@thread
+            }
+            val pid = fields[1].toIntOrNull()
+            val uid = fields[2].toIntOrNull()
+            val helperOom = fields[3].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
+            val appPid = fields[4].toIntOrNull()
+            val appOom = fields[5].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
+            val appAlive = fields[6].toBooleanStrictOrNull()
+            mainHandler.post {
+                publish(
+                    phase = DebuggingPhase.HELPER_RUNNING,
+                    paired = true,
+                    helperPid = pid,
+                    helperUid = uid,
+                    helperOomAdj = helperOom,
+                    appPid = appPid ?: Process.myPid(),
+                    appOomAdj = appOom,
+                    helperAppAlive = appAlive,
+                    message = if (helperOom == -1000) {
+                        "Verified: detached shell helper is at oom_score_adj=-1000. The main app process is measured separately and is not changed."
+                    } else {
+                        "Helper is responding, but its actual oom_score_adj is ${helperOom ?: "unreadable"}; -1000 was not verified."
+                    }
+                )
+            }
+        }
+    }
+
+    fun stopHelper() {
+        val port = helperPort
+        val token = helperToken
+        if (port == null || token == null) {
+            publish(message = "No authenticated helper session is available. Reconnect to replace or stop a stale helper.")
+            return
+        }
+        thread(name = "DuckChess-AdbHelperStop") {
+            val stopped = try {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress("127.0.0.1", port), 1500)
+                    socket.soTimeout = 1500
+                    val writer = PrintWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), true)
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                    writer.println("STOP $token")
+                    reader.readLine() == "STOPPING"
+                }
+            } catch (_: Throwable) { false }
+            helperPort = null
+            helperToken = null
+            helperPid = null
+            mainHandler.post {
+                publish(
+                    phase = if (current.paired) DebuggingPhase.PAIRED else DebuggingPhase.IDLE,
+                    helperPid = null,
+                    helperUid = null,
+                    helperOomAdj = null,
+                    helperAppAlive = null,
+                    message = if (stopped) "Detached helper stopped." else "Helper stop could not be confirmed; verify its process status."
+                )
+            }
+        }
+    }
+
+    fun disconnect() {
+        WirelessDebuggingPairingCoordinator.stop()
+        discovery?.stopAll()
+        pendingCode = null
+        pairingPort = null
+        connectPort = null
+        pendingHelperStart = false
+        publish(
+            phase = if (current.paired) DebuggingPhase.PAIRED else DebuggingPhase.IDLE,
+            pairingPort = null,
+            connectPort = null,
+            message = "ADB discovery stopped. The detached helper, if running, is not stopped by disconnect."
+        )
+    }
+
+    fun forgetLocalKey() {
+        val context = appContext ?: return
+        WirelessAdbKeyStore.forget(context)
+        disconnect()
+        publish(
+            phase = DebuggingPhase.IDLE,
+            paired = false,
+            message = "Local encrypted ADB key forgotten. To revoke the device-side authorization too, use Android Developer options → Wireless debugging → Paired devices."
+        )
+    }
+
+    private fun newToken(): String {
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        return android.util.Base64.encodeToString(
+            bytes,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+        )
+    }
+
+    private fun publish(
+        phase: DebuggingPhase = current.phase,
+        message: String = current.message,
+        paired: Boolean = current.paired,
+        pairingPort: Int? = current.pairingPort,
+        connectPort: Int? = current.connectPort,
+        helperPid: Int? = current.helperPid,
+        helperUid: Int? = current.helperUid,
+        helperOomAdj: Int? = current.helperOomAdj,
+        appPid: Int = Process.myPid(),
+        appOomAdj: Int? = readOwnOomAdj(),
+        helperAppAlive: Boolean? = current.helperAppAlive
+    ) {
+        val next = WirelessDebuggingStatus(
+            kind = DebuggingKind.WIRELESS_ADB,
+            phase = phase,
+            message = message,
+            paired = paired,
+            pairingPort = pairingPort,
+            connectPort = connectPort,
+            helperPid = helperPid,
+            helperUid = helperUid,
+            helperOomAdj = helperOomAdj,
+            appPid = appPid,
+            appOomAdj = appOomAdj,
+            helperAppAlive = helperAppAlive
+        )
+        current = next
+        mainHandler.post { listeners.forEach { listener -> try { listener(next) } catch (_: Throwable) {} } }
+    }
+
+    private fun readOwnOomAdj(): Int? {
+        return try {
+            File("/proc/self/oom_score_adj").readText().trim().toInt()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
