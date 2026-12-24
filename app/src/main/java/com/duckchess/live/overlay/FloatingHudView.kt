@@ -1,6 +1,9 @@
 package com.duckchess.live.overlay
 
 import android.content.Context
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.view.animation.LinearInterpolator
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -70,6 +73,8 @@ class FloatingHudView(
     private val sideBlackBtn: TextView
     private lateinit var openingDropdownScroll: ScrollView
     private val openingDropdownList: LinearLayout
+    private lateinit var syncButton: ImageButton
+    private var syncRotationAnimator: ObjectAnimator? = null
 
     private var isCollapsed = false
     private var isQuickOpen = false
@@ -139,7 +144,7 @@ class FloatingHudView(
             marginEnd = dp(8)
         })
 
-        val syncBtn = makeActionBtn(R.drawable.ic_sync, "#D9FF61", "Force Sync") { callbacks.onSyncClicked() }
+        syncButton = makeActionBtn(R.drawable.ic_sync, "#D9FF61", "Force Sync") { callbacks.onSyncClicked() }
         val gearBtn = makeActionBtn(R.drawable.ic_settings, "#E8EBE2", "Quick settings") {
             isQuickOpen = !isQuickOpen
             if (!isQuickOpen) {
@@ -152,7 +157,7 @@ class FloatingHudView(
         val minBtn = makeActionBtn(R.drawable.ic_minimize, "#E8EBE2", "Collapse") { setCollapsed(true) }
         val closeBtn = makeActionBtn(R.drawable.ic_close, "#FF7A70", "Stop") { callbacks.onStopClicked() }
 
-        pillRoot.addView(syncBtn)
+        pillRoot.addView(syncButton)
         pillRoot.addView(gearBtn)
         pillRoot.addView(minBtn)
         pillRoot.addView(closeBtn)
@@ -355,6 +360,35 @@ class FloatingHudView(
         }
         bubbleRoot.addView(bubbleLogo, LayoutParams(dp(48), dp(48)))
         addView(bubbleRoot)
+    }
+
+    fun setSyncing(syncing: Boolean) {
+        post {
+            if (syncing) {
+                if (syncRotationAnimator?.isStarted == true) return@post
+                syncButton.animate().cancel()
+                syncButton.animate().scaleX(0.94f).scaleY(0.94f).setDuration(140L).start()
+                syncRotationAnimator = ObjectAnimator.ofFloat(
+                    syncButton, View.ROTATION, syncButton.rotation, syncButton.rotation + 360f
+                ).apply {
+                    duration = 850L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    start()
+                }
+            } else {
+                syncRotationAnimator?.cancel()
+                syncRotationAnimator = null
+                syncButton.animate().cancel()
+                syncButton.animate().rotation(0f).scaleX(1f).scaleY(1f).setDuration(180L).start()
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        syncRotationAnimator?.cancel()
+        syncRotationAnimator = null
+        super.onDetachedFromWindow()
     }
 
     fun render(snapshot: LiveStatusSnapshot) {
