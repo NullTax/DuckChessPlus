@@ -375,7 +375,9 @@ mod live_confirmation_policy_tests {
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSetBoardPresence(
     _env: JNIEnv<'_>, _class: JClass, present: jboolean, now_elapsed_ms: jlong,
 ) {
-    live_intelligence::set_board_presence(present == JNI_TRUE, now_elapsed_ms);
+    if live_intelligence::set_board_presence(present == JNI_TRUE, now_elapsed_ms) {
+        live_intelligence::record_board_presence(present == JNI_TRUE);
+    }
 }
 
 #[no_mangle]
@@ -400,6 +402,31 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetLi
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeGetLiveDiagnostics(
+    mut env: JNIEnv<'_>, _class: JClass,
+) -> jlongArray {
+    let snapshot = live_intelligence::live_diagnostics_snapshot();
+    let values = [
+        snapshot.frames_seen as jlong,
+        snapshot.frames_dropped_idle as jlong,
+        snapshot.board_presence_acquired as jlong,
+        snapshot.board_presence_lost as jlong,
+        snapshot.overlay_updates_accepted as jlong,
+        snapshot.overlay_updates_rejected as jlong,
+        snapshot.unclear_entries as jlong,
+        snapshot.unclear_timeouts as jlong,
+    ];
+    let output = match env.new_long_array(values.len() as i32) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_long_array_region(&output, 0, &values).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetOverlayRevision(
     _env: JNIEnv<'_>, _class: JClass,
 ) {
@@ -417,12 +444,14 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAcceptO
         Err(_) => return JNI_FALSE,
     };
     if key.is_empty() { return JNI_FALSE; }
-    if live_intelligence::accept_overlay_revision(
+    let accepted = live_intelligence::accept_overlay_revision(
         generation as u64,
         frame_sequence as u64,
         &key,
         black_orientation == JNI_TRUE,
-    ) { JNI_TRUE } else { JNI_FALSE }
+    );
+    live_intelligence::record_overlay_update(accepted);
+    if accepted { JNI_TRUE } else { JNI_FALSE }
 }
 
 #[no_mangle]
