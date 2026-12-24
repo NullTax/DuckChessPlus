@@ -54,7 +54,7 @@ fn score_window(pixels: &[i32], stride: usize, left: usize, top: usize, size: us
             error += i64::from((rgb.0 - expected[0]).abs() + (rgb.1 - expected[1]).abs() + (rgb.2 - expected[2]).abs());
         }
     }
-    (error / 64) as f32 < separation as f32 * MAX_CLASS_ERROR_RATIO
+    ((error / 64) as f32) < separation as f32 * MAX_CLASS_ERROR_RATIO
 }
 
 fn contains_pattern(pixels: &[i32], width: usize, height: usize) -> bool {
