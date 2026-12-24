@@ -2375,6 +2375,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private fun publishPositionUpdate(norm: NormalizedRect, statusMsg: String) {
         modalOccludedActive = false
+        RustChessCore.rejectLiveObservationCandidate()
         staleBoardAnalysisInvalidated = false
         currentSuggestions = emptyList()
         val pos = gameTracker.position
