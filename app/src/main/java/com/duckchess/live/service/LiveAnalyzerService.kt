@@ -826,11 +826,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun markBoardPresenceConfirmed(nowMs: Long = System.currentTimeMillis()) {
         boardPresenceConfirmedAtMs = nowMs.coerceAtLeast(1L)
+        RustChessCore.updateBoardPresence(true)
     }
 
     private fun clearBoardPresenceGate(resetProtection: Boolean = true) {
         boardPresenceConfirmedAtMs = 0L
         unclearProtectionActive = false
+        RustChessCore.updateBoardPresence(false)
         if (resetProtection) RustChessCore.resetUnclearProtection()
     }
 
@@ -991,6 +993,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val pm = getSystemService(PowerManager::class.java)
             val km = getSystemService(KeyguardManager::class.java)
             if (!isDeviceScreenInteractive || pm?.isInteractive == false || km?.isKeyguardLocked == true) {
+                clearBoardPresenceGate()
                 try {
                     imageReader?.acquireLatestImage()?.close()
                 } catch (_: Throwable) {
@@ -1000,8 +1003,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 return
             }
             if (LiveStateRepository.isMainActivityVisible) {
-                boardPresenceConfirmedAtMs = 0L
-                unclearProtectionActive = false
+                clearBoardPresenceGate(resetProtection = false)
                 // Pause screen scanning and scrub previous screen pixels while user is inside duckchess main UI
                 try {
                     imageReader?.acquireLatestImage()?.close()
@@ -3187,6 +3189,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     override fun onDestroy() {
         serviceAlive = false
+        clearBoardPresenceGate()
         instance = null
         engineReqGen.incrementAndGet()
         LiveStateRepository.onMainActivityVisibilityChanged = null
