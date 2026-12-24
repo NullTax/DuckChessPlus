@@ -79,6 +79,10 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     )
 
     private var activePrototypes: MutableMap<Char, MutableList<FloatArray>> = HashMap()
+    private var cachedBuiltInThemeCheckedAtMs = 0L
+    private var cachedBuiltInThemeCheckValid = false
+    private var cachedBuiltInThemeProfile: ThemeProfile? = null
+    private var cachedBuiltInThemeMean = Float.MAX_VALUE
     private val themeBank: ArrayList<ThemeProfile> = ArrayList()
     private val builtInThemes: List<ThemeProfile> by lazy { loadBuiltInThemeProfiles() }
     private val universalPriors: Map<Char, List<FloatArray>> by lazy { UniversalPiecePriors.buildBaselinePrototypes() }
@@ -113,6 +117,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         resetMotionTracking()
         themeBank.clear()
         activePrototypes.clear()
+        invalidateBuiltInThemeCache()
         calibratedWhiteL = Float.NaN
         calibratedBlackL = Float.NaN
         themeBankFile?.let { file ->
@@ -252,24 +257,28 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         arrowMask: BooleanArray? = null,
         keepOrientation: Boolean = false
     ): Boolean {
-        val sigs = extractAllSignatures(canonicalPixels, arrowMask)
+        val nativeBatch = RustChessCore.extractAllSignaturesBatch(canonicalPixels, arrowMask)
+        val sigs = nativeBatch?.rows ?: extractAllSignatures(canonicalPixels, arrowMask)
+        return selectBestThemeUsingSignatures(
+            canonicalPixels, arrowMask, keepOrientation, sigs, nativeBatch?.packed
+        )
+    }
+
+    private fun selectBestThemeUsingSignatures(
+        canonicalPixels: IntArray,
+        arrowMask: BooleanArray?,
+        keepOrientation: Boolean,
+        sigs: Array<FloatArray>,
+        packedSignatures: FloatArray?
+    ): Boolean {
+        // A new explicit theme-selection pass always refreshes the built-in cache.
+        invalidateBuiltInThemeCache()
 
         fun findClosest(candidates: List<ThemeProfile>): Pair<ThemeProfile?, Float> {
             var bestProf: ThemeProfile? = null
             var bestMeanDist = Float.MAX_VALUE
             for (profile in candidates) {
-                var sum = 0f
-                for (visIdx in 0 until 64) {
-                    var minD = Float.MAX_VALUE
-                    for (protoList in profile.prototypes.values) {
-                        for (p in protoList) {
-                            val d = zeroShiftMse(sigs[visIdx], p)
-                            if (d < minD) minD = d
-                        }
-                    }
-                    sum += minD
-                }
-                val mean = sum / 64f
+                val mean = scoreThemeProfile(profile, sigs, packedSignatures)
                 if (mean < bestMeanDist) {
                     bestMeanDist = mean
                     bestProf = profile
@@ -290,7 +299,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             return true
         }
 
-        val (bestBuiltIn, builtInDist) = findClosest(builtInThemes)
+        val (bestBuiltIn, builtInDist) = resolveBuiltInThemeProfile(sigs, packedSignatures)
         if (bestBuiltIn != null && builtInDist < 0.056f) {
             activePrototypes = bestBuiltIn.prototypes
             calibratedWhiteL = Float.NaN
@@ -324,10 +333,13 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         arrowMask: BooleanArray? = null,
         preferredOrientation: String? = null
     ): RecognitionOutput {
+        val nativeBatch = RustChessCore.extractAllSignaturesBatch(canonicalPixels, arrowMask)
+        val sigs = nativeBatch?.rows ?: extractAllSignatures(canonicalPixels, arrowMask)
         if (!isCalibrated) {
-            selectBestTheme(canonicalPixels, arrowMask, keepOrientation = true)
+            selectBestThemeUsingSignatures(
+                canonicalPixels, arrowMask, true, sigs, nativeBatch?.packed
+            )
         }
-        val sigs = extractAllSignatures(canonicalPixels, arrowMask)
         val features = extractBoardColorFeatures(canonicalPixels, sigs, arrowMask)
 
         val normPref = when (preferredOrientation) {
@@ -337,7 +349,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         }
 
         val directMidOri = inferMidGameOrientationFromFeatures(sigs, features)
-        val evidenceScore = evaluateOrientationEvidence(sigs, features)
+        val evidenceScore = evaluateOrientationEvidence(sigs, features, nativeBatch?.packed)
 
         val resolvedOri = when {
             normPref != null -> {
@@ -356,7 +368,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         }
 
         orientation = resolvedOri
-        return recognizeWithPrecomputed(canonicalPixels, sigs, features, arrowMask)
+        return recognizeWithPrecomputed(canonicalPixels, sigs, features, arrowMask, nativeBatch?.packed)
     }
 
     private fun inferMidGameOrientation(
@@ -417,7 +429,8 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
 
     private fun evaluateOrientationEvidence(
         sigs: Array<FloatArray>,
-        features: ColorFeatures
+        features: ColorFeatures,
+        packedSignatures: FloatArray? = null
     ): Float {
         val order = (0 until 64).sortedByDescending { features.occScores[it] }
         var bestK = 0
@@ -478,7 +491,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
             }
         }
 
-        val protos = resolvePrototypesForSigs(sigs) ?: universalPriors
+        val protos = resolvePrototypesForSigs(sigs, packedSignatures) ?: universalPriors
         val allClasses = protos.keys.toList()
         val whiteClasses = allClasses.filter { it != '.' && it.isUpperCase() }
         val blackClasses = allClasses.filter { it != '.' && it.isLowerCase() }
@@ -555,34 +568,90 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         return labRowScore * 0.65f + pawnScore + backRankScore
     }
 
-    private fun resolvePrototypesForSigs(sigs: Array<FloatArray>): Map<Char, List<FloatArray>>? {
-        if (activePrototypes.isNotEmpty()) return activePrototypes
-        if (builtInThemes.isNotEmpty()) {
-            var bestProf: ThemeProfile? = null
-            var bestMean = Float.MAX_VALUE
-            for (profile in builtInThemes) {
-                var sum = 0f
-                for (visIdx in 0 until 64) {
-                    var minD = Float.MAX_VALUE
-                    for (protoList in profile.prototypes.values) {
-                        for (p in protoList) {
-                            val d = zeroShiftMse(sigs[visIdx], p)
-                            if (d < minD) minD = d
-                        }
-                    }
-                    sum += minD
-                }
-                val mean = sum / 64f
-                if (mean < bestMean) {
-                    bestMean = mean
-                    bestProf = profile
-                }
-            }
-            if (bestProf != null && bestMean < 0.056f) {
-                return bestProf.prototypes
+    private fun flattenThemeProfilePrototypes(profile: ThemeProfile): FloatArray? {
+        var count = 0
+        for (vectors in profile.prototypes.values) {
+            for (vector in vectors) if (vector.size == 2 * SIG_AREA) count++
+        }
+        if (count == 0) return null
+        val flattened = FloatArray(count * 2 * SIG_AREA)
+        var offset = 0
+        for (vectors in profile.prototypes.values) {
+            for (vector in vectors) {
+                if (vector.size != 2 * SIG_AREA) continue
+                vector.copyInto(flattened, offset)
+                offset += vector.size
             }
         }
-        return null
+        return flattened
+    }
+
+    private fun scoreThemeProfile(
+        profile: ThemeProfile,
+        sigs: Array<FloatArray>,
+        packedSignatures: FloatArray?
+    ): Float {
+        if (packedSignatures != null) {
+            val flattenedPrototypes = flattenThemeProfilePrototypes(profile)
+            if (flattenedPrototypes != null) {
+                RustChessCore.scoreThemeProfile(packedSignatures, flattenedPrototypes)?.let { return it }
+            }
+        }
+        var sum = 0f
+        for (visIdx in 0 until 64) {
+            var minD = Float.MAX_VALUE
+            for (protoList in profile.prototypes.values) {
+                for (prototype in protoList) {
+                    if (prototype.size != 2 * SIG_AREA) continue
+                    val distance = zeroShiftMse(sigs[visIdx], prototype)
+                    if (distance < minD) minD = distance
+                }
+            }
+            sum += minD
+        }
+        return sum / 64f
+    }
+
+    private fun invalidateBuiltInThemeCache() {
+        cachedBuiltInThemeCheckedAtMs = 0L
+        cachedBuiltInThemeCheckValid = false
+        cachedBuiltInThemeProfile = null
+        cachedBuiltInThemeMean = Float.MAX_VALUE
+    }
+
+    private fun resolveBuiltInThemeProfile(
+        sigs: Array<FloatArray>,
+        packedSignatures: FloatArray?
+    ): Pair<ThemeProfile?, Float> {
+        val now = System.nanoTime() / 1_000_000L
+        if (cachedBuiltInThemeCheckValid &&
+            (now - cachedBuiltInThemeCheckedAtMs).coerceAtLeast(0L) < 1_000L
+        ) {
+            return cachedBuiltInThemeProfile to cachedBuiltInThemeMean
+        }
+        var bestProfile: ThemeProfile? = null
+        var bestMean = Float.MAX_VALUE
+        for (profile in builtInThemes) {
+            val mean = scoreThemeProfile(profile, sigs, packedSignatures)
+            if (mean < bestMean) {
+                bestMean = mean
+                bestProfile = profile
+            }
+        }
+        cachedBuiltInThemeCheckedAtMs = now
+        cachedBuiltInThemeCheckValid = true
+        cachedBuiltInThemeProfile = bestProfile
+        cachedBuiltInThemeMean = bestMean
+        return bestProfile to bestMean
+    }
+
+    private fun resolvePrototypesForSigs(
+        sigs: Array<FloatArray>,
+        packedSignatures: FloatArray?
+    ): Map<Char, List<FloatArray>>? {
+        if (activePrototypes.isNotEmpty()) return activePrototypes
+        val (bestProfile, bestMean) = resolveBuiltInThemeProfile(sigs, packedSignatures)
+        return bestProfile?.prototypes?.takeIf { bestMean < 0.056f }
     }
 
     /**
@@ -764,7 +833,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         val (whiteBb, blackBb, occBb) = computeBitboards(features)
 
         // Auto-resolve built-in theme prototypes when uncalibrated so mid-game sync works out-of-the-box
-        val protos: Map<Char, List<FloatArray>>? = resolvePrototypesForSigs(sigs)
+        val protos: Map<Char, List<FloatArray>>? = resolvePrototypesForSigs(sigs, packedSignatures)
 
         val recognizedLabels = CharArray(64) { '.' }
         val squareClassDistances = Array(64) { HashMap<Char, Float>(8) }

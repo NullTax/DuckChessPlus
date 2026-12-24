@@ -363,6 +363,18 @@ internal object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    /** Scores every square against a theme's flattened prototype bank in Rust. */
+    fun scoreThemeProfile(signaturesFlat: FloatArray, prototypeData: FloatArray): Float? {
+        if (!available || signaturesFlat.size != 64 * 2592 ||
+            prototypeData.isEmpty() || prototypeData.size % 2592 != 0) return null
+        return try {
+            nativeScoreThemeProfile(signaturesFlat, prototypeData)
+                .firstOrNull()?.takeIf { it.isFinite() && it >= 0f }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     /** Completes the 64-square prototype-distance matrix inside Rust for rare repair frames. */
     fun completePieceClassDistances(
         signaturesFlat: FloatArray,
@@ -787,6 +799,12 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeResetLiveObservationGate()
+
+    @JvmStatic
+    private external fun nativeScoreThemeProfile(
+        signatures: FloatArray,
+        prototypes: FloatArray
+    ): FloatArray
 
     @JvmStatic
     private external fun nativeCompletePieceClassDistances(

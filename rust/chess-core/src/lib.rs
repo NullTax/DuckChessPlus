@@ -4626,3 +4626,76 @@ mod legal_visual_repair_tests {
         assert_eq!(&result.0,start);
     }
 }
+
+
+// Mean best zero-shift prototype distance for one theme profile. This is used only
+// during initial theme resolution (and its short retry window), not every frame.
+fn score_theme_profile_rust(signatures: &[f32], prototypes: &[f32]) -> Option<f32> {
+    const SIG_LEN: usize = 2592;
+    if signatures.len() != 64 * SIG_LEN || prototypes.is_empty() ||
+        prototypes.len() > 13 * 8 * SIG_LEN || prototypes.len() % SIG_LEN != 0 {
+        return None;
+    }
+    let prototype_count = prototypes.len() / SIG_LEN;
+    let mut total = 0.0f32;
+    for visual in 0..64 {
+        let signature = &signatures[visual * SIG_LEN..(visual + 1) * SIG_LEN];
+        let mut best = f32::MAX;
+        for index in 0..prototype_count {
+            let start = index * SIG_LEN;
+            let candidate = shift_mse_rust(signature, &prototypes[start..start + SIG_LEN], 0, 0);
+            if candidate < best { best = candidate; }
+        }
+        if !best.is_finite() { return None; }
+        total += best;
+    }
+    Some(total / 64.0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeScoreThemeProfile(
+    mut env: JNIEnv<'_>, _class: JClass,
+    signatures: JFloatArray, prototypes: JFloatArray,
+) -> jfloatArray {
+    if env.get_array_length(&signatures).unwrap_or(-1) != 64 * 2592 {
+        return std::ptr::null_mut();
+    }
+    let prototype_len = env.get_array_length(&prototypes).unwrap_or(-1);
+    if prototype_len <= 0 || prototype_len as usize % 2592 != 0 {
+        return std::ptr::null_mut();
+    }
+    let mut sig = vec![0.0f32; 64 * 2592];
+    let mut proto = vec![0.0f32; prototype_len as usize];
+    if env.get_float_array_region(&signatures, 0, &mut sig).is_err() ||
+        env.get_float_array_region(&prototypes, 0, &mut proto).is_err() {
+        return std::ptr::null_mut();
+    }
+    let Some(score) = score_theme_profile_rust(&sig, &proto) else {
+        return std::ptr::null_mut();
+    };
+    let output = match env.new_float_array(1) {
+        Ok(array) => array, Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_float_array_region(&output, 0, &[score]).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
+#[cfg(test)]
+mod theme_profile_scoring_tests {
+    use super::*;
+
+    #[test]
+    fn exact_theme_prototypes_score_zero() {
+        let signatures = vec![0.25f32; 64 * 2592];
+        let prototypes = vec![0.25f32; 4 * 2592];
+        assert_eq!(score_theme_profile_rust(&signatures, &prototypes), Some(0.0));
+    }
+
+    #[test]
+    fn theme_profile_scoring_rejects_bad_shapes() {
+        assert_eq!(score_theme_profile_rust(&[], &[0.0;2592]), None);
+        assert_eq!(score_theme_profile_rust(&[0.0;64*2592], &[0.0;2591]), None);
+    }
+}
