@@ -490,10 +490,12 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeObserve
     let board_present = live_intelligence::board_presence_is_fresh(
         now_elapsed_ms, live_intelligence::BOARD_PRESENCE_MAX_AGE_MS
     );
-    let waiting_for_clear = unclear_protection_state()
-        .lock().unwrap_or_else(|p| p.into_inner()).waiting_for_clear;
+    let (is_active, waiting_for_clear) = {
+        let state = unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner());
+        (state.active, state.waiting_for_clear)
+    };
     if !board_present {
-        return if waiting_for_clear { 4 } else { 1 };
+        return if waiting_for_clear { 4 } else if is_active { 1 } else { 0 };
     }
     let gate_confirmed = live_intelligence::observe_unclear_activation_gate(
         frame_sequence.max(0) as u64,
