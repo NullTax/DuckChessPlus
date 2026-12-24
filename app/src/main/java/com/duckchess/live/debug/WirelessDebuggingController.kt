@@ -405,11 +405,11 @@ object WirelessDebuggingController {
                 } finally {
                     key?.fill(0)
                 }
-                val stdout = result.substringAfter("STDOUT:\\n", "").substringBefore("\\nSTDERR:").trim()
+                val stdout = result.substringAfter("STDOUT:\n", "").substringBefore("\nSTDERR:").trim()
                 val statusLine = stdout.lineSequence().map { it.trim() }
                     .lastOrNull { it.matches(Regex("\\d+\\|\\d+\\|-?\\d+\\|\\d+\\|-?\\d+\\|\\d+")) }
                 val fields = statusLine?.split('|')
-                if (!result.startsWith("OK\\nEXIT=0\\n") || fields == null || fields.size != 6) {
+                if (!result.startsWith("OK\nEXIT=0\n") || fields == null || fields.size != 6) {
                     mainHandler.post {
                         publish(
                             phase = DebuggingPhase.ERROR,
