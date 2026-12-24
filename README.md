@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.4-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.5-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,35 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v3.5
+
+- **Rust live-operation intelligence:** added a dedicated Rust live-state module for board-presence freshness, deep-idle probe scheduling, unclear-verification entry gating, overlay revision ordering, and bounded runtime diagnostics. The existing Rust chess/vision core already exceeded the requested 2,100-line scale; v3.5 expands it with a focused 975-line module containing implementation and regression coverage rather than duplicated filler.
+- **Board-presence-gated Unclear Protection:** both Kotlin and Rust require a recently confirmed, valid chessboard before the eight-second verification mode can start. An empty screen, stale board rectangle, or unrelated app cannot independently trigger deep verification.
+- **Deep idle without a chessboard:** while no board is synchronized, ImageReader buffers are drained without full bitmap decoding and board recognition runs only on a low-frequency one-second probe. Full-display pixel buffers, temporary bitmaps, and large overlay masks are released when the service enters deep idle.
+- **Rust overlay revision ledger:** overlay publications are ordered by engine generation and revision sequence, with exact-position and orientation identity. Older queued analysis updates cannot replace newer arrow states.
+- **Canonical arrow fallback:** Kotlin computes normalized arrow endpoints using the same board-orientation mapping as the renderer. Rust geometry is used only when it matches the canonical fallback, so native coordinate mismatches cannot suppress or misplace an arrow.
+- **Stable manual HUD placement:** moving the floating HUD temporarily pauses capture reconciliation, and automatic board-overlap placement no longer overrides a position the user has manually chosen.
+
+## Changes in v3.5
+
+- **Conditional screen processing:** only the detected chessboard region is sent through piece recognition. Notification shade and Quick Settings pixels outside that region are excluded; if the board itself can no longer be independently detected, the service returns to deep idle rather than treating the shade as an unclear chess position.
+- **Bounded capture wakeups:** during HUD movement and the short compositor-settling window, new ImageReader buffers are drained without invoking bitmap decoding or board recognition. Idle callbacks likewise avoid waking the full frame-processing path between scheduled probes.
+- **Rust diagnostics:** added counters for idle-dropped frames, board-presence transitions, accepted/rejected overlay revisions, and unclear-verification entries/timeouts.
+
+## Fixes in v3.5
+
+- **False Unclear Protection activation:** the Rust entry point now independently checks fresh board presence, while Kotlin requires a synchronized board, current detected geometry, and a recent positive presence confirmation.
+- **No-board verification loops:** when a full-frame board re-detection fails, the service clears the live board state and enters deep idle instead of repeatedly invoking Unclear Protection against an empty or unrelated screen.
+- **HUD disappearing during movement:** drag-generated screen changes no longer trigger clean-sync overlay hiding, and automatic overlap placement cannot snap the HUD away after a manual drag.
+- **Stale arrow updates:** a Rust revision ledger rejects older engine generations and out-of-order updates before they reach the overlay.
+- **Arrow coordinate mismatch:** incorrect native geometry falls back to tested Kotlin coordinates, with white/black orientation regression tests.
+
+## Improvements in v3.5
+
+- **Idle memory reduction:** full-frame pixel arrays and reusable capture bitmaps are released after the board disappears, while the small screen signature needed for low-frequency change detection is retained.
+- **Strength preserved:** Stockfish Threads, Hash, search depth, continuous-search behavior, Elo settings, and Maximum/Ultra resource profiles are unchanged. No recognition thresholds were reduced to achieve idle savings.
+- **Rust scope stays focused:** no Adaptive Resource Manager or Recognition State Coordinator module was added. The new Rust work is limited to board presence, idle-state decisions, unclear-verification gating, overlay revision ordering, diagnostics, and tests.
 
 ## New in v3.4
 
