@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.7-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.8-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,22 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v3.8
+
+- **Optional unrestricted battery request:** settings can ask Android to exempt DuckChess+ from battery optimizations so background board-presence checks are less likely to be delayed. The user must approve the system request; declining does not disable Deep Idle.
+
+## Changes in v3.8
+
+- **Battery exemption status:** the settings control checks Android's current exemption state on resume and reports whether unrestricted battery usage is enabled.
+
+## Fixes in v3.8
+
+- **Battery request fallback:** if the direct system approval screen is unavailable, DuckChess+ opens Android's battery-optimization settings instead of failing silently.
+
+## Improvements in v3.8
+
+- **User-controlled background behavior:** the app explains the possible battery impact before opening system settings. No battery setting is changed automatically, and Stockfish search resources remain untouched.
 
 ## New in v3.7
 
