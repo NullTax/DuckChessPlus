@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.3-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.4-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,28 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v3.4
+
+- **Bounded live-reconciliation recovery:** unresolved board observations now stay active, request fresh compositor frames on a throttled 120 ms cadence, and escalate to the existing clean-sync flow after 900 ms without a trusted resolution.
+- **Trusted visual-baseline tracking:** each accepted board thumbnail retains the arrow mask that was present when it was captured, allowing later comparisons to ignore both old and current DuckChess+ overlay paint without discarding underlying board-change evidence.
+
+## Changes in v3.4
+
+- **Overlay-aware movement detection:** thumbnail comparisons now exclude only the old and current overlay paint masks. Arrow-mask transitions are idempotent, and baseline refresh waits for the 115 ms redraw window plus completion of the three-fresh-frame old/new-mask transition.
+- **Fresh-frame recovery:** pending, stale, invalid, rejected, piece-hold, premove-settling, and consumed-frame exception paths now explicitly request fresh observations through one bounded recovery policy.
+- **Conservative baseline acceptance:** a chess-position result of unchanged can no longer replace the trusted thumbnail when the visible board still differs beyond the existing 1.25 visual-change threshold.
+
+## Fixes in v3.4
+
+- **Missed-move baseline loss:** the capture service no longer silently adopts a changed board image as its new baseline when recognition still reports the old chess position. It preserves the trusted baseline, keeps recognition active, and escalates unresolved disagreement to clean sync.
+- **Stale-arrow fail-open:** the 650 ms suppression timer no longer automatically reveals arrows from the previous position. It checks for unresolved observations and continues recovery instead.
+- **Premove and piece-hold recovery:** unresolved visual mismatches are not cleared by a premove preview or an in-progress piece hold, and old arrows are not restored while a known mismatch remains latched.
+
+## Improvements in v3.4
+
+- **Capture-path diagnostics and bounded retries:** recovery logs identify why reconciliation was escalated, while compositor nudges are throttled to avoid an unbounded redraw loop.
+- **Recognition and engine behavior preserved:** existing confidence thresholds, Rust observation confirmation rules, Stockfish strength/resource settings, and the validated motion-tracking behavior remain unchanged. No new predictive piece-movement tracking was added.
 
 ## New in v3.3
 
