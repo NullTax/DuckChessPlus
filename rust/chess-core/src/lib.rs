@@ -4604,7 +4604,7 @@ mod legal_visual_repair_tests {
     fn rust_repair_adds_a_missing_king_on_an_occupied_square() {
         let mut board=[b'.';64];
         board[4]=b'K'; board[12]=b'P'; board[60]=b'Q';
-        let costs=costs_with_preferences(&[(60,b'k',0.001),(60,b'q',0.2)]);
+        let mut costs=costs_with_preferences(&[(60,b'k',0.001),(60,b'q',0.2)]);
         let occupied=(1u64<<4)|(1u64<<12)|(1u64<<60);
         let (fixed,white,black)=repair_legal_visual_board_rust(
             &board,&costs,&[128.0;192],occupied,(1u64<<4)|(1u64<<12)|(1u64<<60),0,false
