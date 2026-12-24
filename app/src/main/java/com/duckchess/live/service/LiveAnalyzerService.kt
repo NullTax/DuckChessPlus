@@ -113,7 +113,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private val releaseIdleStockfishRunnable = Runnable {
         val trulyIdle = !hasValidBoardSync || !isScreenUnlockedAndInteractive() ||
             LiveStateRepository.isMainActivityVisible
-        if (trulyIdle && !pendingSync && boardOcclusionSinceMs <= 0L && ::stockfish.isInitialized) {
+        if (trulyIdle && !pendingSync && boardOcclusionSinceMs <= 0L && this::stockfish.isInitialized) {
             // Releasing the native process frees its configured hash allocation. The next
             // board starts the same engine again and reapplies the unchanged resource profile.
             stockfish.destroyProcess()
@@ -1076,7 +1076,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private fun scheduleIdleStockfishRelease() {
         val handler = captureHandler ?: return
         handler.removeCallbacks(releaseIdleStockfishRunnable)
-        handler.postDelayed(releaseIdleStockfishRunnable, 1_500L)
+        handler.postDelayed(releaseIdleStockfishRunnable, 3_000L)
     }
 
     private fun scheduleNextFrame(delayMs: Long) {
