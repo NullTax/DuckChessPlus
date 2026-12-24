@@ -2417,7 +2417,7 @@ fn classify_piece_signatures_rust(
             (occ_bb&bit)==0
         };
         let mut label=b'.';
-        let mut confidence=0.0f32;
+        let confidence: f32;
         let mut distances=[f32::MAX;13];
         if empty_gate {
             confidence=if mask_allowed{0.94}else{0.8};
