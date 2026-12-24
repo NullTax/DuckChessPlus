@@ -1774,6 +1774,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     }
 
     private fun retainTrustedPositionAfterForceSyncFailure(status: String, norm: NormalizedRect? = detectedNormRect) {
+        invalidateStaleBoardAnalysis()
         hasValidBoardSync = true
         mainHandler.post {
             if (norm != null) boardOverlayView.setBoardNormRect(norm)

@@ -2041,6 +2041,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         norm: NormalizedRect? = detectedNormRect
     ) {
         if (!wasSynced) return
+        invalidateStaleBoardAnalysis()
         hasValidBoardSync = true
         captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
         mainHandler.post {
