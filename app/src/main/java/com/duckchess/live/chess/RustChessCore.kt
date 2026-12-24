@@ -40,6 +40,10 @@ internal object RustChessCore {
     const val OBSERVATION_UNCHANGED = 2
     const val OBSERVATION_STALE = -1
     const val OBSERVATION_INVALID = -2
+    const val UNCLEAR_IDLE = 0
+    const val UNCLEAR_ACTIVE = 1
+    const val UNCLEAR_CONFIRMED = 2
+    const val UNCLEAR_TIMED_OUT = 3
     private const val MAX_CONFIRMATION_GAP_NS = 750_000_000L
     private val available: Boolean = try {
         System.loadLibrary("duckchess_core")
@@ -223,6 +227,39 @@ internal object RustChessCore {
     }
 
     @Synchronized
+    fun startUnclearProtection(nowElapsedMs: Long): Int {
+        if (!available || nowElapsedMs < 0L) return UNCLEAR_IDLE
+        return try { nativeStartUnclearProtection(nowElapsedMs) }
+        catch (_: UnsatisfiedLinkError) { UNCLEAR_IDLE }
+        catch (_: SecurityException) { UNCLEAR_IDLE }
+    }
+
+    fun observeUnclearProtection(
+        frameSequence: Long,
+        nowElapsedMs: Long,
+        trustedBoard: CharArray,
+        observedBoard: CharArray,
+        blackOrientation: Boolean,
+        confidence: Float
+    ): Int {
+        if (!available || frameSequence <= 0L || nowElapsedMs < 0L ||
+            trustedBoard.size != 64 || observedBoard.size != 64) return UNCLEAR_IDLE
+        return try {
+            nativeObserveUnclearProtection(
+                frameSequence, nowElapsedMs, trustedBoard.concatToString(),
+                observedBoard.concatToString(), blackOrientation, confidence
+            )
+        } catch (_: UnsatisfiedLinkError) { UNCLEAR_IDLE }
+          catch (_: SecurityException) { UNCLEAR_IDLE }
+    }
+
+    fun resetUnclearProtection() {
+        if (!available) return
+        try { nativeResetUnclearProtection() }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
+    }
+
     fun rejectLiveObservationCandidate() {
         clearFallbackCandidate()
         if (available) {
@@ -823,6 +860,18 @@ internal object RustChessCore {
         overallConfidence: Float,
         blackOrientation: Boolean
     ): IntArray
+
+    @JvmStatic
+    private external fun nativeStartUnclearProtection(nowElapsedMs: Long): Int
+
+    @JvmStatic
+    private external fun nativeObserveUnclearProtection(
+        frameSequence: Long, nowElapsedMs: Long, trustedBoard: String,
+        observedBoard: String, blackOrientation: Boolean, confidence: Float
+    ): Int
+
+    @JvmStatic
+    private external fun nativeResetUnclearProtection()
 
     @JvmStatic
     private external fun nativeRejectLiveObservationCandidate()
