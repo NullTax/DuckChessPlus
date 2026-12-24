@@ -398,6 +398,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         isDeviceScreenInteractive = pm?.isInteractive != false
         settingsStore = SettingsStore.get(this)
         lastAppliedSettings = settingsStore.settings
+        unclearProtectionActive = false
+        RustChessCore.resetUnclearProtection()
         stockfish = StockfishUciEngine(this)
         vision = DuckVisionEngine(File(filesDir, SettingsStore.THEME_BANK_FILENAME))
         LiveStateRepository.addThemeClearListener(themeClearListener)
@@ -1458,9 +1460,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (lastAppliedSettings?.unclearProtectionEnabled == true) {
             val protection = RustChessCore.startUnclearProtection(System.nanoTime() / 1_000_000L)
             when (protection) {
-                RustChessCore.UNCLEAR_ACTIVE, 2 -> {
+                RustChessCore.UNCLEAR_ACTIVE, RustChessCore.UNCLEAR_WAITING_FOR_CLEAR -> {
                     unclearProtectionActive = protection == RustChessCore.UNCLEAR_ACTIVE
                     liveReconciliationWatchdog.reset()
+                    if (unclearProtectionActive) {
+                        Log.i("DuckChessLive", "Unclear Protection activated: full-frame board scan and dual-orientation verification")
+                        mainHandler.post {
+                            LiveStateRepository.update { it.copy(statusMessage = "Unclear Protection · verifying complete board") }
+                            floatingHudView?.render(LiveStateRepository.current)
+                        }
+                    }
                     requestCompositorNudge()
                     return false
                 }
@@ -1976,7 +1985,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (unclearProtectionActive || liveFrameVerifyCounter % 8 == 0) {
             if (!BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, region)) {
                 cachedDetectedRegion = null
-                triggerCleanSync(130L)
+                if (unclearProtectionActive) {
+                    noteUnresolvedLiveObservation(nowMs, "Unclear Protection detected a board-boundary mismatch")
+                } else {
+                    triggerCleanSync(130L)
+                }
                 return
             }
         }
