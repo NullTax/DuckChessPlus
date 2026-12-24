@@ -415,11 +415,11 @@ object RustChessCore {
         secondaryBoard: CharArray?,
         secondarySquareConfidences: FloatArray?,
         secondarySquareMargins: FloatArray?,
-        secondaryMaskedSquares: BooleanArray? = null,
         squareConfidences: FloatArray,
         overallConfidence: Float,
         secondaryScore: Float,
-        blackOrientation: Boolean
+        blackOrientation: Boolean,
+        secondaryMaskedSquares: BooleanArray? = null
     ): CharArray? {
         if (!available || trustedBoard.size != 64 || primaryBoard.size != 64 ||
             (secondaryBoard != null && secondaryBoard.size != 64) ||
