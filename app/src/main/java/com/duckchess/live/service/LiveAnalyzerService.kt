@@ -122,6 +122,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
         ) {
             try {
                 if (serviceAlive && captureHandler === handler && reader === imageReader) {
+                    val now = System.currentTimeMillis()
+                    val draggingHud = hudDragActive || now < hudDragQuietUntilMs
+                    val deepIdle = !hasValidBoardSync && !pendingSync &&
+                        lastIdleProbeAtMs > 0L && now - lastIdleProbeAtMs < LiveFramePacing.IDLE_PROBE_INTERVAL_MS
+                    if (draggingHud || deepIdle) {
+                        // Drain the newest ImageReader buffer without waking bitmap decoding,
+                        // board vision, or overlay reconciliation for frames we intentionally skip.
+                        try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
+                        return@OnImageAvailableListener
+                    }
                     handler.removeCallbacks(processFrameRunnable)
                     processFrame()
                 }
