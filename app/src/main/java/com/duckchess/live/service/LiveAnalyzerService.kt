@@ -127,8 +127,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     val deepIdle = !hasValidBoardSync && !pendingSync &&
                         lastIdleProbeAtMs > 0L && now - lastIdleProbeAtMs < LiveFramePacing.IDLE_PROBE_INTERVAL_MS
                     val occlusionProbePending = boardOcclusionSinceMs > 0L &&
-                        lastBoardOcclusionProbeAtMs > 0L &&
-                        !LiveFramePacing.isBoardOcclusionProbeDue(now, lastBoardOcclusionProbeAtMs)
+                        LiveFramePacing.shouldSkipBoardOcclusionCallback(now, lastBoardOcclusionProbeAtMs)
                     if (draggingHud || deepIdle || occlusionProbePending) {
                         // Drain the newest ImageReader buffer without waking bitmap decoding,
                         // board vision, or overlay reconciliation for frames we intentionally skip.
