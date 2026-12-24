@@ -157,14 +157,29 @@ impl UnclearProtectionState {
             return -1;
         }
         if self.waiting_for_clear {
-            if observed_board == trusted_board && confidence.is_finite() && confidence >= 0.90 {
-                self.waiting_for_clear = false;
-                self.started_at_ms = 0;
-                self.last_sequence = sequence;
+            if sequence <= self.last_sequence { return -2; }
+            self.last_sequence = sequence;
+            if !confidence.is_finite() || confidence < 0.90 || !plausible_position(observed_board.as_bytes()) {
                 self.candidate_board.clear();
                 self.candidate_count = 0;
+                return 4;
             }
-            return 0;
+            if self.candidate_board == observed_board && self.candidate_orientation == black_orientation {
+                self.candidate_count = self.candidate_count.saturating_add(1);
+            } else {
+                self.candidate_board.clear();
+                self.candidate_board.push_str(observed_board);
+                self.candidate_orientation = black_orientation;
+                self.candidate_count = 1;
+            }
+            if self.candidate_count >= 3 {
+                self.waiting_for_clear = false;
+                self.started_at_ms = 0;
+                self.candidate_board.clear();
+                self.candidate_count = 0;
+                return 0;
+            }
+            return 4;
         }
         if !self.active { return 0; }
         if now_ms.saturating_sub(self.started_at_ms) >= Self::WINDOW_MS {
@@ -227,8 +242,10 @@ mod unclear_protection_tests {
         assert_eq!(state.start(100), 1);
         assert_eq!(state.start(8_100), 3);
         assert_eq!(state.start(8_200), 4);
-        assert_eq!(state.observe(1, 8_300, START_BOARD, START_BOARD, false, 0.99), 0);
-        assert_eq!(state.start(8_400), 1);
+        assert_eq!(state.observe(1, 8_300, START_BOARD, START_BOARD, false, 0.99), 4);
+        assert_eq!(state.observe(2, 8_400, START_BOARD, START_BOARD, false, 0.99), 4);
+        assert_eq!(state.observe(3, 8_500, START_BOARD, START_BOARD, false, 0.99), 0);
+        assert_eq!(state.start(8_600), 1);
     }
 
     #[test]
