@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.duckchess.live.chess.ChessPosition
+import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.model.AnalysisSnapshot
 import com.duckchess.live.model.EngineLine
@@ -108,6 +109,9 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile private var nativeFailed = false
     @Volatile private var nativeFailureStreak = 0
     @Volatile private var nextNativeRetryAtMs = 0L
+    private val nativeRecoverySessionId = NEXT_NATIVE_RECOVERY_SESSION_ID.getAndIncrement()
+    @Volatile private var lastNativeFailureDetail: String? = null
+    @Volatile private var lastNativeLaunchFailure: String? = null
     @Volatile private var latestAsyncRequest: PendingAnalysisRequest? = null
     @Volatile private var nativeRecoveryFuture: ScheduledFuture<*>? = null
     private val nativeRecoveryLock = Any()
@@ -135,79 +139,53 @@ class StockfishUciEngine(private val context: Context) {
     private fun resourceProfile(): Pair<Int, Int> {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
-        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val memoryClassMb = (activityManager?.memoryClass ?: 256).coerceAtLeast(64)
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val powerSave = powerManager?.isPowerSaveMode == true
-        val lowRamDevice = activityManager?.isLowRamDevice == true
-        val memoryInfo = ActivityManager.MemoryInfo()
-        try {
-            activityManager?.getMemoryInfo(memoryInfo)
-        } catch (_: Throwable) {
-        }
-        val totalRamMb = (memoryInfo.totalMem / (1024L * 1024L))
-            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: memoryClassMb
-        val availableRamMb = (memoryInfo.availMem / (1024L * 1024L))
-            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: memoryClassMb
-        val lowMemory = memoryInfo.lowMemory || lowRamDevice
-        val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
-            } catch (_: Throwable) {
-                PowerManager.THERMAL_STATUS_NONE
-            }
-        } else {
-            PowerManager.THERMAL_STATUS_NONE
-        }
-
         if (level == "fast") return 1 to 16
         if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val memoryInfo = ActivityManager.MemoryInfo()
+        try { activityManager?.getMemoryInfo(memoryInfo) } catch (_: Throwable) { }
+        val totalRamMb = (memoryInfo.totalMem / (1024L * 1024L))
+            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 2_048
+        val availableRamMb = (memoryInfo.availMem / (1024L * 1024L))
+            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: totalRamMb
+        val lowMemory = memoryInfo.lowMemory || activityManager?.isLowRamDevice == true
+        val powerSave = powerManager?.isPowerSaveMode == true
+        val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try { powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE }
+            catch (_: Throwable) { PowerManager.THERMAL_STATUS_NONE }
+        } else PowerManager.THERMAL_STATUS_NONE
 
-        // Maximum and Ultra share one adaptive full-strength native profile.
-        // Existing safeguards preserve headroom when device conditions are constrained.
-        var threads = availableCores
+        RustChessCore.computeNativeEngineResourceProfile(
+            totalRamMb, availableRamMb, availableCores, lowMemory, powerSave, thermalStatus
+        )?.let { return it[0] to it[1] }
+
+        // Conservative fallback for unsupported ABIs and JVM-only tests.
+        var threads = min(8, availableCores)
         if (lowMemory || powerSave) threads = min(threads, max(1, availableCores / 2))
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {
-            threads = min(threads, max(1, (availableCores * 3) / 4))
-        }
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
-            threads = min(threads, min(2, availableCores))
-        }
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) threads = min(threads, max(1, (availableCores * 3) / 4))
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) threads = min(threads, 3)
         if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) threads = 1
-
-        // Native Stockfish runs outside the app's managed Java heap. Use Android's physical
-        // memory availability instead of treating Runtime.memoryClass as the device RAM limit.
-        // Keep a system reserve and a separate free-memory reserve, then cap the TT at 1 GB.
-        val totalReserveMb = max(384, totalRamMb / 5)
-        val freeReserveMb = max(256, totalRamMb / 12)
-        val physicalCeiling = min(
-            totalRamMb - totalReserveMb,
-            availableRamMb - freeReserveMb
-        ).coerceAtLeast(32).coerceAtMost(1024)
-
-        // Maximum and Ultra use one shared adaptive hash target.
-        var ramFraction = 0.42
-        if (lowMemory) ramFraction = min(ramFraction, 0.18)
-        if (powerSave) ramFraction = min(ramFraction, 0.28)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {
-            ramFraction = min(ramFraction, 0.32)
+        var maxHashMb = when {
+            totalRamMb <= 4_096 -> 512
+            totalRamMb <= 6_144 -> 768
+            else -> 1_024
         }
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
-            ramFraction = min(ramFraction, 0.24)
-        }
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) {
-            ramFraction = min(ramFraction, 0.16)
-        }
-
-        val targetHashMb = (totalRamMb * ramFraction).toInt()
-        // Quantize to 64 MB buckets so small free-memory fluctuations don't keep resizing
-        // Stockfish's transposition table and throwing away useful search information.
-        val hashMb = ((targetHashMb / 64) * 64)
-            .coerceAtLeast(32)
-            .coerceAtMost(physicalCeiling)
+        if (lowMemory) maxHashMb = min(maxHashMb, 256)
+        if (powerSave) maxHashMb = min(maxHashMb, 512)
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) maxHashMb = min(maxHashMb, 512)
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) maxHashMb = min(maxHashMb, 384)
+        val physicalCeiling = min(totalRamMb - max(512, totalRamMb / 4),
+            availableRamMb - max(384, totalRamMb / 8)).coerceAtLeast(32).coerceAtMost(maxHashMb)
+        var fraction = 0.40
+        if (lowMemory) fraction = min(fraction, 0.16)
+        if (powerSave) fraction = min(fraction, 0.28)
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) fraction = min(fraction, 0.32)
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) fraction = min(fraction, 0.24)
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) fraction = min(fraction, 0.16)
+        val hashMb = (((totalRamMb * fraction).toInt() / 64) * 64).coerceAtLeast(32).coerceAtMost(physicalCeiling)
         return threads.coerceIn(1, availableCores) to hashMb
     }
-
     private fun nativeBackendLabel(profile: Pair<Int, Int>): String {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val levelLabel = when (level) {
@@ -345,9 +323,10 @@ class StockfishUciEngine(private val context: Context) {
 
         // A native crash is recoverable: retry after a bounded cooldown instead of
         // permanently pinning this engine selection to Lite until the user changes settings.
-        if (selectedMode == "full" && nativeFailed && NativeEngineRecoveryPolicy.shouldRetry(SystemClock.elapsedRealtime(), nextNativeRetryAtMs)) {
-            nativeFailed = false
-        }
+        val recoveryNowMs = SystemClock.elapsedRealtime()
+        val canRetryNative = RustChessCore.shouldRetryNativeEngine(nativeRecoverySessionId, recoveryNowMs)
+            ?: NativeEngineRecoveryPolicy.shouldRetry(recoveryNowMs, nextNativeRetryAtMs)
+        if (selectedMode == "full" && nativeFailed && canRetryNative) nativeFailed = false
         // Never let a cached Lite result short-circuit a scheduled native Full recovery.
         if (!continuous && !(selectedMode == "full" &&
                 (nativeFailed || nativeFailureStreak > 0)
@@ -400,7 +379,9 @@ class StockfishUciEngine(private val context: Context) {
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         val recoverySuffix = if (selectedMode == "full" && nativeFailed) {
-            val remainingMs = NativeEngineRecoveryPolicy.remainingDelayMs(SystemClock.elapsedRealtime(), nextNativeRetryAtMs)
+            val retryNowMs = SystemClock.elapsedRealtime()
+            val remainingMs = RustChessCore.remainingNativeEngineRetryMs(nativeRecoverySessionId, retryNowMs)
+                ?: NativeEngineRecoveryPolicy.remainingDelayMs(retryNowMs, nextNativeRetryAtMs)
             " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
         } else ""
         val levelLabel = when (thinkingLevel) {
@@ -418,10 +399,12 @@ class StockfishUciEngine(private val context: Context) {
             }
             activeBackendStatus = when {
                 fullWasmAvailable -> "$levelLabel · Stockfish 19 Full · WASM · 1T/${wasmHashMb}MB"
+                selectedMode == "full" && nativeFailed ->
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · ${nativeFailureSummary()} · 1T/${wasmHashMb}MB"
                 selectedMode == "full" && nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
-                    "$levelLabel · Stockfish 19 Lite · WASM fallback · Full is in APK but not extracted · reinstall v2.14 · 1T/${wasmHashMb}MB"
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · Full is in APK but not runnable · 1T/${wasmHashMb}MB"
                 selectedMode == "full" && nativeFullRunnableAvailable ->
-                    "$levelLabel · Stockfish 19 Lite · WASM fallback · bundled Full native failed to launch · 1T/${wasmHashMb}MB"
+                    "$levelLabel · Stockfish 19 Lite · WASM fallback · native Full is unavailable · 1T/${wasmHashMb}MB"
                 selectedMode == "full" ->
                     "$levelLabel · Stockfish 19 Lite · WASM fallback · Full binary not found in this APK · 1T/${wasmHashMb}MB"
                 else -> "$levelLabel · Stockfish 19 Lite · WASM · 1T/${wasmHashMb}MB"
@@ -443,6 +426,8 @@ class StockfishUciEngine(private val context: Context) {
             }
         }
         activeBackendStatus = when {
+            selectedMode == "full" && nativeFailed ->
+                "${nativeFailureSummary()} · WASM fallback unavailable"
             selectedMode == "full" && nativeFullPackagedAvailable && !nativeFullRunnableAvailable ->
                 "Full is in the APK but Android did not extract it · reinstall v2.14"
             selectedMode == "full" && nativeFullRunnableAvailable ->
@@ -468,6 +453,9 @@ class StockfishUciEngine(private val context: Context) {
         nativeFailed = false
         nativeFailureStreak = 0
         nextNativeRetryAtMs = 0L
+        lastNativeFailureDetail = null
+        lastNativeLaunchFailure = null
+        RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
     }
 
     private fun markNativeUnavailable(reason: String) {
@@ -475,17 +463,34 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private fun recordNativeFailure(reason: String, error: Throwable?) {
-        val streak = (nativeFailureStreak + 1).coerceAtMost(6)
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val fallbackStreak = (nativeFailureStreak + 1).coerceAtMost(6)
+        val rustState = RustChessCore.recordNativeEngineFailure(nativeRecoverySessionId, nowElapsedMs)
+        val streak = rustState?.getOrNull(0)?.toInt()?.coerceIn(1, 6) ?: fallbackStreak
+        val retryAt = rustState?.getOrNull(1) ?: (nowElapsedMs + NativeEngineRecoveryPolicy.retryDelayMs(streak))
+        val delayMs = (retryAt - nowElapsedMs).coerceAtLeast(0L)
         nativeFailureStreak = streak
-        val delayMs = NativeEngineRecoveryPolicy.retryDelayMs(streak)
-        nextNativeRetryAtMs = SystemClock.elapsedRealtime() + delayMs
+        nextNativeRetryAtMs = retryAt
         nativeFailed = true
-        if (error == null) {
-            Log.w("DuckChessEngine", "$reason; retry in ${delayMs}ms")
-        } else {
-            Log.e("DuckChessEngine", "$reason; retry in ${delayMs}ms", error)
-        }
+        lastNativeFailureDetail = "$reason: ${error?.message ?: lastNativeLaunchFailure ?: "no additional error detail"}"
+        if (error == null) Log.w("DuckChessEngine", "$reason; retry in ${delayMs}ms")
+        else Log.e("DuckChessEngine", "$reason; retry in ${delayMs}ms", error)
         activeBackendStatus = "Stockfish Full recovering · retry in ${delayMs / 1000}s"
+    }
+
+    private fun nativeFailureSummary(): String {
+        val detail = lastNativeFailureDetail.orEmpty().lowercase()
+        return when {
+            detail.contains("permission denied") || detail.contains("eacces") || detail.contains("not readable/executable") -> "Full launch blocked"
+            detail.contains("no executable") || detail.contains("binary does not exist") -> "Full binary missing"
+            detail.contains("exec format") || detail.contains("wrong elf") || detail.contains("abi mismatch") -> "Full binary incompatible"
+            detail.contains("stream closed") -> "Full UCI stream closed"
+            detail.contains("process exited") -> "Full process exited"
+            detail.contains("handshake") || detail.contains("ready") || detail.contains("deadline") -> "Full engine stalled"
+            detail.contains("search") -> "Full search failed"
+            detail.contains("launch") || detail.contains("could not be started") || detail.contains("cannot run program") -> "Full launch failed"
+            else -> "Full engine recovering"
+        }
     }
 
     /**
@@ -529,6 +534,7 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private fun ensureStarted(nativeEngineVersion: String): Boolean {
+        lastNativeLaunchFailure = null
         val existing = synchronized(processLock) { process }
         if (existing != null) {
             val ready = synchronized(processLock) {
@@ -548,17 +554,23 @@ class StockfishUciEngine(private val context: Context) {
         }
         val stableBinary = StockfishEngineAssets.resolveNativeFullBinary(context)
         val bin = requestedBinary ?: stableBinary ?: run {
-            Log.w("DuckChessEngine", "No executable Stockfish 19 Full ARM64 binary is available in Android nativeLibraryDir.")
+            lastNativeLaunchFailure = "No executable Stockfish 19 Full ARM64 binary is available in Android nativeLibraryDir"
+            Log.w("DuckChessEngine", lastNativeLaunchFailure!!)
             return false
         }
         if (!bin.exists()) {
+            lastNativeLaunchFailure = "Selected Full executable does not exist: ${bin.absolutePath}"
             if (requestedBinary != null) return ensureStarted("stable")
             return false
         }
-        if (!bin.canExecute()) {
-            bin.setExecutable(true)
+        if (!bin.canRead() || !bin.canExecute()) {
+            lastNativeLaunchFailure = "Full executable is not readable/executable in Android nativeLibraryDir: ${bin.absolutePath}"
+            Log.e("DuckChessEngine", "${lastNativeLaunchFailure}; size=${bin.length()}, readable=${bin.canRead()}, executable=${bin.canExecute()}, sdk=${Build.VERSION.SDK_INT}, abis=${Build.SUPPORTED_ABIS.joinToString()}")
+            if (requestedBinary != null && requestedBinary != stableBinary) return ensureStarted("stable")
+            return false
         }
         return try {
+            Log.i("DuckChessEngine", "Starting native Stockfish: path=${bin.absolutePath}, bytes=${bin.length()}, sdk=${Build.VERSION.SDK_INT}, abis=${Build.SUPPORTED_ABIS.joinToString()}")
             val pb = ProcessBuilder(bin.absolutePath)
             pb.redirectErrorStream(true)
             val proc = pb.start()
@@ -574,7 +586,7 @@ class StockfishUciEngine(private val context: Context) {
             sendCommandChecked("uci")
             var gotUciOk = false
             var detectedEngineName: String? = null
-            val uciDeadline = System.currentTimeMillis() + 1800L
+            val uciDeadline = System.currentTimeMillis() + 5_000L
             withNativeWatchdog(proc, uciDeadline) {
                 while (System.currentTimeMillis() < uciDeadline) {
                     val line = readBoundedNativeLine(r, uciDeadline) ?: break
@@ -588,7 +600,8 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
             if (!gotUciOk) {
-                Log.e("DuckChessEngine", "Native Stockfish did not complete its UCI handshake from ${bin.absolutePath}.")
+                lastNativeLaunchFailure = "Native Stockfish UCI handshake timed out from ${bin.absolutePath}"
+                Log.e("DuckChessEngine", lastNativeLaunchFailure!!)
                 destroyProcess()
                 return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
             }
@@ -602,8 +615,9 @@ class StockfishUciEngine(private val context: Context) {
             sendCommandChecked("setoption name MultiPV value 1")
             sendCommandChecked("setoption name UCI_ShowWDL value true")
             sendCommandChecked("setoption name Ponder value false")
-            if (!awaitNativeReady(proc, r, 2500L)) {
-                Log.e("DuckChessEngine", "Native Stockfish failed its initial isready handshake from ${bin.absolutePath}.")
+            if (!awaitNativeReady(proc, r, 12_000L)) {
+                lastNativeLaunchFailure = "Native Stockfish initial resource allocation/isready handshake timed out from ${bin.absolutePath}"
+                Log.e("DuckChessEngine", lastNativeLaunchFailure!!)
                 destroyProcess()
                 return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
             }
@@ -612,7 +626,8 @@ class StockfishUciEngine(private val context: Context) {
             configuredElo = Int.MIN_VALUE
             true
         } catch (error: Exception) {
-            Log.e("DuckChessEngine", "Could not launch native Stockfish from ${bin.absolutePath}; using the fallback engine.", error)
+            lastNativeLaunchFailure = "${error.javaClass.simpleName}: ${error.message ?: "Could not launch native Stockfish"}"
+            Log.e("DuckChessEngine", "Could not launch native Stockfish from ${bin.absolutePath}; size=${bin.length()}, readable=${bin.canRead()}, executable=${bin.canExecute()}, sdk=${Build.VERSION.SDK_INT}, abis=${Build.SUPPORTED_ABIS.joinToString()}; using the fallback engine.", error)
             destroyProcess()
             if (requestedBinary != null && requestedBinary != stableBinary) {
                 return ensureStarted("stable")
@@ -649,21 +664,23 @@ class StockfishUciEngine(private val context: Context) {
             throw IOException("Native Stockfish read deadline exceeded")
         }
         val sb = StringBuilder(128)
-        var sawAnyChar = false
         var overflowed = false
         var discarded = 0
         while (true) {
             val ch = r.read()
             if (ch == -1) {
                 val active = synchronized(processLock) { process }
-                if (active != null && !active.isAlive) {
-                    val exitCode = try { active.exitValue() } catch (_: IllegalThreadStateException) { -1 }
-                    throw IOException("Native Stockfish process exited unexpectedly (code=$exitCode)")
+                val alive = active?.isAlive == true
+                val exitCode = if (active != null && !alive) {
+                    try { active.exitValue() } catch (_: IllegalThreadStateException) { null }
+                } else null
+                val state = when {
+                    exitCode != null -> "process exited with code $exitCode"
+                    alive -> "output stream closed while process still reported alive"
+                    else -> "output stream closed after process teardown"
                 }
-                if (!sawAnyChar) return null
-                return if (overflowed) "" else sb.toString()
+                throw IOException("Native Stockfish UCI $state")
             }
-            sawAnyChar = true
             if (ch == '\n'.code) {
                 return if (overflowed) "" else sb.toString()
             }
@@ -729,21 +746,15 @@ class StockfishUciEngine(private val context: Context) {
             }
         }
 
-        if (!awaitNativeReady(proc, r, 1500L)) {
+        if (!awaitNativeReady(proc, r, 5_000L)) {
             throw IOException("Native Stockfish failed isready sync")
         }
 
-        val profile = resourceProfile()
-        // Reconfigure only when the profile actually changes. Re-sending Hash for every
-        // recognized board can resize/clear the transposition table and discard useful work.
-        if (profile.first != configuredNativeThreads || profile.second != configuredNativeHashMb) {
-            sendCommandChecked("setoption name Threads value ${profile.first}")
-            sendCommandChecked("setoption name Hash value ${profile.second}")
-            if (!awaitNativeReady(proc, r, 3500L)) {
-                throw IOException("Native Stockfish resource reconfiguration failed")
-            }
-            configuredNativeThreads = profile.first
-            configuredNativeHashMb = profile.second
+        // Threads and Hash remain stable for this process lifetime. Re-sizing Hash during
+        // live position updates can stall UCI and discard useful transposition data.
+        val profile = configuredNativeThreads to configuredNativeHashMb
+        if (profile.first !in 1..16 || profile.second < 32) {
+            throw IOException("Native Stockfish resource profile was not initialized")
         }
         activeBackendStatus = nativeBackendLabel(profile)
 
@@ -1215,12 +1226,14 @@ class StockfishUciEngine(private val context: Context) {
         stopCurrentSearch()
         destroyProcess()
         wasmEngine.destroy()
+        RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
         executor.shutdownNow()
         watchdog.shutdownNow()
     }
 
     companion object {
-        private const val CONTINUOUS_IDLE_TIMEOUT_MS = 45_000L
+        private val NEXT_NATIVE_RECOVERY_SESSION_ID = AtomicLong(1L)
+        private const val CONTINUOUS_IDLE_TIMEOUT_MS = 120_000L
         private const val LIVE_UPDATE_INTERVAL_MS = 60L
         private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 256

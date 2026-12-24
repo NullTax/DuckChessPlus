@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.0-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.1-blue?style=flat-square)
 
 </div>
 
@@ -28,6 +28,15 @@
 The universal release package is approximately **100 MB** when it includes the pinned official stable Stockfish 19 Android ARM64 Universal native executable. The optional Full PR development engine is downloaded separately after the user chooses it, and is not bundled in the standard APK. This is not the size of the app's Kotlin/Rust code alone. Actual package size varies by build and packaging.
 
 ---
+
+## New in v3.1
+
+- **Rust-owned native engine supervisor:** Rust now stores isolated per-engine retry state, calculates bounded exponential recovery delays, and reports retry eligibility and remaining cooldown through JNI. Kotlin continues to own Android process creation, UCI streams, and process lifecycle.
+- **Adaptive Ultra/Maximum resource budget:** Rust calculates the native thread and Hash budget from Android-provided CPU count, available/total RAM, power-saver state, and thermal status. CPU and memory headroom are preserved for live recognition and the floating HUD.
+- **Stable per-process engine configuration:** Native Threads and Hash are selected at startup and remain unchanged for that process lifetime. Ordinary board updates no longer trigger repeated Hash resizing and readiness waits that can stall continuous analysis.
+- **More tolerant native startup:** The UCI startup and initial resource-readiness windows are longer. The app no longer tries to modify permissions on Android-managed native-library files and logs the executable path, size, ABI, SDK, and launch exception.
+- **Reliable UCI failure detection:** Unexpected native output EOF is treated as a process/stream failure even if Android still reports the child process as alive. The continuous-search idle watchdog allows up to 120 seconds without UCI output before terminating a stalled process, avoiding premature termination during long searches. The HUD distinguishes launch, process-exit, handshake, and search failures instead of calling every fallback a launch failure.
+- **Regression coverage:** Added Rust tests for isolated engine-recovery sessions, bounded backoff, and resource budgets under low-memory, power-saver, and thermal conditions.
 
 ## New in v3.0
 

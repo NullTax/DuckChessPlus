@@ -39,6 +39,59 @@ internal object RustChessCore {
         false
     }
 
+
+    fun recordNativeEngineFailure(sessionId: Long, nowElapsedMs: Long): LongArray? {
+        if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
+        return try {
+            nativeRecordEngineRecoveryFailure(sessionId, nowElapsedMs)
+                ?.takeIf { it.size == 2 && it[0] in 1L..6L && it[1] >= nowElapsedMs }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
+    fun shouldRetryNativeEngine(sessionId: Long, nowElapsedMs: Long): Boolean? {
+        if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
+        return try { nativeShouldRetryEngine(sessionId, nowElapsedMs) }
+        catch (_: NullPointerException) { null }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+    }
+
+    fun remainingNativeEngineRetryMs(sessionId: Long, nowElapsedMs: Long): Long? {
+        if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
+        return try { nativeRemainingEngineRetryMs(sessionId, nowElapsedMs).coerceAtLeast(0L) }
+        catch (_: NullPointerException) { null }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+    }
+
+    fun resetNativeEngineRecovery(sessionId: Long) {
+        if (!available || sessionId <= 0L) return
+        try { nativeResetEngineRecovery(sessionId) }
+        catch (_: NullPointerException) { }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
+    }
+
+    fun computeNativeEngineResourceProfile(
+        totalRamMb: Int,
+        availableRamMb: Int,
+        availableCores: Int,
+        lowMemory: Boolean,
+        powerSave: Boolean,
+        thermalStatus: Int
+    ): IntArray? {
+        if (!available) return null
+        return try {
+            nativeComputeEngineResourceProfile(
+                totalRamMb, availableRamMb, availableCores, lowMemory, powerSave, thermalStatus
+            )?.takeIf { it.size == 2 && it[0] in 1..16 && it[1] in 32..1024 }
+        } catch (_: NullPointerException) { null }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+    }
+
     private var fallbackLastSequence = 0L
     private var fallbackLastTimestampNs = 0L
     private var fallbackCandidateFen = ""
@@ -630,6 +683,29 @@ internal object RustChessCore {
 
     @JvmStatic
     private external fun nativeMatchesMoveGeometry(board: String, piece: Char, from: Int, to: Int): Boolean
+
+
+    @JvmStatic
+    private external fun nativeRecordEngineRecoveryFailure(sessionId: Long, nowElapsedMs: Long): LongArray?
+
+    @JvmStatic
+    private external fun nativeShouldRetryEngine(sessionId: Long, nowElapsedMs: Long): Boolean
+
+    @JvmStatic
+    private external fun nativeRemainingEngineRetryMs(sessionId: Long, nowElapsedMs: Long): Long
+
+    @JvmStatic
+    private external fun nativeResetEngineRecovery(sessionId: Long)
+
+    @JvmStatic
+    private external fun nativeComputeEngineResourceProfile(
+        totalRamMb: Int,
+        availableRamMb: Int,
+        availableCores: Int,
+        lowMemory: Boolean,
+        powerSave: Boolean,
+        thermalStatus: Int
+    ): IntArray?
 
     @JvmStatic
     private external fun nativeAttackMap(board: String, byWhite: Boolean): Long
