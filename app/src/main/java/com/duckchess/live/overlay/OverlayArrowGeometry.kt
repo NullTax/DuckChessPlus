@@ -7,6 +7,13 @@ import com.duckchess.live.model.NormalizedRect
  * Canonical Kotlin geometry for drawing move arrows. Native coordinates are accepted only
  * when they agree with this orientation mapping; a native mismatch falls back safely.
  */
+internal data class OverlayBoardBounds(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float
+)
+
 internal object OverlayArrowGeometry {
     /**
      * Converts a board rectangle measured in the full capture/display coordinate space
