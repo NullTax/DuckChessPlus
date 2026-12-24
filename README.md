@@ -52,7 +52,7 @@ The universal release package is approximately **100 MB** when it includes the p
 ## Improvements in v3.4
 
 - **Capture-path diagnostics and bounded retries:** recovery logs identify why reconciliation was escalated, while compositor nudges are throttled to avoid an unbounded redraw loop.
-- **Recognition and engine behavior preserved:** existing confidence thresholds, Rust observation confirmation rules, Stockfish strength/resource settings, and the validated motion-tracking behavior remain unchanged. No new predictive piece-movement tracking was added.
+- **Recognition and engine behavior preserved:** normal recognition thresholds, existing Rust observation confirmation rules, Stockfish strength/resource settings, and validated motion-tracking behavior remain unchanged. Deep verification adds its own whole-board confidence gate (at least 0.90 overall and at least 0.55 on every square). No new predictive piece-movement tracking was added.
 
 ## New in v3.3
 
