@@ -110,6 +110,90 @@ impl LiveBoardObservationGate {
     }
 }
 
+
+#[derive(Default)]
+struct UnclearProtectionState {
+    active: bool,
+    waiting_for_clear: bool,
+    started_at_ms: i64,
+    last_sequence: i64,
+    candidate_board: String,
+    candidate_orientation: bool,
+    candidate_count: u32,
+}
+
+fn unclear_protection_state() -> &'static Mutex<UnclearProtectionState> {
+    static STATE: OnceLock<Mutex<UnclearProtectionState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(UnclearProtectionState::default()))
+}
+
+impl UnclearProtectionState {
+    const WINDOW_MS: i64 = 8_000;
+
+    fn start(&mut self, now_ms: i64) -> i32 {
+        if now_ms < 0 || self.waiting_for_clear { return 0; }
+        if !self.active {
+            self.active = true;
+            self.started_at_ms = now_ms.max(1);
+            self.last_sequence = 0;
+            self.candidate_board.clear();
+            self.candidate_count = 0;
+        }
+        1
+    }
+
+    fn observe(&mut self, sequence: i64, now_ms: i64, trusted_board: &str,
+        observed_board: &str, black_orientation: bool, confidence: f32) -> i32 {
+        if sequence <= 0 || now_ms < 0 || trusted_board.len() != 64 || observed_board.len() != 64 {
+            return -1;
+        }
+        if self.waiting_for_clear {
+            if observed_board == trusted_board && confidence.is_finite() && confidence >= 0.90 {
+                self.waiting_for_clear = false;
+                self.started_at_ms = 0;
+                self.last_sequence = sequence;
+                self.candidate_board.clear();
+                self.candidate_count = 0;
+            }
+            return 0;
+        }
+        if !self.active { return 0; }
+        if now_ms.saturating_sub(self.started_at_ms) >= Self::WINDOW_MS {
+            self.active = false;
+            self.waiting_for_clear = true;
+            self.started_at_ms = 0;
+            self.candidate_board.clear();
+            self.candidate_count = 0;
+            return 3;
+        }
+        if sequence <= self.last_sequence { return -2; }
+        self.last_sequence = sequence;
+        if !confidence.is_finite() || confidence < 0.90 || !plausible_position(observed_board.as_bytes()) {
+            self.candidate_board.clear();
+            self.candidate_count = 0;
+            return 1;
+        }
+        if self.candidate_board == observed_board && self.candidate_orientation == black_orientation {
+            self.candidate_count = self.candidate_count.saturating_add(1);
+        } else {
+            self.candidate_board.clear();
+            self.candidate_board.push_str(observed_board);
+            self.candidate_orientation = black_orientation;
+            self.candidate_count = 1;
+        }
+        if self.candidate_count >= 3 {
+            self.active = false;
+            self.started_at_ms = 0;
+            self.candidate_board.clear();
+            self.candidate_count = 0;
+            return 2;
+        }
+        1
+    }
+
+    fn reset(&mut self) { *self = Self::default(); }
+}
+
 fn live_observation_gate() -> &'static Mutex<LiveBoardObservationGate> {
     static GATE: OnceLock<Mutex<LiveBoardObservationGate>> = OnceLock::new();
     GATE.get_or_init(|| Mutex::new(LiveBoardObservationGate::default()))
@@ -199,6 +283,32 @@ mod live_confirmation_policy_tests {
         }
         assert_eq!(live_confirmation_requirements(&current, &observed, &confidences, 0.99, false).unwrap().2, 3);
     }
+}
+
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeStartUnclearProtection(
+    _env: JNIEnv<'_>, _class: JClass, now_elapsed_ms: jlong,
+) -> jint {
+    unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner()).start(now_elapsed_ms)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeObserveUnclearProtection(
+    mut env: JNIEnv<'_>, _class: JClass, frame_sequence: jlong, now_elapsed_ms: jlong,
+    trusted_board: JString, observed_board: JString, black_orientation: jboolean, confidence: jfloat,
+) -> jint {
+    let trusted: String = match env.get_string(&trusted_board) { Ok(v) => v.into(), Err(_) => return -1 };
+    let observed: String = match env.get_string(&observed_board) { Ok(v) => v.into(), Err(_) => return -1 };
+    unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner())
+        .observe(frame_sequence, now_elapsed_ms, &trusted, &observed, black_orientation == JNI_TRUE, confidence)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetUnclearProtection(
+    _env: JNIEnv<'_>, _class: JClass,
+) {
+    unclear_protection_state().lock().unwrap_or_else(|p| p.into_inner()).reset();
 }
 
 #[no_mangle]
