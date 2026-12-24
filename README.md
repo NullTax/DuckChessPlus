@@ -9,13 +9,29 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v3.11-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v3.12-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v3.12
+
+### New
+- **Accessibility Tap Controller:** optional Auto Play sends two ordinary screen taps (source square, then destination square) using the detected board rectangle, board orientation, and full-display dimensions. The floating HUD exposes an opt-in toggle; Auto Play is disabled by default.
+- **Vision-verified execution path:** Accessibility only dispatches taps. MediaProjection, Vision 4.0, ChessTal-RS, DuckFusion, and the existing three-fresh-frame trusted-position gate remain responsible for observing and accepting the resulting board.
+
+### Changes
+- Auto Play waits five seconds after a player-turn suggestion, then rechecks the same FEN, suggestion, trusted-board state, and board geometry before dispatching taps. Duplicate updates do not restart an identical pending move.
+- Browser packages, DuckChess+'s embedded Web Chess, and known Chess.com/Lichess app packages are blocked as Auto Play targets. Promotion moves are held back rather than guessing a promotion choice.
+
+### Fixes
+- Auto Play cancels when disabled, the board becomes uncertain or occluded, the tracked position changes, or the service stops. Failed tap dispatches are surfaced instead of being treated as completed moves.
+
+### Improvements
+- Accessibility remains optional for normal analysis. Auto Play requires both the enabled Accessibility service and the explicit floating-HUD toggle.
 
 ## v3.11
 

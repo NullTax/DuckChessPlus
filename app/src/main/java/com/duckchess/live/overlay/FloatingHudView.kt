@@ -66,6 +66,7 @@ class FloatingHudView(
     private val eloSeek: SeekBar
     private val arrowsCb: CheckBox
     private val evalBarCb: CheckBox
+    private val autoPlayCb: CheckBox
     private val whiteOpeningBtn: TextView
     private val blackOpeningBtn: TextView
     private val sideAutoBtn: TextView
@@ -266,6 +267,22 @@ class FloatingHudView(
         togglesRow.addView(arrowsCb)
         togglesRow.addView(evalBarCb)
         quickPanel.addView(togglesRow)
+        autoPlayCb = CheckBox(context).apply {
+            text = "Auto Play (two taps)"
+            isChecked = initSettings.autoPlayEnabled
+            setTextColor(Color.parseColor("#D9FF61"))
+            textSize = 11f
+            setOnCheckedChangeListener { _, checked ->
+                settingsStore.update { it.copy(autoPlayEnabled = checked) }
+            }
+        }
+        quickPanel.addView(autoPlayCb)
+        quickPanel.addView(TextView(context).apply {
+            text = "Accessibility taps the suggested source and destination squares. Vision remains active and verifies the resulting position."
+            setTextColor(Color.parseColor("#9DA893"))
+            textSize = 9f
+            maxWidth = dp(260)
+        })
 
         quickPanel.addView(TextView(context).apply {
             text = "YOUR PLAYING SIDE"

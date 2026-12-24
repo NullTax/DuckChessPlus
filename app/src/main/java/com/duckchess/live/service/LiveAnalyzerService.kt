@@ -216,6 +216,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     @Volatile
     private var currentSuggestions: List<MoveSuggestion> = emptyList()
+    private var autoPlayRunnable: Runnable? = null
+    @Volatile private var pendingAutoPlaySignature: String? = null
+    @Volatile private var dispatchedAutoPlaySignature: String? = null
 
     @Volatile
     private var staleBoardAnalysisInvalidated = false
@@ -571,6 +574,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
         }
 
+        if (!settings.autoPlayEnabled) cancelAutoPlay(true)
         if (!needReanalysis && prev?.showOverlayArrows != settings.showOverlayArrows) {
             captureHandler?.post {
                 stageArrowCaptureMask(GeometricArrowMask.buildMask(
@@ -943,6 +947,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun pauseForTemporaryBoardOcclusion(nowMs: Long, reason: String) {
+        cancelAutoPlay(false)
         if (boardOcclusionSinceMs > 0L) return
         boardOcclusionSinceMs = nowMs.coerceAtLeast(1L)
         lastBoardOcclusionProbeAtMs = 0L
@@ -1699,6 +1704,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun enterModalOccludedState(curThumb: IntArray?) {
+        cancelAutoPlay(false)
         modalOccludedActive = true
         liveReconciliationWatchdog.reset()
         missedVisualChangeLatched = false
@@ -1753,6 +1759,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
      * previous position on screen. This is idempotent until the board is trusted again.
      */
     private fun invalidateStaleBoardAnalysis() {
+        cancelAutoPlay(false)
         if (staleBoardAnalysisInvalidated) return
         staleBoardAnalysisInvalidated = true
         currentSuggestions = emptyList()
@@ -3087,6 +3094,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun publishPositionUpdate(norm: NormalizedRect, statusMsg: String) {
+        cancelAutoPlay(true)
         modalOccludedActive = false
         RustChessCore.rejectLiveObservationCandidate()
         staleBoardAnalysisInvalidated = false
@@ -3316,6 +3324,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
 
             currentSuggestions = finalSnap.suggestions
+            if (isPlayerTurn) scheduleAutoPlay(expectedFen, finalSnap.suggestions.firstOrNull()?.move, vision.orientation)
+            else cancelAutoPlay(false)
             stageArrowCaptureMask(GeometricArrowMask.buildMask(
                 DuckVisionEngine.BOARD_SIZE,
                 vision.orientation,
@@ -3384,6 +3394,52 @@ class LiveAnalyzerService : Service(), SettingsListener {
             onUpdate = { liveSnap -> publishAnalysis(liveSnap, finalResult = false) },
             onResult = { finalSnap -> publishAnalysis(finalSnap, finalResult = true) }
         )
+    }
+
+    private fun cancelAutoPlay(clearDispatched: Boolean) {
+        autoPlayRunnable?.let { captureHandler?.removeCallbacks(it) }
+        autoPlayRunnable = null
+        pendingAutoPlaySignature = null
+        if (clearDispatched) dispatchedAutoPlaySignature = null
+    }
+
+    private fun scheduleAutoPlay(expectedFen: String, move: String?, orientation: String) {
+        if (!settingsStore.settings.autoPlayEnabled || move.isNullOrBlank() || move.length != 4 ||
+            !DuckChessAccessibilityService.isConnected()) {
+            cancelAutoPlay(false); return
+        }
+        val signature = "$expectedFen|$move"
+        if (pendingAutoPlaySignature == signature ||
+            dispatchedAutoPlaySignature?.startsWith("$expectedFen|") == true) return
+        cancelAutoPlay(false)
+        pendingAutoPlaySignature = signature
+        val task = Runnable {
+            if (pendingAutoPlaySignature != signature) return@Runnable
+            pendingAutoPlaySignature = null
+            val norm = detectedNormRect
+            val trusted = serviceAlive && settingsStore.settings.autoPlayEnabled &&
+                hasValidBoardSync && !pendingSync && !modalOccludedActive &&
+                !needsFollowUpCheck && !missedVisualChangeLatched && !unclearProtectionActive &&
+                !arrowsTemporarilySuppressed && gameTracker.position.toFen() == expectedFen &&
+                currentSuggestions.firstOrNull()?.move == move && norm != null && vision.orientation == orientation
+            if (!trusted || norm == null) return@Runnable
+            dispatchedAutoPlaySignature = signature
+            val accepted = DuckChessAccessibilityService.dispatchMove(move, norm, orientation, realScreenW, realScreenH) { ok, detail ->
+                if (!ok && dispatchedAutoPlaySignature == signature) dispatchedAutoPlaySignature = null
+                LiveStateRepository.update { it.copy(statusMessage = if (ok) "Auto Play · $move tapped · Vision verifying" else "Auto Play stopped · $detail") }
+                mainHandler.post { floatingHudView?.render(LiveStateRepository.current) }
+            }
+            if (!accepted) {
+                dispatchedAutoPlaySignature = null
+                LiveStateRepository.update { it.copy(statusMessage = "Auto Play unavailable · enable DuckChess+ Accessibility") }
+                mainHandler.post { floatingHudView?.render(LiveStateRepository.current) }
+            }
+        }
+        autoPlayRunnable = task
+        val handler = captureHandler
+        if (handler == null || !handler.postDelayed(task, 5_000L)) {
+            autoPlayRunnable = null; pendingAutoPlaySignature = null
+        }
     }
 
     private fun computeSmartPremove(
@@ -3689,6 +3745,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     override fun onDestroy() {
+        cancelAutoPlay(true)
         serviceAlive = false
         AccessibilityWindowSignals.onWindowChange = null
         captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)

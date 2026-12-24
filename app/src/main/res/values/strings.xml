@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DuckChess+</string>
-    <string name="accessibility_service_label">DuckChess+ Window Awareness</string>
-    <string name="accessibility_service_description">Optional window awareness. Only while the user starts Wireless Debugging pairing, reads the six-digit pairing code from Android Settings. Never performs gestures or controls apps.</string>
+    <string name="accessibility_service_label">DuckChess+ Window Awareness and Auto Play</string>
+    <string name="accessibility_service_description">Reads the Wireless Debugging pairing code only during the user-started pairing assistant. When Auto Play is explicitly enabled, taps source and destination squares on supported non-browser chess apps. Screen recognition remains active to verify the result.</string>
 </resources>

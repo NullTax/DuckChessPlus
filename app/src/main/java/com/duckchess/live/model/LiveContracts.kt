@@ -123,7 +123,8 @@ data class LiveSettings(
     val nativeEngineVersion: String = "stable",
     // auto follows detected board orientation; white/black lets the player override it.
     val playerSide: String = "auto",
-    val unclearProtectionEnabled: Boolean = true
+    val unclearProtectionEnabled: Boolean = true,
+    val autoPlayEnabled: Boolean = false
 ) {
     fun requiresEngineReanalysis(previous: LiveSettings?): Boolean {
         if (previous == null) return true
@@ -135,7 +136,8 @@ data class LiveSettings(
             blackOpeningKey != previous.blackOpeningKey ||
             engineMode != previous.engineMode ||
             nativeEngineVersion != previous.nativeEngineVersion ||
-            playerSide != previous.playerSide
+            playerSide != previous.playerSide ||
+            autoPlayEnabled != previous.autoPlayEnabled
     }
 }
 

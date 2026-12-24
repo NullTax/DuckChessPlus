@@ -40,7 +40,8 @@ class SettingsStore private constructor(context: Context) {
             engineMode = prefs.getString(KEY_ENGINE_MODE, "lite")?.takeIf { it == "lite" || it == "full" } ?: "lite",
             nativeEngineVersion = prefs.getString(KEY_NATIVE_ENGINE_VERSION, "stable")?.takeIf { it == "stable" || it == "pr" } ?: "stable",
             playerSide = prefs.getString(KEY_PLAYER_SIDE, "auto")?.takeIf { it == "auto" || it == "white" || it == "black" } ?: "auto",
-            unclearProtectionEnabled = prefs.getBoolean(KEY_UNCLEAR_PROTECTION, true)
+            unclearProtectionEnabled = prefs.getBoolean(KEY_UNCLEAR_PROTECTION, true),
+            autoPlayEnabled = prefs.getBoolean(KEY_AUTO_PLAY, false)
         )
     }
 
@@ -65,6 +66,7 @@ class SettingsStore private constructor(context: Context) {
             .putString(KEY_NATIVE_ENGINE_VERSION, next.nativeEngineVersion)
             .putString(KEY_PLAYER_SIDE, next.playerSide)
             .putBoolean(KEY_UNCLEAR_PROTECTION, next.unclearProtectionEnabled)
+            .putBoolean(KEY_AUTO_PLAY, next.autoPlayEnabled)
             .apply()
         for (l in listeners) {
             l.onSettingsChanged(next)
@@ -96,6 +98,7 @@ class SettingsStore private constructor(context: Context) {
         private const val KEY_NATIVE_ENGINE_VERSION = "stockfish_native_engine_version"
         private const val KEY_PLAYER_SIDE = "player_side"
         private const val KEY_UNCLEAR_PROTECTION = "unclear_protection_enabled"
+        private const val KEY_AUTO_PLAY = "auto_play_enabled"
         private const val DEFAULT_IN_APP_URL = "https://www.chess.com/play/online"
         const val THEME_BANK_FILENAME = "theme_bank_v1.json"
 
