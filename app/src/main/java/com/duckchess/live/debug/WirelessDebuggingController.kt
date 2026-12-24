@@ -79,6 +79,7 @@ object WirelessDebuggingController {
     @Volatile private var helperPort: Int? = null
     @Volatile private var helperToken: String? = null
     @Volatile private var helperPid: Int? = null
+    @Volatile private var helperLaunchInFlight = false
 
     fun initialize(context: Context) {
         val app = context.applicationContext
@@ -375,71 +376,81 @@ object WirelessDebuggingController {
     }
 
     private fun launchHelper(context: Context, port: Int) {
-        if (!pendingHelperStart) return
-        pendingHelperStart = false
-        thread(name = "DuckChess-AdbHelperLaunch") {
-            var key: ByteArray? = null
-            val token = newToken()
-            val packageSlug = context.packageName.replace(Regex("[^A-Za-z0-9_]"), "_")
-            val sessionSuffix = token.take(8)
-            val statusPath = "/data/local/tmp/duckchessplus_${packageSlug}_${sessionSuffix}.status"
-            val logPath = "/data/local/tmp/duckchessplus_${packageSlug}_${sessionSuffix}.log"
-            val result = try {
-                key = WirelessAdbKeyStore.load(context)
-                    ?: throw IllegalStateException("Encrypted ADB key is unavailable; pair again.")
-                val apkPath = context.applicationInfo.sourceDir
-                val appPid = Process.myPid()
-                RustChessCore.adbStartDetachedHelper(
-                    "127.0.0.1", port, key, apkPath, appPid, statusPath, logPath, token
-                )
-            } catch (error: Throwable) {
-                "ERR:${error.message ?: error.javaClass.simpleName}"
-            } finally {
-                key?.fill(0)
+        synchronized(lock) {
+            if (!pendingHelperStart || helperLaunchInFlight) {
+                pendingHelperStart = false
+                return
             }
-            val stdout = result.substringAfter("STDOUT:\n", "").substringBefore("\nSTDERR:\n").trim()
-            val statusLine = stdout.lineSequence().map { it.trim() }
-                .lastOrNull { it.matches(Regex("\\d+\\|\\d+\\|-?\\d+\\|\\d+\\|-?\\d+\\|\\d+")) }
-            val fields = statusLine?.split('|')
-            if (!result.startsWith("OK\nEXIT=0\n") || fields == null || fields.size != 6) {
+            pendingHelperStart = false
+            helperLaunchInFlight = true
+        }
+        thread(name = "DuckChess-AdbHelperLaunch") {
+            try {
+                var key: ByteArray? = null
+                val token = newToken()
+                val packageSlug = context.packageName.replace(Regex("[^A-Za-z0-9_]"), "_")
+                val sessionSuffix = token.take(8)
+                val statusPath = "/data/local/tmp/duckchessplus_${packageSlug}_${sessionSuffix}.status"
+                val logPath = "/data/local/tmp/duckchessplus_${packageSlug}_${sessionSuffix}.log"
+                val result = try {
+                    key = WirelessAdbKeyStore.load(context)
+                        ?: throw IllegalStateException("Encrypted ADB key is unavailable; pair again.")
+                    val apkPath = context.applicationInfo.sourceDir
+                    val appPid = Process.myPid()
+                    RustChessCore.adbStartDetachedHelper(
+                        "127.0.0.1", port, key, apkPath, appPid, statusPath, logPath, token
+                    )
+                } catch (error: Throwable) {
+                    "ERR:${error.message ?: error.javaClass.simpleName}"
+                } finally {
+                    key?.fill(0)
+                }
+                val stdout = result.substringAfter("STDOUT:\\n", "").substringBefore("\\nSTDERR:").trim()
+                val statusLine = stdout.lineSequence().map { it.trim() }
+                    .lastOrNull { it.matches(Regex("\\d+\\|\\d+\\|-?\\d+\\|\\d+\\|-?\\d+\\|\\d+")) }
+                val fields = statusLine?.split('|')
+                if (!result.startsWith("OK\\nEXIT=0\\n") || fields == null || fields.size != 6) {
+                    mainHandler.post {
+                        publish(
+                            phase = DebuggingPhase.ERROR,
+                            message = "Helper launch was not verified. ${result.removePrefix("ERR:").take(220)} ${stdout.takeLast(180)}"
+                        )
+                        scheduleAutoReconnect()
+                    }
+                    return@thread
+                }
+                val pid = fields[0].toIntOrNull()
+                val uid = fields[1].toIntOrNull()
+                val helperOom = fields[2].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
+                val appPid = fields[3].toIntOrNull()
+                val appOom = fields[4].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
+                val localPort = fields[5].toIntOrNull()
+                if (pid == null || uid == null || localPort == null || localPort !in 1..65535) {
+                    mainHandler.post { publish(phase = DebuggingPhase.ERROR, message = "Helper returned an invalid status record.") }
+                    return@thread
+                }
+                helperPort = localPort
+                helperToken = token
+                helperPid = pid
                 mainHandler.post {
                     publish(
-                        phase = DebuggingPhase.ERROR,
-                        message = "Helper launch was not verified. ${result.removePrefix("ERR:").take(220)} ${stdout.takeLast(180)}"
+                        phase = DebuggingPhase.HELPER_RUNNING,
+                        paired = true,
+                        connectPort = port,
+                        helperPid = pid,
+                        helperUid = uid,
+                        helperOomAdj = helperOom,
+                        appPid = appPid ?: Process.myPid(),
+                        appOomAdj = appOom,
+                        message = "Previous helper cleared; the replacement helper started. Verifying automatically…"
                     )
-                    scheduleAutoReconnect()
+                    if (autoReconnectEnabled) {
+                        mainHandler.removeCallbacks(autoVerifyRunnable)
+                        mainHandler.postDelayed(autoVerifyRunnable, 250L)
+                    }
                 }
-                return@thread
-            }
-            val pid = fields[0].toIntOrNull()
-            val uid = fields[1].toIntOrNull()
-            val helperOom = fields[2].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
-            val appPid = fields[3].toIntOrNull()
-            val appOom = fields[4].toIntOrNull()?.takeUnless { it == Int.MIN_VALUE }
-            val localPort = fields[5].toIntOrNull()
-            if (pid == null || uid == null || localPort == null || localPort !in 1..65535) {
-                mainHandler.post { publish(phase = DebuggingPhase.ERROR, message = "Helper returned an invalid status record.") }
-                return@thread
-            }
-            helperPort = localPort
-            helperToken = token
-            helperPid = pid
-            mainHandler.post {
-                publish(
-                    phase = DebuggingPhase.HELPER_RUNNING,
-                    paired = true,
-                    connectPort = port,
-                    helperPid = pid,
-                    helperUid = uid,
-                    helperOomAdj = helperOom,
-                    appPid = appPid ?: Process.myPid(),
-                    appOomAdj = appOom,
-                    message = "Detached helper started. Verifying the helper automatically…"
-                )
-                if (autoReconnectEnabled) {
-                    mainHandler.removeCallbacks(autoVerifyRunnable)
-                    mainHandler.postDelayed(autoVerifyRunnable, 250L)
-                }
+            } finally {
+                synchronized(lock) { helperLaunchInFlight = false }
             }
         }
     }
