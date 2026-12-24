@@ -180,7 +180,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     @Synchronized
     private fun stageArrowCaptureMask(nextMask: BooleanArray?) {
-        val previous = pendingStableArrowMask ?: currentArrowMask
+        val previous = if (arrowMaskTransitionFramesRemaining > 0) {
+            pendingStableArrowMask
+        } else {
+            currentArrowMask
+        }
         val sameMask = when {
             previous == null -> nextMask == null
             nextMask == null -> false
@@ -2062,7 +2066,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 holdingPieceSinceMs = nowMs
             }
             if (nowMs - holdingPieceSinceMs <= 850L) {
-                // NEVER set setLastEvaluatedThumb(curThumb) on HOLDING_PIECE!
+                // NEVER advance the trusted visual baseline while a piece is still being held.
                 pendingConfirmFen = null
                 rejectedWithArrowsCount = 0
                 consecutiveRejectedLiveFrames = 0
