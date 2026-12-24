@@ -1955,6 +1955,27 @@ class LiveAnalyzerService : Service(), SettingsListener {
      * The Android service supplies the fresh canonical pixels; Rust owns the evidence
      * comparison and decides whether the board is trusted. A null result is UNKNOWN.
      */
+    private fun arrowMaskToSquareMask(arrowMask: BooleanArray?): BooleanArray {
+        val result = BooleanArray(64)
+        val boardSize = DuckVisionEngine.BOARD_SIZE
+        if (arrowMask == null || arrowMask.size != boardSize * boardSize) return result
+        val cell = boardSize / 8
+        val threshold = max(8, (cell * cell) / 256)
+        for (row in 0 until 8) {
+            for (col in 0 until 8) {
+                var masked = 0
+                val yStart = row * cell
+                val xStart = col * cell
+                for (y in yStart until yStart + cell) {
+                    val offset = y * boardSize + xStart
+                    for (x in 0 until cell) if (arrowMask[offset + x]) masked++
+                }
+                result[row * 8 + col] = masked >= threshold
+            }
+        }
+        return result
+    }
+
     private fun fuseRecognitionBoard(
         canonical: IntArray,
         primaryBoard: CharArray,
@@ -1962,7 +1983,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         overallConfidence: Float,
         trustedBoard: CharArray,
         requireSecondary: Boolean = false,
-        orientation: String = vision.orientation
+        orientation: String = vision.orientation,
+        arrowMask: BooleanArray? = currentArrowMask
     ): CharArray? {
         if (primaryBoard.size != 64 || squareConfidences.size != 64) return null
         val secondaryScan = RustChessCore.chessTalScan(
@@ -1979,6 +2001,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             secondaryBoard = secondaryPosition?.board,
             secondarySquareConfidences = secondaryScan?.squareConfidences,
             secondarySquareMargins = secondaryScan?.squareMargins,
+            secondaryMaskedSquares = arrowMaskToSquareMask(arrowMask),
             squareConfidences = squareConfidences,
             overallConfidence = overallConfidence,
             secondaryScore = secondaryScan?.score ?: 0f,
@@ -2543,7 +2566,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             stableObservedPosition.board,
             rec.squareConfidences,
             rec.confidence,
-            trackedPosition.board
+            trackedPosition.board,
+            arrowMask = activeMask
         )
         if (fusedBoard == null || !fusedBoard.contentEquals(stableObservedPosition.board)) {
             RustChessCore.rejectLiveObservationCandidate()
@@ -2831,7 +2855,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         canonical, openingPosition.board, openingVision.squareConfidences,
                         minOf(possibleNewGame.confidence, openingVision.confidence),
                         trackedPosition.board, requireSecondary = true,
-                        orientation = possibleNewGame.orientation
+                        orientation = possibleNewGame.orientation, arrowMask = activeMask
                     )
                 } else null
                 if (newPos != null && fusedOpening != null && fusedOpening.contentEquals(newPos.board)) {

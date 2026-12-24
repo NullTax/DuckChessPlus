@@ -415,6 +415,7 @@ object RustChessCore {
         secondaryBoard: CharArray?,
         secondarySquareConfidences: FloatArray?,
         secondarySquareMargins: FloatArray?,
+        secondaryMaskedSquares: BooleanArray? = null,
         squareConfidences: FloatArray,
         overallConfidence: Float,
         secondaryScore: Float,
@@ -422,7 +423,8 @@ object RustChessCore {
     ): CharArray? {
         if (!available || trustedBoard.size != 64 || primaryBoard.size != 64 ||
             (secondaryBoard != null && secondaryBoard.size != 64) ||
-            (secondaryBoard != null && (secondarySquareConfidences?.size != 64 || secondarySquareMargins?.size != 64)) ||
+            (secondaryBoard != null && (secondarySquareConfidences?.size != 64 || secondarySquareMargins?.size != 64 ||
+                (secondaryMaskedSquares != null && secondaryMaskedSquares.size != 64))) ||
             squareConfidences.size != 64 || !overallConfidence.isFinite() ||
             (secondaryBoard != null && (!secondaryScore.isFinite() || secondaryScore < 1.0f))
         ) return null
@@ -430,6 +432,7 @@ object RustChessCore {
             nativeFuseBoardEvidence(
                 trustedBoard.concatToString(), primaryBoard.concatToString(),
                 secondaryBoard?.concatToString() ?: "",
+                secondaryMaskedSquares ?: if (secondaryBoard != null) BooleanArray(64) else BooleanArray(0),
                 secondarySquareConfidences ?: FloatArray(0),
                 secondarySquareMargins ?: FloatArray(0),
                 squareConfidences, overallConfidence, secondaryScore, blackOrientation
@@ -1147,6 +1150,7 @@ object RustChessCore {
         trustedBoard: String,
         primaryBoard: String,
         secondaryBoard: String,
+        secondaryMaskedSquares: BooleanArray,
         secondaryConfidences: FloatArray,
         secondaryMargins: FloatArray,
         squareConfidences: FloatArray,
