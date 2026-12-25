@@ -2102,12 +2102,53 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val canonical = vision.cropAndCanonicalize(
             pixels, bmp.width, bmp.height, region.left, region.top, region.size
         )
-        val reading = vision.recognizeBestOrientation(canonical, arrowMask = currentArrowMask, preferredOrientation = null)
-        val parsed = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")
+        var reading = vision.recognizeBestOrientation(canonical, arrowMask = currentArrowMask, preferredOrientation = null)
+        var parsed = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")
         val fusionTrusted = if (hasValidBoardSync) gameTracker.position.board else CharArray(64) { '.' }
-        val fused = parsed?.let {
+        var fused = parsed?.let {
             fuseRecognitionBoard(canonical, it.board, reading.squareConfidences, reading.confidence, fusionTrusted)
         }
+
+        // An unfamiliar piece skin can make the generic classifier fail before the normal
+        // sync handler gets a chance to run its opening bootstrap. Only use the exact initial
+        // position as a calibration label; do not infer or calibrate from a mid-game guess.
+        if (parsed == null || !parsed.isPlausibleForLiveBootstrap() || fused == null) {
+            val opening = vision.inferOpeningPosition(
+                canonical, maxPlies = 0, arrowMask = currentArrowMask
+            )
+            val isConfidentStartingPosition = opening != null &&
+                opening.movesUci.isEmpty() &&
+                opening.boardFen == ChessPosition.STARTING_BOARD_FEN &&
+                opening.confidence >= 0.85f
+            if (isConfidentStartingPosition && opening != null &&
+                vision.calibrate(canonical, opening.boardFen, opening.orientation, arrowMask = currentArrowMask)
+            ) {
+                val calibratedReading = vision.recognizeBestOrientation(
+                    canonical, arrowMask = currentArrowMask, preferredOrientation = opening.orientation
+                )
+                val calibratedPosition = ChessPosition.fromFen("${calibratedReading.boardFen} w - - 0 1")
+                val calibratedFusion = calibratedPosition?.let {
+                    fuseRecognitionBoard(
+                        canonical, it.board, calibratedReading.squareConfidences,
+                        calibratedReading.confidence, fusionTrusted, orientation = opening.orientation
+                    )
+                }
+                if (calibratedPosition != null &&
+                    calibratedPosition.isPlausibleForLiveBootstrap() &&
+                    calibratedFusion != null &&
+                    calibratedFusion.contentEquals(calibratedPosition.board)
+                ) {
+                    reading = calibratedReading
+                    parsed = calibratedPosition
+                    fused = calibratedFusion
+                    Log.i(
+                        "DuckChessLive",
+                        "Force sync calibrated an unfamiliar piece theme from a verified starting position"
+                    )
+                }
+            }
+        }
+
         if (parsed == null || !parsed.isPlausibleForLiveBootstrap() || fused == null) {
             if (parsed != null && !parsed.board.contentEquals(fusionTrusted)) {
                 invalidateStaleBoardAnalysis()
