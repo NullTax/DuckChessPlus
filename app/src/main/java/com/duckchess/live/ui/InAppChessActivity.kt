@@ -353,20 +353,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         mainHandler.post {
             val snap = LiveStateRepository.current
-            val nativeCoordinates = if (currentFen.isNotBlank() && currentBoardGeneration > 0L) {
-                NativeLivePipeline.arrowCoordinates(
-                    nativeSessionId, currentBoardGeneration, currentFen,
-                    currentOrientation == "black", currentSuggestions.map { it.move }.toTypedArray()
-                )
-            } else null
             boardOverlayView.updateDisplay(
                 suggestions = currentSuggestions,
                 evaluation = snap.analysis?.evaluation,
                 orientation = snap.orientation,
                 showArrows = settings.showOverlayArrows,
                 showEvalBar = settings.showOverlayEvalBar,
-                arrowOpacityPercent = settings.arrowOpacityPercent,
-                nativeCoordinates = nativeCoordinates
+                arrowOpacityPercent = settings.arrowOpacityPercent
             )
             floatingHudView.render(snap)
             val activeUrl = if (this::chessWebView.isInitialized && !webViewDestroyed) {
