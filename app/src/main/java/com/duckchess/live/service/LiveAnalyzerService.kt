@@ -105,6 +105,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
 
+    // Independent board-boundary verifier; it never touches DuckVisionEngine state.
+    @Volatile private var verificationThread: HandlerThread? = null
+    @Volatile private var verificationHandler: Handler? = null
+    private val verificationRequestSequence = AtomicLong(0L)
+    private val verificationEpoch = AtomicLong(0L)
+    private var lastAppliedVerificationFrameSequence = 0L
+
     @Volatile
     private var captureHandler: Handler? = null
 
@@ -832,6 +839,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val handler = Handler(thread.looper)
         captureHandler = handler
 
+        val verifier = HandlerThread("duckchess-verification").apply { start() }
+        verificationThread = verifier
+        verificationHandler = Handler(verifier.looper)
+        lastAppliedVerificationFrameSequence = 0L
+
         // Android 14+ (API 34+) REQUIRES registerCallback BEFORE createVirtualDisplay
         val cb = object : MediaProjection.Callback() {
             override fun onStop() {
@@ -907,6 +919,116 @@ class LiveAnalyzerService : Service(), SettingsListener {
             triggerCleanSync()
         }
         scheduleNextFrame(16L)
+    }
+
+    private fun scheduleBackgroundBoardVerification(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        region: BoardDetector.DetectedRegion,
+        frameSequence: Long,
+        forceFullScan: Boolean
+    ) {
+        val worker = verificationHandler ?: return
+        if (frameSequence <= 0L || !serviceAlive) return
+
+        val requestId = verificationRequestSequence.incrementAndGet()
+        val epoch = verificationEpoch.get()
+        val boardFenSnapshot = gameTracker.position.boardFen()
+        val sideToMoveSnapshot = gameTracker.position.whiteToMove
+        val pixelSnapshot = pixels.copyOf()
+        val regionSnapshot = BoardDetector.DetectedRegion(
+            region.left, region.top, region.size, region.confidence
+        )
+
+        // Only the newest queued check matters. Running work is allowed to finish, but
+        // obsolete results cannot publish because their request ID is no longer current.
+        worker.removeCallbacksAndMessages(null)
+        worker.post {
+            if (!serviceAlive || requestId != verificationRequestSequence.get()) {
+                pixelSnapshot.fill(0)
+                return@post
+            }
+
+            val cachedValid = BoardDetector.verifyCachedRegion(
+                pixelSnapshot, width, height, regionSnapshot
+            )
+            val detected = if (!cachedValid || forceFullScan) {
+                BoardDetector.locateBoard(pixelSnapshot, width, height)
+            } else {
+                regionSnapshot
+            }
+            pixelSnapshot.fill(0)
+
+            captureHandler?.post {
+                if (!serviceAlive ||
+                    epoch != verificationEpoch.get() ||
+                    requestId != verificationRequestSequence.get() ||
+                    frameSequence <= lastAppliedVerificationFrameSequence ||
+                    pendingSync ||
+                    gameTracker.position.boardFen() != boardFenSnapshot ||
+                    gameTracker.position.whiteToMove != sideToMoveSnapshot
+                ) return@post
+
+                val currentRegion = cachedDetectedRegion ?: return@post
+                if (currentRegion.left != regionSnapshot.left ||
+                    currentRegion.top != regionSnapshot.top ||
+                    currentRegion.size != regionSnapshot.size
+                ) return@post
+
+                lastAppliedVerificationFrameSequence = frameSequence
+                if (detected == null || detected.size < 80) {
+                    if (!cachedValid) {
+                        pauseForTemporaryBoardOcclusion(
+                            System.currentTimeMillis(),
+                            "background board verification could not confirm the cached region"
+                        )
+                    }
+                    return@post
+                }
+
+                val tolerance = max(4, regionSnapshot.size / 40)
+                val geometryChanged = LiveFramePacing.hasBoardGeometryChanged(
+                    regionSnapshot.left, regionSnapshot.top, regionSnapshot.size,
+                    detected.left, detected.top, detected.size, tolerance
+                )
+                if (geometryChanged) {
+                    cachedDetectedRegion = detected
+                    detectedNormRect = NormalizedRect(
+                        detected.left.toFloat() / width,
+                        detected.top.toFloat() / height,
+                        (detected.left + detected.size).toFloat() / width,
+                        (detected.top + detected.size).toFloat() / height
+                    )
+                    Log.i(
+                        "DuckChessLive",
+                        "Background verifier found changed board geometry at frame $frameSequence"
+                    )
+                    invalidateStaleBoardAnalysis()
+                    triggerCleanSync(130L)
+                } else if (cachedValid) {
+                    markBoardPresenceConfirmed()
+                } else if (lastAppliedSettings?.unclearProtectionEnabled == true) {
+                    noteUnresolvedLiveObservation(
+                        System.currentTimeMillis(),
+                        "background board-boundary verification failed"
+                    )
+                } else {
+                    triggerCleanSync(130L)
+                }
+            }
+        }
+    }
+
+    private fun stopBackgroundVerificationThread() {
+        verificationEpoch.incrementAndGet()
+        verificationRequestSequence.incrementAndGet()
+        val handler = verificationHandler
+        val thread = verificationThread
+        verificationHandler = null
+        verificationThread = null
+        handler?.removeCallbacksAndMessages(null)
+        thread?.quitSafely()
     }
 
     private fun markBoardPresenceConfirmed(nowMs: Long = System.currentTimeMillis()) {
@@ -2863,32 +2985,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         )
         val processingStartedNs = System.nanoTime()
         val pixels = getFramePixels(bmp)
-        // Deep mode redetects the board boundary from the complete captured frame on every
-        // fresh sample instead of trusting the cached rectangle.
-        val deepDetectedRegion = if (unclearProtectionActive) {
-            BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
-        } else null
-        if (unclearProtectionActive && (deepDetectedRegion == null || deepDetectedRegion.size < 80)) {
-            // Keep the last trusted position during a short system-panel/occlusion window.
-            // The bounded probe below either redetects the board or transitions to deep idle.
-            pauseForTemporaryBoardOcclusion(nowMs, "full-frame board detection temporarily failed")
-            return
-        }
-        if (deepDetectedRegion != null) {
-            cachedDetectedRegion = deepDetectedRegion
-            detectedNormRect = NormalizedRect(
-                deepDetectedRegion.left.toFloat() / bmp.width,
-                deepDetectedRegion.top.toFloat() / bmp.height,
-                (deepDetectedRegion.left + deepDetectedRegion.size).toFloat() / bmp.width,
-                (deepDetectedRegion.top + deepDetectedRegion.size).toFloat() / bmp.height
-            )
-            markBoardPresenceConfirmed(nowMs)
-        }
-        val norm = detectedNormRect ?: run {
+        if (detectedNormRect == null) {
             noteUnresolvedLiveObservation(nowMs, "missing trusted board rectangle")
             return
         }
-        val region = deepDetectedRegion ?: currentRegionForFrame(bmp.width, bmp.height) ?: run {
+        val region = currentRegionForFrame(bmp.width, bmp.height) ?: run {
             noteUnresolvedLiveObservation(nowMs, "missing current board region")
             return
         }
@@ -2905,56 +3006,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         liveFrameVerifyCounter++
-        // Periodically relocate the board from the full frame even when the old rectangle
-        // still contains a plausible board. This catches boards that move or resize without
-        // relying exclusively on a cached crop remaining valid.
         val periodicFullBoardScan = liveFrameVerifyCounter % 90 == 0
+        // Verification is dispatched separately so live piece recognition and Stockfish updates
+        // never wait for the board-boundary check.
         if (unclearProtectionActive || liveFrameVerifyCounter % 8 == 0 || periodicFullBoardScan) {
-            val cachedRegionValid = BoardDetector.verifyCachedRegion(pixels, bmp.width, bmp.height, region)
-            if (!cachedRegionValid || periodicFullBoardScan) {
-                val freshRegion = deepDetectedRegion
-                    ?: BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
-                if (freshRegion == null || freshRegion.size < 80) {
-                    if (!cachedRegionValid) {
-                        pauseForTemporaryBoardOcclusion(nowMs, "fresh board location temporarily unavailable")
-                        return
-                    }
-                    markBoardPresenceConfirmed(nowMs)
-                } else {
-                    val tolerance = max(4, region.size / 40)
-                    val geometryChanged = LiveFramePacing.hasBoardGeometryChanged(
-                        region.left, region.top, region.size,
-                        freshRegion.left, freshRegion.top, freshRegion.size,
-                        tolerance
-                    )
-                    cachedDetectedRegion = freshRegion
-                    detectedNormRect = NormalizedRect(
-                        freshRegion.left.toFloat() / bmp.width,
-                        freshRegion.top.toFloat() / bmp.height,
-                        (freshRegion.left + freshRegion.size).toFloat() / bmp.width,
-                        (freshRegion.top + freshRegion.size).toFloat() / bmp.height
-                    )
-                    markBoardPresenceConfirmed(nowMs)
-                    if (geometryChanged) {
-                        Log.i("DuckChessLive", "Board geometry changed; refreshing full-board recognition")
-                        invalidateStaleBoardAnalysis()
-                        triggerCleanSync(130L)
-                        return
-                    }
-                    if (!cachedRegionValid) {
-                        if (lastAppliedSettings?.unclearProtectionEnabled == true) {
-                            noteUnresolvedLiveObservation(nowMs, "board-boundary mismatch on a freshly detected board")
-                        } else {
-                            triggerCleanSync(130L)
-                        }
-                        return
-                    }
-                }
-            } else {
-                markBoardPresenceConfirmed(nowMs)
-            }
-        } else if (deepDetectedRegion != null) {
-            markBoardPresenceConfirmed(nowMs)
+            scheduleBackgroundBoardVerification(
+                pixels = pixels,
+                width = bmp.width,
+                height = bmp.height,
+                region = region,
+                frameSequence = frameSequence,
+                forceFullScan = unclearProtectionActive || periodicFullBoardScan
+            )
         }
 
         val canonical = vision.cropAndCanonicalize(
@@ -4246,6 +4309,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun stopCaptureOnly() {
+        stopBackgroundVerificationThread()
         val proj = mediaProjection
         mediaProjection = null
         val cb = projectionCallback
@@ -4386,6 +4450,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         cancelAutoPlay(true)
         clearAutoPlayVisualVerification()
         serviceAlive = false
+        stopBackgroundVerificationThread()
         AccessibilityWindowSignals.onWindowChange = null
         captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
         clearBoardPresenceGate()
