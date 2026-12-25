@@ -89,7 +89,7 @@ class DuckChessAccessibilityService : AccessibilityService() {
             visibleText.contains("bot opponent") ||
             Regex("""opponent.{0,32}(computer|bot)|(computer|bot).{0,32}opponent""")
                 .containsMatchIn(visibleText) ||
-            Regex("""playing.{0,16}(against|vs\\.?|versus).{0,12}(computer|bot)""")
+            Regex("""playing.{0,16}(against|vs\.?|versus).{0,12}(computer|bot)""")
                 .containsMatchIn(visibleText)
     }
 
