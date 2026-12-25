@@ -2738,10 +2738,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun scheduleSecondaryChessTalVerificationDrain(worker: Handler) {
+        if (chessTalVerificationHandler !== worker) return
         if (!chessTalVerificationInFlight.compareAndSet(false, true)) return
+        val drainEpoch = verificationEpoch.get()
         val posted = worker.post {
             try {
-                while (serviceAlive) {
+                while (serviceAlive &&
+                    chessTalVerificationHandler === worker &&
+                    drainEpoch == verificationEpoch.get()
+                ) {
                     val request = pendingChessTalVerification.getAndSet(null) ?: break
                     if (request.requestId != chessTalVerificationSequence.get() ||
                         request.epoch != verificationEpoch.get()
@@ -2842,13 +2847,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     }
                 }
             } finally {
-                chessTalVerificationInFlight.set(false)
-                if (pendingChessTalVerification.get() != null && serviceAlive) {
-                    chessTalVerificationHandler?.let { scheduleSecondaryChessTalVerificationDrain(it) }
+                // An old worker must not release a slot owned by a newer service session.
+                if (chessTalVerificationHandler === worker &&
+                    drainEpoch == verificationEpoch.get()
+                ) {
+                    chessTalVerificationInFlight.set(false)
+                    if (pendingChessTalVerification.get() != null && serviceAlive) {
+                        scheduleSecondaryChessTalVerificationDrain(worker)
+                    }
                 }
             }
         }
-        if (!posted) {
+        if (!posted && chessTalVerificationHandler === worker) {
             chessTalVerificationInFlight.set(false)
             pendingChessTalVerification.getAndSet(null)?.let(::clearSecondaryChessTalRequest)
         }
