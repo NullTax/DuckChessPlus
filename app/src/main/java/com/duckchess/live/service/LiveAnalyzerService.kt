@@ -2001,6 +2001,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private fun invalidateEngineForNewBoardGeneration() {
         // Invalidate callbacks before stopping the old search so no result from the
         // previous board can publish during the provisional-to-engine handoff.
+        cancelAutoPlay(false)
         engineReqGen.incrementAndGet()
         if (this::stockfish.isInitialized) stockfish.stopCurrentSearch()
     }
