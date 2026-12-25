@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.view.View
+import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.MoveCategory
 import com.duckchess.live.model.MoveSuggestion
