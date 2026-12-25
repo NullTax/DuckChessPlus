@@ -22,7 +22,7 @@ internal object ChangedSquareMoveMatcher {
         previousArrowMask: BooleanArray?,
         currentArrowMask: BooleanArray?,
         orientation: String,
-        boardSize: Int = 128
+        boardSize: Int = kotlin.math.sqrt(previousPixels.size.toDouble()).toInt()
     ): Set<Int> {
         if (boardSize <= 0 || previousPixels.size != boardSize * boardSize ||
             currentPixels.size != previousPixels.size
