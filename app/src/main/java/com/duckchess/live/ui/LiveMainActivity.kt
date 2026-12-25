@@ -45,6 +45,7 @@ import com.duckchess.live.chess.OpeningBook
 import com.duckchess.live.chess.OpeningEntry
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.debug.WirelessDebuggingController
+import com.duckchess.live.debug.DebuggingPhase
 import com.duckchess.live.debug.WirelessDebuggingStatus
 import com.duckchess.live.engine.StockfishEngineAssets
 import com.duckchess.live.engine.StockfishPrEngineAssets
