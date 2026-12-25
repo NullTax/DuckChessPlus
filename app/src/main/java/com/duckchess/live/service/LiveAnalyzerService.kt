@@ -1928,6 +1928,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             whiteBitboard = merged.whiteBitboard,
             blackBitboard = merged.blackBitboard,
             occupiedBitboard = merged.occupiedBitboard,
+            confidence = confidences.average().toFloat(),
             squareConfidences = confidences,
             squareHypotheses = hypotheses,
             classDistances = classDistances
