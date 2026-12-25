@@ -14,6 +14,20 @@ class AutoPlayTargetPolicyTest {
     }
 
     @Test
+    fun inAppChessWindowAcceptsRatedComputerOpponentLabel() {
+        val decision = AutoPlayTargetPolicy.evaluate("com.duckchess.plus", "Computer (2100)")
+        assertTrue(decision.allowed)
+        assertEquals("com.duckchess.plus", decision.packageName)
+    }
+
+    @Test
+    fun inAppWindowStillRejectsScreensWithoutRatedBotLabel() {
+        val decision = AutoPlayTargetPolicy.evaluate("com.duckchess.plus", "Opponent: Alex")
+        assertFalse(decision.allowed)
+        assertEquals(AutoPlayTargetPolicy.BlockReason.BOT_NOT_DETECTED, decision.reason)
+    }
+
+    @Test
     fun usernameContainingComputerDoesNotPassBotGate() {
         val decision = AutoPlayTargetPolicy.evaluate("com.chess", "ComputerFan99")
         assertFalse(decision.allowed)

@@ -17,7 +17,7 @@ internal object AutoPlayTargetPolicy {
         val packageName: String = ""
     )
 
-    private val supportedPackages = setOf("com.chess", "org.lichess.mobileapp")
+    private val supportedPackages = setOf("com.duckchess.plus", "com.chess", "org.lichess.mobileapp")
     private val ratedComputerLabel = Regex("""\bcomputer\s*\(\s*\d{3,4}\s*\)(?=\W|$)""")
     private val explicitBotContext = Regex(
         """\bplaying\s+(?:against|vs\.?|versus)\s+(?:a\s+)?(?:computer|bot)\b"""
