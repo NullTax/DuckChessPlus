@@ -1752,7 +1752,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             gameTracker.position.toFen() != provisionalBase.toFen()
         ) {
             gameTracker.reset(provisionalBase, provisionalBaseLastMoveUci)
-            invalidateEngineForNewBoardGeneration()
+            invalidateStaleBoardAnalysis()
         }
         doubtfulFrameConsensus.reset()
         clearRejectedCanonicalFrame()
