@@ -2043,8 +2043,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     if (!confidence.isFinite() || confidence < 0.93f) lowPrimary++
                     if (confidence.isFinite()) minPrimary = min(minPrimary, confidence)
                 }
-                val disagreementCount = secondaryPosition?.board?.indices
-                    ?.count { secondaryPosition.board[it] != primaryBoard[it] } ?: -1
+                val secondaryBoard = secondaryPosition?.board
+                val disagreementCount = secondaryBoard?.indices
+                    ?.count { secondaryBoard[it] != primaryBoard[it] } ?: -1
                 val lowSecondary = secondaryScan?.squareConfidences?.count { it < 0.52f } ?: -1
                 val lowMargin = secondaryScan?.squareMargins?.count { it < 0.08f } ?: -1
                 Log.w(
