@@ -3034,8 +3034,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 changedSquareCount = changed.size,
                 minimumChangedSquareConfidence = minimumChangedConfidence,
                 uncertainChangedSquares = uncertainChangedSquares,
-                unclearProtectionEnabled = unclearProtectionActive ||
-                    lastAppliedSettings?.unclearProtectionEnabled == true,
+                unclearProtectionEnabled = unclearProtectionActive,
                 legalCorrectionApplied = rec.legalCorrectionApplied
             )
         }
