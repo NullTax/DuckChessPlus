@@ -2836,7 +2836,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
         val rawRecognition = preserveTrustedUnchangedSquares(canonical, directRecognition, activeMask)
         val recognitionElapsedMs = (System.nanoTime() - processingStartedNs) / 1_000_000L
-        val trackedPosition = gameTracker.position
+        var trackedPosition = gameTracker.position
         val currentBoardForConfidence = trackedPosition.board
         val uncertainChangedSquares = (0 until 64).count { visualIndex ->
             val square = ChessPosition.visualIndexToSquare(visualIndex, vision.orientation)
@@ -2900,7 +2900,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             stableObservedPosition.board,
             rec.squareConfidences,
             rec.confidence,
-            trackedPosition.board,
+            trustedCanonicalPosition?.board ?: trackedPosition.board,
             arrowMask = activeMask
         )
         if (fusedBoard == null || !fusedBoard.contentEquals(stableObservedPosition.board)) {
@@ -2912,6 +2912,98 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             noteUnresolvedLiveObservation(nowMs, "DuckFusion rejected recognizer disagreement or an uncertain square")
             return
+        }
+
+
+        // Clean one-ply screen reads may update immediately. The prior confirmed position
+        // remains separately retained until a newer capture confirms this provisional chain.
+        var fastPathResult: GameStateTracker.ReconciliationResult? = null
+        fun isCleanOnePlyCandidate(from: ChessPosition): Boolean {
+            if (unclearProtectionActive || lastAppliedSettings?.unclearProtectionEnabled == true ||
+                rec.legalCorrectionApplied || rec.confidence < 0.94f || uncertainChangedSquares > 0
+            ) return false
+            val changed = (0 until 64).filter { square -> from.pieceAt(square) != stableObservedPosition.pieceAt(square) }
+            if (changed.size !in 2..4) return false
+            return changed.all { square ->
+                val visual = (0 until 64).firstOrNull {
+                    ChessPosition.visualIndexToSquare(it, vision.orientation) == square
+                } ?: return@all false
+                rec.squareConfidences.getOrNull(visual)?.let { it >= 0.92f } == true
+            }
+        }
+
+        val pendingProvisionalBase = provisionalBasePosition
+        val pendingProvisionalToken = provisionalFrameToken
+        if (pendingProvisionalBase != null && pendingProvisionalToken != null) {
+            if (stableObservedPosition.board.contentEquals(trackedPosition.board)) {
+                if (provisionalFrameGuard.confirm(pendingProvisionalToken, frameSequence)) {
+                    Log.i(
+                        "DuckChessLive",
+                        "Provisional board confirmed: generation=${pendingProvisionalToken.generation} sourceFrame=${pendingProvisionalToken.sourceFrameSequence} verificationFrame=$frameSequence"
+                    )
+                    rememberTrustedBoardPixels(canonical, activeMask, trackedPosition)
+                }
+            } else if (isCleanOnePlyCandidate(trackedPosition)) {
+                val chained = gameTracker.reconcilePiecePlacement(
+                    observedBoardFen = rec.boardFen,
+                    highlightedSquares = rec.highlightedPair,
+                    singleHighlightSquare = rec.singleHighlightSquare,
+                    observedWhiteMask = rec.whiteBitboard,
+                    observedBlackMask = rec.blackBitboard,
+                    maxSquareMismatches = 0,
+                    maxPlies = 1,
+                    allowFuzzyOrMultiPlyCommit = false
+                )
+                if (chained.outcome == GameStateTracker.Outcome.ADVANCED) {
+                    fastPathResult = chained
+                    provisionalFrameToken = provisionalFrameGuard.begin(frameSequence)
+                    Log.i(
+                        "DuckChessLive",
+                        "Provisional move chained: generation=${provisionalFrameToken?.generation} frame=$frameSequence"
+                    )
+                } else {
+                    invalidateStaleBoardAnalysis()
+                    gameTracker.reset(pendingProvisionalBase, provisionalBaseLastMoveUci)
+                    trackedPosition = gameTracker.position
+                    provisionalFrameGuard.invalidate()
+                    provisionalBasePosition = null
+                    provisionalBaseLastMoveUci = null
+                    provisionalFrameToken = null
+                }
+            } else {
+                // A doubtful or non-legal continuation cannot inherit provisional state.
+                // Roll back to the last visually confirmed position before the 3-frame path.
+                invalidateStaleBoardAnalysis()
+                gameTracker.reset(pendingProvisionalBase, provisionalBaseLastMoveUci)
+                trackedPosition = gameTracker.position
+                provisionalFrameGuard.invalidate()
+                provisionalBasePosition = null
+                provisionalBaseLastMoveUci = null
+                provisionalFrameToken = null
+            }
+        } else if (isCleanOnePlyCandidate(trackedPosition)) {
+            val confirmedBase = trackedPosition.copy()
+            val confirmedLastMove = gameTracker.lastMoveUci
+            val immediate = gameTracker.reconcilePiecePlacement(
+                observedBoardFen = rec.boardFen,
+                highlightedSquares = rec.highlightedPair,
+                singleHighlightSquare = rec.singleHighlightSquare,
+                observedWhiteMask = rec.whiteBitboard,
+                observedBlackMask = rec.blackBitboard,
+                maxSquareMismatches = 0,
+                maxPlies = 1,
+                allowFuzzyOrMultiPlyCommit = false
+            )
+            if (immediate.outcome == GameStateTracker.Outcome.ADVANCED) {
+                provisionalBasePosition = confirmedBase
+                provisionalBaseLastMoveUci = confirmedLastMove
+                provisionalFrameToken = provisionalFrameGuard.begin(frameSequence)
+                fastPathResult = immediate
+                Log.i(
+                    "DuckChessLive",
+                    "Immediate provisional screen-read commit: generation=${provisionalFrameToken?.generation} frame=$frameSequence confidence=${rec.confidence}"
+                )
+            }
         }
 
         val unclearStatus = if (lastAppliedSettings?.unclearProtectionEnabled == true) {
