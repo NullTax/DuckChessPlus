@@ -2718,6 +2718,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     return
                 }
             }
+            rememberTrustedBoardPixels(canonical, currentArrowMask, gameTracker.position)
             hasValidBoardSync = true
             captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
             setLastEvaluatedThumb(extractBoardThumb48(bmp, norm))
