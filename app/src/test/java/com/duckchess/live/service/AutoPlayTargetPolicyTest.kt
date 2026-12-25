@@ -21,6 +21,13 @@ class AutoPlayTargetPolicyTest {
     }
 
     @Test
+    fun debugBuildPackageUsesTheSameRatedBotOnlyGate() {
+        assertTrue(AutoPlayTargetPolicy.evaluate(
+            "com.duckchess.plus.debug", "Computer (2100)"
+        ).allowed)
+    }
+
+    @Test
     fun inAppWindowStillRejectsScreensWithoutRatedBotLabel() {
         val decision = AutoPlayTargetPolicy.evaluate("com.duckchess.plus", "Opponent: Alex")
         assertFalse(decision.allowed)
