@@ -166,6 +166,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         AtomicReference<SecondaryChessTalVerificationRequest?>(null)
     private val chessTalVerificationInFlight = AtomicBoolean(false)
     private var lastScheduledChessTalSignature: String? = null
+    private var lastChessTalVerificationAttemptSignature: String? = null
+    private var lastChessTalVerificationAttemptAtMs = 0L
 
     @Volatile
     private var captureHandler: Handler? = null
@@ -1222,6 +1224,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         chessTalVerificationInFlight.set(false)
         pendingChessTalVerification.getAndSet(null)?.let(::clearSecondaryChessTalRequest)
         lastScheduledChessTalSignature = null
+        lastChessTalVerificationAttemptSignature = null
+        lastChessTalVerificationAttemptAtMs = 0L
     }
 
     private fun markBoardPresenceConfirmed(nowMs: Long = System.currentTimeMillis()) {
@@ -2705,10 +2709,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
         frameSequence: Long
     ) {
         val worker = chessTalVerificationHandler ?: return
-        if (!serviceAlive || frameSequence <= 0L) return
+        if (!serviceAlive || pendingSync || frameSequence <= 0L) return
         val signature = "$orientation:${primaryBoard.concatToString()}"
         if (lastScheduledChessTalSignature == signature) return
+        val nowMs = System.currentTimeMillis()
+        if (lastChessTalVerificationAttemptSignature == signature &&
+            nowMs - lastChessTalVerificationAttemptAtMs < 750L
+        ) return
         lastScheduledChessTalSignature = signature
+        lastChessTalVerificationAttemptSignature = signature
+        lastChessTalVerificationAttemptAtMs = nowMs
 
         val requestId = chessTalVerificationSequence.incrementAndGet()
         val request = SecondaryChessTalVerificationRequest(
