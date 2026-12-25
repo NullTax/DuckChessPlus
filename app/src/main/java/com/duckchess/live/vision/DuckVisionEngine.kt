@@ -93,6 +93,48 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     private var previousMotionOccupancy: Long = 0L
     private var previousMotionOrientation: String = "white"
 
+    // Exact-frame memoization: an identical board image under the same mask/orientation
+    // must return the same recognition verdict without rerunning the classifier.
+    private var cachedRecognitionPixels: IntArray? = null
+    private var cachedRecognitionArrowMask: BooleanArray? = null
+    private var cachedRecognitionOrientation: String? = null
+    private var cachedRecognitionOutput: RecognitionOutput? = null
+
+    private fun invalidateRecognitionCache() {
+        cachedRecognitionPixels = null
+        cachedRecognitionArrowMask = null
+        cachedRecognitionOrientation = null
+        cachedRecognitionOutput = null
+    }
+
+    private fun cachedRecognition(
+        pixels: IntArray,
+        arrowMask: BooleanArray?
+    ): RecognitionOutput? {
+        if (cachedRecognitionOrientation != orientation) return null
+        val priorPixels = cachedRecognitionPixels ?: return null
+        if (!priorPixels.contentEquals(pixels)) return null
+        val priorMask = cachedRecognitionArrowMask
+        val sameMask = when {
+            priorMask == null -> arrowMask == null
+            arrowMask == null -> false
+            else -> priorMask.contentEquals(arrowMask)
+        }
+        return if (sameMask) cachedRecognitionOutput else null
+    }
+
+    private fun rememberRecognition(
+        pixels: IntArray,
+        arrowMask: BooleanArray?,
+        output: RecognitionOutput
+    ): RecognitionOutput {
+        cachedRecognitionPixels = pixels.copyOf()
+        cachedRecognitionArrowMask = arrowMask?.copyOf()
+        cachedRecognitionOrientation = orientation
+        cachedRecognitionOutput = output
+        return output
+    }
+
     @Volatile
     private var calibratedWhiteL: Float = Float.NaN
 
@@ -114,6 +156,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
     }
 
     fun clearThemeBank() {
+        invalidateRecognitionCache()
         resetMotionTracking()
         themeBank.clear()
         activePrototypes.clear()
@@ -157,6 +200,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
      * Calibrate prototypes from a known FEN & orientation and store into 50-Theme Bank.
      */
     fun calibrate(canonicalPixels: IntArray, boardFen: String, ori: String, arrowMask: BooleanArray? = null): Boolean {
+        invalidateRecognitionCache()
         val pos = ChessPosition.fromFen("$boardFen w - - 0 1") ?: return false
         resetMotionTracking()
         orientation = if (ori == "black") "black" else "white"
@@ -368,7 +412,9 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         }
 
         orientation = resolvedOri
+        cachedRecognition(canonicalPixels, arrowMask)?.let { return it }
         val baseline = recognizeWithPrecomputed(canonicalPixels, sigs, features, arrowMask, nativeBatch?.packed)
+        rememberRecognition(canonicalPixels, arrowMask, baseline)
         // Secondary ChessTal inference and all recognizer agreement decisions are owned by
         // the live Rust DuckFusion boundary, so this recognizer never silently boosts itself.
         return baseline
@@ -850,13 +896,15 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
      * highlight/premove filtering + universal legal chess piece-count, non-adjacent King, & back-rank repair.
      */
     fun recognize(canonicalPixels: IntArray, arrowMask: BooleanArray? = null): RecognitionOutput {
+        cachedRecognition(canonicalPixels, arrowMask)?.let { return it }
         // Keep the Rust-produced contiguous signature buffer alive through classification.
         // The per-square views remain available to theme matching, repair and temporal checks,
         // but we no longer flatten those 64 arrays into a second FloatArray before JNI.
         val nativeBatch = RustChessCore.extractAllSignaturesBatch(canonicalPixels, arrowMask)
         val sigs = nativeBatch?.rows ?: extractAllSignatures(canonicalPixels, arrowMask)
         val features = extractBoardColorFeatures(canonicalPixels, sigs, arrowMask)
-        return recognizeWithPrecomputed(canonicalPixels, sigs, features, arrowMask, nativeBatch?.packed)
+        val output = recognizeWithPrecomputed(canonicalPixels, sigs, features, arrowMask, nativeBatch?.packed)
+        return rememberRecognition(canonicalPixels, arrowMask, output)
     }
 
     private fun recognizeWithPrecomputed(
