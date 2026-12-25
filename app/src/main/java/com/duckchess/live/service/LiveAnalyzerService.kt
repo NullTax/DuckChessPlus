@@ -3830,6 +3830,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     liveSnap.suggestions,
                     cfg.showOverlayArrows
                 ))
+                val overlayQueuedAtNs = System.nanoTime()
                 val overlayRevision = overlayRevisionSequence.incrementAndGet()
                 mainHandler.post {
                     if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
@@ -3863,6 +3864,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         )
                     }
                     floatingHudView?.render(LiveStateRepository.current)
+                    Log.d("DuckChessLive", "Arrow overlay applied: generation=$myGen elapsedMs=${(System.nanoTime() - overlayQueuedAtNs) / 1_000_000L}")
                 }
                 return
             }
@@ -3908,7 +3910,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 cfg.showOverlayArrows
             ))
 
-            val overlayRevision = overlayRevisionSequence.incrementAndGet()
+            val overlayQueuedAtNs = System.nanoTime()
+                val overlayRevision = overlayRevisionSequence.incrementAndGet()
             mainHandler.post {
                 if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return@post
                 if (overlayRevision <= lastRenderedOverlayRevision) return@post
@@ -3957,6 +3960,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     )
                 }
                 floatingHudView?.render(LiveStateRepository.current)
+                    Log.d("DuckChessLive", "Arrow overlay applied: generation=$myGen elapsedMs=${(System.nanoTime() - overlayQueuedAtNs) / 1_000_000L}")
             }
         }
 
