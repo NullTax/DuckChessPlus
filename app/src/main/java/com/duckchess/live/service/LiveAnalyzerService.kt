@@ -949,7 +949,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val posted = worker.post {
             if (!serviceAlive || requestId != verificationRequestSequence.get()) {
                 pixelSnapshot.fill(0)
-                verificationInFlight.set(false)
+                if (requestId == verificationRequestSequence.get()) verificationInFlight.set(false)
                 return@post
             }
 
@@ -965,10 +965,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
             val target = captureHandler
             if (target == null) {
-                verificationInFlight.set(false)
+                if (requestId == verificationRequestSequence.get()) verificationInFlight.set(false)
                 return@post
             }
-            target.post {
+            val callbackPosted = target.post {
                 try {
                     if (!serviceAlive ||
                         epoch != verificationEpoch.get() ||
@@ -1026,13 +1026,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         triggerCleanSync(130L)
                     }
                 } finally {
-                    verificationInFlight.set(false)
+                    if (requestId == verificationRequestSequence.get()) verificationInFlight.set(false)
                 }
+            }
+            if (!callbackPosted && requestId == verificationRequestSequence.get()) {
+                verificationInFlight.set(false)
             }
         }
         if (!posted) {
             pixelSnapshot.fill(0)
-            verificationInFlight.set(false)
+            if (requestId == verificationRequestSequence.get()) verificationInFlight.set(false)
         }
     }
 
