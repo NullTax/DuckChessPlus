@@ -99,6 +99,35 @@ pub mod live {
             out
         }
         
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct CaptureViewRect {
+            pub left: f32,
+            pub top: f32,
+            pub width: f32,
+            pub height: f32,
+        }
+
+        /// Translate a rectangle in captured-frame coordinates into overlay-view coordinates.
+        /// The capture origin is supplied by Android because it is framework/window geometry.
+        pub fn map_capture_rect_to_view(
+            rect: [f32; 4], capture_width: i32, capture_height: i32, origin_x: i32, origin_y: i32
+        ) -> Option<CaptureViewRect> {
+            let [left, top, right, bottom] = rect;
+            if capture_width <= 0 || capture_height <= 0 ||
+                !rect.iter().all(|value| value.is_finite()) ||
+                left < 0.0 || top < 0.0 ||
+                right <= left || bottom <= top ||
+                right > capture_width as f32 || bottom > capture_height as f32 {
+                return None;
+            }
+            Some(CaptureViewRect {
+                left: left + origin_x as f32,
+                top: top + origin_y as f32,
+                width: right - left,
+                height: bottom - top,
+            })
+        }
+
         pub fn build_capture_mask(board_size: usize, arrows: &[Arrow], orientation_black: bool) -> Vec<bool> {
             if board_size < 64 || board_size > 768 || board_size % 8 != 0 { return Vec::new(); }
             let mut mask = vec![false; board_size * board_size];
@@ -733,13 +762,16 @@ pub mod live {
             ) else { return JNI_FALSE; };
             let Some(s) = session(session_id) else { return JNI_FALSE; };
             let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
-            let current = &pipeline.state.snapshot;
-            if current.board_generation != board_generation as u64 ||
-                current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) ||
-                !bot_target_allowed(&package_name, &visible_text) { return JNI_FALSE; }
-            let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
+            let (position, current_generation) = {
+                let current = &pipeline.state.snapshot;
+                if current.board_generation != board_generation as u64 ||
+                    current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) ||
+                    !bot_target_allowed(&package_name, &visible_text) { return JNI_FALSE; }
+                let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
+                (position.clone(), current.board_generation)
+            };
             if !position.legal_uci().iter().any(|m| m == &move_uci) { return JNI_FALSE; }
-            if pipeline.auto_play.schedule(position, current.board_generation, &move_uci,
+            if pipeline.auto_play.schedule(&position, current_generation, &move_uci,
                 &package_name, &visible_text, now_ms.max(0) as u64, countdown_ms.max(0) as u64) {
                 JNI_TRUE
             } else { JNI_FALSE }
