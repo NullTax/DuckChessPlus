@@ -210,11 +210,26 @@ pub mod live {
                     self.pending = None;
                     return false;
                 }
+                let fen = position.fen();
+                if self.pending.as_ref().is_some_and(|pending|
+                    pending.board_generation == board_generation && pending.fen == fen &&
+                    pending.move_uci == move_uci && pending.package_name == package_name) {
+                    return false;
+                }
                 self.pending = Some(PendingAutoPlay {
-                    board_generation, fen: position.fen(), move_uci: move_uci.to_owned(),
+                    board_generation, fen, move_uci: move_uci.to_owned(),
                     deadline_ms: now_ms.saturating_add(countdown_ms), package_name: package_name.to_owned()
                 });
                 true
+            }
+
+            pub fn can_dispatch_move(&self, position: &Position, board_generation: u64,
+                expected_generation: u64, expected_fen: &str, move_uci: &str,
+                package_name: &str, visible_text: &str, now_ms: u64) -> bool {
+                let Some(pending) = self.pending.as_ref() else { return false; };
+                pending.move_uci == move_uci && pending.board_generation == expected_generation &&
+                    pending.fen == expected_fen && self.can_dispatch(
+                        position, board_generation, package_name, visible_text, now_ms)
             }
         
             pub fn can_dispatch(&self, position: &Position, board_generation: u64,
@@ -706,7 +721,7 @@ pub mod live {
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeValidateAutoPlay(
             mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
             board_generation: jlong, fen: JString<'_>, move_uci: JString<'_>,
-            package_name: JString<'_>, visible_text: JString<'_>
+            package_name: JString<'_>, visible_text: JString<'_>, now_ms: jlong, countdown_ms: jlong
         ) -> jboolean {
             let (Some(fen), Some(move_uci), Some(package_name), Some(visible_text)) = (
                 read_string(&mut env, &fen), read_string(&mut env, &move_uci),
@@ -721,9 +736,39 @@ pub mod live {
             let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
             if !position.legal_uci().iter().any(|m| m == &move_uci) { return JNI_FALSE; }
             if pipeline.auto_play.schedule(position, current.board_generation, &move_uci,
-                &package_name, &visible_text, 0, 0) { JNI_TRUE } else { JNI_FALSE }
+                &package_name, &visible_text, now_ms.max(0) as u64, countdown_ms.max(0) as u64) {
+                JNI_TRUE
+            } else { JNI_FALSE }
         }
         
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeCanDispatchAutoPlay(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            expected_generation: jlong, fen: JString<'_>, move_uci: JString<'_>,
+            package_name: JString<'_>, visible_text: JString<'_>, now_ms: jlong
+        ) -> jboolean {
+            let (Some(fen), Some(move_uci), Some(package_name), Some(visible_text)) = (
+                read_string(&mut env, &fen), read_string(&mut env, &move_uci),
+                read_string(&mut env, &package_name), read_string(&mut env, &visible_text)
+            ) else { return JNI_FALSE; };
+            let Some(s) = session(session_id) else { return JNI_FALSE; };
+            let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
+            let current = &pipeline.state.snapshot;
+            let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
+            if pipeline.auto_play.can_dispatch_move(position, current.board_generation,
+                expected_generation as u64, &fen, &move_uci, &package_name, &visible_text,
+                now_ms.max(0) as u64) { JNI_TRUE } else { JNI_FALSE }
+        }
+
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeCancelAutoPlay(
+            _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+        ) {
+            if let Some(s) = session(session_id) {
+                if let Ok(mut pipeline) = s.lock() { pipeline.auto_play.cancel(); }
+            }
+        }
+
         #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeValidateTap(
             mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,

@@ -107,13 +107,25 @@ internal object NativeLivePipeline {
     fun invalidateEngine(id: Long) { if (loaded && id > 0) nativeInvalidateEngine(id) }
 
     fun validateAutoPlay(
-        id: Long, generation: Long, fen: String, move: String, packageName: String, text: String
+        id: Long, generation: Long, fen: String, move: String, packageName: String, text: String,
+        nowMs: Long, countdownMs: Long
     ): Boolean {
         if (!loaded || generation <= 0 || fen.isBlank() || move.length !in 4..5) return false
-        return try { nativeValidateAutoPlay(id, generation, fen, move, packageName, text) }
+        return try { nativeValidateAutoPlay(id, generation, fen, move, packageName, text, nowMs, countdownMs) }
         catch (_: UnsatisfiedLinkError) { false }
           catch (_: SecurityException) { false }
     }
+
+    fun canDispatchAutoPlay(
+        id: Long, generation: Long, fen: String, move: String, packageName: String, text: String, nowMs: Long
+    ): Boolean {
+        if (!loaded || generation <= 0 || fen.isBlank()) return false
+        return try { nativeCanDispatchAutoPlay(id, generation, fen, move, packageName, text, nowMs) }
+        catch (_: UnsatisfiedLinkError) { false }
+          catch (_: SecurityException) { false }
+    }
+
+    fun cancelAutoPlay(id: Long) { if (loaded && id > 0) nativeCancelAutoPlay(id) }
 
     fun validateTap(
         id: Long, generation: Long, fen: String, move: String, packageName: String, text: String
@@ -193,8 +205,13 @@ internal object NativeLivePipeline {
     ): Boolean
     @JvmStatic private external fun nativeInvalidateEngine(id: Long)
     @JvmStatic private external fun nativeValidateAutoPlay(
-        id: Long, generation: Long, fen: String, move: String, packageName: String, text: String
+        id: Long, generation: Long, fen: String, move: String, packageName: String, text: String,
+        nowMs: Long, countdownMs: Long
     ): Boolean
+    @JvmStatic private external fun nativeCanDispatchAutoPlay(
+        id: Long, generation: Long, fen: String, move: String, packageName: String, text: String, nowMs: Long
+    ): Boolean
+    @JvmStatic private external fun nativeCancelAutoPlay(id: Long)
     @JvmStatic private external fun nativeValidateTap(
         id: Long, generation: Long, fen: String, move: String, packageName: String, text: String
     ): Boolean

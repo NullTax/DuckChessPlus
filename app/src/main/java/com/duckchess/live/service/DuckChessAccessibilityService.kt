@@ -78,9 +78,10 @@ class DuckChessAccessibilityService : AccessibilityService() {
             fail("No active foreground window")
             return
         }
-        if (!NativeLivePipeline.validateAutoPlay(
+        if (!NativeLivePipeline.canDispatchAutoPlay(
                 sessionId, expectedGeneration, expectedFen, uci,
-                firstWindow.packageName, firstWindow.visibleText
+                firstWindow.packageName, firstWindow.visibleText,
+                android.os.SystemClock.elapsedRealtime()
             )) {
             fail("Auto Play blocked · Unsupported target, bot not detected, or move is stale")
             return

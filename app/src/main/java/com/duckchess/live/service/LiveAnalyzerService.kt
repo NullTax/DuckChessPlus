@@ -24,6 +24,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
@@ -188,7 +189,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
     override fun onSettingsChanged(settings: LiveSettings) {
         val old = previousSettings
         previousSettings = settings
-        if (!settings.autoPlayEnabled) activeAutoPlaySignature = null
+        if (!settings.autoPlayEnabled) {
+            activeAutoPlaySignature = null
+            NativeLivePipeline.cancelAutoPlay(sessionId)
+        }
         mainHandler.post {
             val snapshot = LiveStateRepository.current
             val analysis = snapshot.analysis
@@ -676,7 +680,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
             !DuckChessAccessibilityService.isConnected()) return
         val board = currentBoardRect ?: return
         val target = DuckChessAccessibilityService.activeWindowForAutoPlay() ?: return
-        if (!NativeLivePipeline.validateAutoPlay(sessionId, generation, fen, move, target.first, target.second)) return
+        if (!NativeLivePipeline.validateAutoPlay(
+                sessionId, generation, fen, move, target.first, target.second,
+                SystemClock.elapsedRealtime(), 5_000L
+            )) return
         activeAutoPlaySignature = signature
 
         mainHandler.postDelayed({
@@ -716,6 +723,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         NativeLivePipeline.forceSync(sessionId, manualUserRequest)
         if (manualUserRequest) {
             activeAutoPlaySignature = null
+            NativeLivePipeline.cancelAutoPlay(sessionId)
             NativeLivePipeline.invalidateEngine(sessionId)
             stockfish.stopCurrentSearch()
             LiveStateRepository.update { it.copy(statusMessage = "Force sync · scanning the full board in Rust") }
