@@ -216,6 +216,27 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun provisionalVerificationRejectsOlderGenerationsAndNonNewerFrames() {
+        val guard = ProvisionalFrameGuard()
+        val first = guard.begin(10L)!!
+        assertFalse(guard.accepts(first, 10L))
+        assertTrue(guard.accepts(first, 11L))
+
+        val second = guard.begin(12L)!!
+        assertTrue(second.generation > first.generation)
+        assertFalse(guard.accepts(first, 13L))
+        assertTrue(guard.accepts(second, 13L))
+        assertFalse(guard.confirm(first, 13L))
+        assertTrue(guard.confirm(second, 13L))
+        assertFalse(guard.isCurrent(second))
+
+        val third = guard.begin(14L)!!
+        guard.invalidate()
+        assertFalse(guard.accepts(third, 15L))
+        assertFalse(guard.isCurrent(third))
+    }
+
+    @Test
     fun stalledFollowUpRequestsBoundedRedraws() {
         assertFalse(LiveFramePacing.isRedrawDue(1100L, 1000L, 0L))
         assertTrue(LiveFramePacing.isRedrawDue(1120L, 1000L, 0L))
