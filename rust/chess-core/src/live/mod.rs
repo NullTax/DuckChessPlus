@@ -6,6 +6,7 @@ pub mod jni;
 pub mod position;
 pub mod scheduler;
 pub mod state;
+pub mod themes;
 pub mod vision;
 
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ use engine::EngineCoordinator;
 use frame_diff::FrameDifferenceGate;
 use scheduler::{LatestOnlyVerifier, LiveScheduler, ReconciliationWatchdog};
 use state::StateOwner;
+use themes::ThemeBank;
 use vision::VisionObservation;
 
 #[derive(Clone)]
@@ -29,6 +31,7 @@ pub struct PendingVerification {
 
 pub struct LivePipeline {
     pub state: StateOwner,
+    pub themes: Arc<Mutex<ThemeBank>>,
     pub scheduler: LiveScheduler,
     pub watchdog: ReconciliationWatchdog,
     pub verifier: LatestOnlyVerifier,
@@ -45,6 +48,7 @@ impl Default for LivePipeline {
     fn default() -> Self {
         Self {
             state: StateOwner::default(),
+            themes: Arc::new(Mutex::new(ThemeBank::with_builtins())),
             scheduler: LiveScheduler::default(),
             watchdog: ReconciliationWatchdog::default(),
             verifier: LatestOnlyVerifier::default(),
@@ -133,6 +137,12 @@ pub fn session(id: i64) -> Option<Arc<Mutex<LivePipeline>>> {
     let sessions = SESSIONS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = sessions.lock().ok()?;
     Some(map.entry(id).or_insert_with(|| Arc::new(Mutex::new(LivePipeline::default()))).clone())
+}
+
+pub fn theme_bank(id: i64) -> Option<Arc<Mutex<ThemeBank>>> {
+    let owner = session(id)?;
+    let themes = owner.lock().ok()?.themes.clone();
+    Some(themes)
 }
 
 pub fn remove_session(id: i64) {
