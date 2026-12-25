@@ -201,6 +201,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var hudDragQuietUntilMs = 0L
 
     private var lastIdleProbeAtMs = 0L
+    // Force an occasional full-resolution board search even when the tiny sentinel misses.
+    private var lastDeepIdleFullScanAtMs = 0L
     // Last accessibility window revision consumed by a real Deep Idle image probe.
     private var lastAccessibilityWindowRevision = 0L
 
@@ -1228,7 +1230,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     nextDelay = LiveFramePacing.IDLE_PROBE_INTERVAL_MS
                     return
                 }
-                deepIdleBoardCandidate = BoardPresenceSentinel.mightContainBoard(idleImage)
+                val sentinelCandidate = BoardPresenceSentinel.mightContainBoard(idleImage)
+                // The 64x64 sentinel is only a fast-path hint, never an authority. Some
+                // board themes, scaling, and capture layouts can defeat coarse sampling.
+                // Periodically run the full detector anyway so a false negative cannot
+                // leave a newly opened game asleep indefinitely.
+                val fullScanDue = lastDeepIdleFullScanAtMs <= 0L ||
+                    now - lastDeepIdleFullScanAtMs >= 3_000L
+                deepIdleBoardCandidate = sentinelCandidate || fullScanDue
+                if (fullScanDue) {
+                    lastDeepIdleFullScanAtMs = now
+                    if (!sentinelCandidate) {
+                        Log.i("DuckChessCapture", "Deep-idle sentinel missed; running periodic full-resolution board scan")
+                    }
+                }
                 // Advance the one-second deadline only after a real capture frame was sampled.
                 // If ImageReader is empty, leave the probe due so its next callback can wake us.
                 lastIdleProbeAtMs = now
