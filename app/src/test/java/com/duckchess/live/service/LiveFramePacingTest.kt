@@ -180,6 +180,42 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun captureSurfaceRecoveryRequiresStallAndHonorsSafetyGatesAndCooldown() {
+        fun eligible(
+            alive: Boolean = true,
+            synced: Boolean = true,
+            pending: Boolean = false,
+            interactive: Boolean = true,
+            mainVisible: Boolean = false,
+            sequence: Long = 10L,
+            age: Long = 120L,
+            now: Long = 1_000L,
+            last: Long = 0L
+        ) = LiveFramePacing.shouldReattachCaptureSurface(
+            serviceAlive = alive,
+            hasValidBoardSync = synced,
+            pendingSync = pending,
+            screenInteractive = interactive,
+            mainActivityVisible = mainVisible,
+            latestFrameSequence = sequence,
+            latestFrameAgeMs = age,
+            nowMs = now,
+            lastReattachMs = last
+        )
+
+        assertTrue(eligible())
+        assertFalse(eligible(age = 119L))
+        assertFalse(eligible(alive = false))
+        assertFalse(eligible(synced = false))
+        assertFalse(eligible(pending = true))
+        assertFalse(eligible(interactive = false))
+        assertFalse(eligible(mainVisible = true))
+        assertFalse(eligible(sequence = 0L))
+        assertFalse(eligible(now = 1_499L, last = 1_000L))
+        assertTrue(eligible(now = 1_500L, last = 1_000L))
+    }
+
+    @Test
     fun stalledFollowUpRequestsBoundedRedraws() {
         assertFalse(LiveFramePacing.isRedrawDue(1100L, 1000L, 0L))
         assertTrue(LiveFramePacing.isRedrawDue(1120L, 1000L, 0L))
