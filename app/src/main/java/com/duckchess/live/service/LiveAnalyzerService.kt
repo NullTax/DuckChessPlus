@@ -3743,6 +3743,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         val myGen = engineReqGen.incrementAndGet()
+        val engineStartedNs = System.nanoTime()
+        var firstEngineUpdateLogged = false
         val playerIsWhite = when (cfg.playerSide) {
             "white" -> true
             "black" -> false
@@ -3776,6 +3778,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         fun publishAnalysis(rawSnap: AnalysisSnapshot, finalResult: Boolean) {
             if (myGen != engineReqGen.get() || modalOccludedActive || gameTracker.position.toFen() != expectedFen) return
+            val engineElapsedMs = (System.nanoTime() - engineStartedNs) / 1_000_000L
+            if (!firstEngineUpdateLogged) {
+                firstEngineUpdateLogged = true
+                Log.i("DuckChessLive", "Stockfish first update: generation=$myGen elapsedMs=$engineElapsedMs depth=${rawSnap.depth}")
+            }
+            if (finalResult) {
+                Log.i("DuckChessLive", "Stockfish result: generation=$myGen elapsedMs=$engineElapsedMs depth=${rawSnap.depth}")
+            }
 
             if (!isPlayerTurn && !finalResult) {
                 val predictedOpponentMove = rawSnap.bestSan ?: rawSnap.bestMove
