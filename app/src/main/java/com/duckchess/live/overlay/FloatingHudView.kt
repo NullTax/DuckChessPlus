@@ -268,7 +268,7 @@ class FloatingHudView(
         togglesRow.addView(evalBarCb)
         quickPanel.addView(togglesRow)
         autoPlayCb = CheckBox(context).apply {
-            text = "Auto Play (two taps)"
+            text = "Auto Play (bot games only)"
             isChecked = initSettings.autoPlayEnabled
             setTextColor(Color.parseColor("#D9FF61"))
             textSize = 11f
