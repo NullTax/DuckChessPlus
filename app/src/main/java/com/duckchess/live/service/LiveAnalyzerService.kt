@@ -1903,6 +1903,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
      * A changed but untrusted board must never keep arrows or an engine search from the
      * previous position on screen. This is idempotent until the board is trusted again.
      */
+    private fun invalidateEngineForNewBoardGeneration() {
+        // Invalidate callbacks before stopping the old search so no result from the
+        // previous board can publish during the provisional-to-engine handoff.
+        engineReqGen.incrementAndGet()
+        if (this::stockfish.isInitialized) stockfish.stopCurrentSearch()
+    }
+
     private fun invalidateStaleBoardAnalysis() {
         cancelAutoPlay(false)
         if (staleBoardAnalysisInvalidated) return
@@ -2956,6 +2963,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 )
                 if (chained.outcome == GameStateTracker.Outcome.ADVANCED) {
                     fastPathResult = chained
+                    RustChessCore.rejectLiveObservationCandidate()
+                    invalidateEngineForNewBoardGeneration()
                     provisionalFrameToken = provisionalFrameGuard.begin(frameSequence)
                     Log.i(
                         "DuckChessLive",
@@ -2999,6 +3008,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 provisionalBaseLastMoveUci = confirmedLastMove
                 provisionalFrameToken = provisionalFrameGuard.begin(frameSequence)
                 fastPathResult = immediate
+                RustChessCore.rejectLiveObservationCandidate()
+                invalidateEngineForNewBoardGeneration()
                 Log.i(
                     "DuckChessLive",
                     "Immediate provisional screen-read commit: generation=${provisionalFrameToken?.generation} frame=$frameSequence confidence=${rec.confidence}"
