@@ -224,6 +224,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var lastRejectedCanonicalOrientation: String? = null
     private var lastRejectedTrustedBoardFen: String? = null
     private val provisionalFrameGuard = ProvisionalFrameGuard()
+    private val doubtfulFrameConsensus = ForceSyncConsensus(requiredFrames = 3)
     private var provisionalBasePosition: ChessPosition? = null
     private var provisionalBaseLastMoveUci: String? = null
     private var provisionalFrameToken: ProvisionalFrameGuard.Token? = null
@@ -1746,6 +1747,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun clearTrustedBoardPixelCache() {
+        doubtfulFrameConsensus.reset()
         clearRejectedCanonicalFrame()
         trustedCanonicalPixels?.fill(0)
         trustedCanonicalArrowMask?.fill(false)
@@ -1808,6 +1810,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         trustedCanonicalArrowMask = arrowMask?.copyOf()
         trustedCanonicalOrientation = vision.orientation
         trustedCanonicalPosition = position.copy()
+        doubtfulFrameConsensus.reset()
         clearRejectedCanonicalFrame()
         confirmAutoPlayFromTrustedBoard(position)
         provisionalFrameGuard.invalidate()
@@ -3195,6 +3198,22 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 overallConfidence = rec.confidence,
                 blackOrientation = vision.orientation == "black"
             )
+        }
+        if (fastPathResult != null) {
+            doubtfulFrameConsensus.reset()
+        } else if (!stableObservedPosition.board.contentEquals(trackedPosition.board)) {
+            val threeFrameReady = doubtfulFrameConsensus.observe(
+                frameSequence = frameSequence,
+                boardFen = stableObservedPosition.boardFen(),
+                orientation = vision.orientation
+            )
+            if (!threeFrameReady) {
+                needsFollowUpCheck = true
+                noteUnresolvedLiveObservation(nowMs, "doubtful board read awaiting three distinct frames")
+                return
+            }
+        } else {
+            doubtfulFrameConsensus.reset()
         }
         val changedSquareCount = observation.changedSquares
         val minChangedSquareConfidence = observation.minimumChangedSquareConfidence
