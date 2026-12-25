@@ -179,8 +179,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     // Live bootstrap publishes the first fully validated screen read immediately.
     // A newer capture is forced through live recognition for background verification.
-    // Accept the first fully validated screen read immediately; the next fresh frame is
-    // consumed by the live recognizer as background verification, not as a display gate.
     private val forceSyncConsensus = ForceSyncConsensus(requiredFrames = 1)
     private var forceSyncStartedAtMs = 0L
 
