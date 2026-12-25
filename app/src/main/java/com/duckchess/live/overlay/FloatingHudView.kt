@@ -59,7 +59,7 @@ class FloatingHudView(
     private val pillRoot: LinearLayout
     private val blackScreenBanner: TextView
     private val bubbleRoot: LinearLayout
-    private val quickPanel: LinearLayout
+    private val quickPanel = LinearLayout(context)
     private val summaryText: TextView
     private val statusText: TextView
     private val eloLabel: TextView
@@ -192,7 +192,7 @@ class FloatingHudView(
         )
 
         // 2. Quick Settings Popover (Elo + Toggles — 100% auto orientation & board region)
-        quickPanel = LinearLayout(context).apply {
+        quickPanel.apply {
             orientation = VERTICAL
             visibility = View.GONE
             setPadding(dp(4), dp(6), dp(4), dp(2))
