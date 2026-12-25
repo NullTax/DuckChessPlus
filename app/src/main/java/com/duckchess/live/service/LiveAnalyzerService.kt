@@ -90,6 +90,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val whiteToMove: Boolean
     )
 
+    private data class ChangedSquareShadowRequest(
+        val requestId: Long,
+        val previousPixels: IntArray,
+        val currentPixels: IntArray,
+        val previousArrowMask: BooleanArray?,
+        val currentArrowMask: BooleanArray?,
+        val orientation: String,
+        val trustedPosition: ChessPosition,
+        val observedBoard: CharArray,
+        val frameSequence: Long
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var settingsStore: SettingsStore
     private lateinit var stockfish: StockfishUciEngine
@@ -126,6 +138,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private val verificationEpoch = AtomicLong(0L)
     private val verificationInFlight = AtomicBoolean(false)
     private val pendingBoardVerification = AtomicReference<BackgroundBoardVerificationRequest?>(null)
+    private val changedSquareShadowSequence = AtomicLong(0L)
+    private val changedSquareShadowInFlight = AtomicBoolean(false)
+    private val pendingChangedSquareShadow = AtomicReference<ChangedSquareShadowRequest?>(null)
     private var lastAppliedVerificationFrameSequence = 0L
 
     @Volatile
@@ -1073,6 +1088,86 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
     }
 
+    private fun clearChangedSquareShadowRequest(request: ChangedSquareShadowRequest) {
+        request.previousPixels.fill(0)
+        request.currentPixels.fill(0)
+        request.previousArrowMask?.fill(false)
+        request.currentArrowMask?.fill(false)
+    }
+
+    private fun scheduleChangedSquareShadow(
+        previousPixels: IntArray,
+        currentPixels: IntArray,
+        previousArrowMask: BooleanArray?,
+        currentArrowMask: BooleanArray?,
+        orientation: String,
+        trustedPosition: ChessPosition,
+        observedBoard: CharArray,
+        frameSequence: Long
+    ) {
+        val worker = verificationHandler ?: return
+        if (!serviceAlive || frameSequence <= 0L) return
+        val request = ChangedSquareShadowRequest(
+            requestId = changedSquareShadowSequence.incrementAndGet(),
+            previousPixels = previousPixels.copyOf(),
+            currentPixels = currentPixels.copyOf(),
+            previousArrowMask = previousArrowMask?.copyOf(),
+            currentArrowMask = currentArrowMask?.copyOf(),
+            orientation = orientation,
+            trustedPosition = trustedPosition,
+            observedBoard = observedBoard.copyOf(),
+            frameSequence = frameSequence
+        )
+        pendingChangedSquareShadow.getAndSet(request)?.let(::clearChangedSquareShadowRequest)
+        scheduleChangedSquareShadowDrain(worker)
+    }
+
+    private fun scheduleChangedSquareShadowDrain(worker: Handler) {
+        if (!changedSquareShadowInFlight.compareAndSet(false, true)) return
+        val posted = worker.post {
+            try {
+                while (serviceAlive) {
+                    val request = pendingChangedSquareShadow.getAndSet(null) ?: break
+                    if (request.requestId != changedSquareShadowSequence.get()) {
+                        clearChangedSquareShadowRequest(request)
+                        continue
+                    }
+                    val startedNs = System.nanoTime()
+                    val changedSquares = ChangedSquareMoveMatcher.detectChangedSquares(
+                        previousPixels = request.previousPixels,
+                        currentPixels = request.currentPixels,
+                        previousArrowMask = request.previousArrowMask,
+                        currentArrowMask = request.currentArrowMask,
+                        orientation = request.orientation
+                    )
+                    val proposal = ChangedSquareMoveMatcher.propose(
+                        trustedPosition = request.trustedPosition,
+                        observedBoard = request.observedBoard,
+                        pixelChangedSquares = changedSquares,
+                        maxPlies = 2
+                    )
+                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                    clearChangedSquareShadowRequest(request)
+                    if (request.requestId == changedSquareShadowSequence.get()) {
+                        Log.d(
+                            "DuckChessLive",
+                            "Changed-square shadow: frame=${request.frameSequence} changedPixels=${changedSquares.size} pieceSquares=${proposal.observedChangedSquares.size} candidates=${proposal.candidatePaths.size} proposal=${proposal.proposedMoves} elapsedMs=$elapsedMs"
+                        )
+                    }
+                }
+            } finally {
+                changedSquareShadowInFlight.set(false)
+                if (pendingChangedSquareShadow.get() != null && serviceAlive) {
+                    verificationHandler?.let { scheduleChangedSquareShadowDrain(it) }
+                }
+            }
+        }
+        if (!posted) {
+            changedSquareShadowInFlight.set(false)
+            pendingChangedSquareShadow.getAndSet(null)?.let(::clearChangedSquareShadowRequest)
+        }
+    }
+
     private fun stopBackgroundVerificationThread() {
         verificationEpoch.incrementAndGet()
         verificationRequestSequence.incrementAndGet()
@@ -1083,6 +1178,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         handler?.removeCallbacksAndMessages(null)
         verificationInFlight.set(false)
         pendingBoardVerification.getAndSet(null)?.pixels?.fill(0)
+        changedSquareShadowSequence.incrementAndGet()
+        pendingChangedSquareShadow.getAndSet(null)?.let(::clearChangedSquareShadowRequest)
+        changedSquareShadowInFlight.set(false)
         thread?.quitSafely()
     }
 
@@ -3162,31 +3260,22 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // fresh frames. The recognizer above has classified all 64 squares for this frame.
         val stableObservedPosition = observedPosition ?: return
 
-        // Shadow the proposed changed-square fast lane against the existing recognizer.
-        // This is diagnostic only: the current trusted/fusion path still owns publication.
+        // Shadow matching runs on the verification worker so diagnostic search never
+        // adds legal-move enumeration or pixel comparison to the live publication path.
         val trustedPixelSnapshot = trustedCanonicalPixels
         val trustedPositionSnapshot = trustedCanonicalPosition
         if (trustedPixelSnapshot != null && trustedPositionSnapshot != null &&
             !trustedPositionSnapshot.board.contentEquals(stableObservedPosition.board)
         ) {
-            val matcherStartedNs = System.nanoTime()
-            val changedSquares = ChangedSquareMoveMatcher.detectChangedSquares(
+            scheduleChangedSquareShadow(
                 previousPixels = trustedPixelSnapshot,
                 currentPixels = canonical,
                 previousArrowMask = trustedCanonicalArrowMask,
                 currentArrowMask = activeMask,
-                orientation = vision.orientation
-            )
-            val shadow = ChangedSquareMoveMatcher.propose(
+                orientation = vision.orientation,
                 trustedPosition = trustedPositionSnapshot,
                 observedBoard = stableObservedPosition.board,
-                pixelChangedSquares = changedSquares,
-                maxPlies = 2
-            )
-            val matcherElapsedMs = (System.nanoTime() - matcherStartedNs) / 1_000_000L
-            Log.d(
-                "DuckChessLive",
-                "Changed-square shadow: frame=$frameSequence changedPixels=${changedSquares.size} pieceSquares=${shadow.observedChangedSquares.size} candidates=${shadow.candidatePaths.size} proposal=${shadow.proposedMoves} elapsedMs=$matcherElapsedMs"
+                frameSequence = frameSequence
             )
         }
 
