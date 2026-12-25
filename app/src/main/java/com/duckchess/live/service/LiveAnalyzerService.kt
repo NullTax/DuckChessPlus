@@ -2779,14 +2779,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     if (target == null) {
                         expectedBoard.fill('.')
                     } else {
-                        target.post {
+                        val callbackPosted = target.post {
                             try {
                                 if (!serviceAlive ||
                                     requestEpoch != verificationEpoch.get() ||
-                                    requestId != chessTalVerificationSequence.get() ||
-                                    pendingSync
+                                    requestId != chessTalVerificationSequence.get()
                                 ) return@post
-                                if (!gameTracker.position.board.contentEquals(expectedBoard)) {
+                                if (pendingSync ||
+                                    !gameTracker.position.board.contentEquals(expectedBoard)
+                                ) {
                                     // The proposal may not have been committed yet, or a newer
                                     // board may already own state. Never apply this stale result.
                                     if (lastScheduledChessTalSignature == signature) {
@@ -2827,6 +2828,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                                 expectedBoard.fill('.')
                             }
                         }
+                        if (!callbackPosted) expectedBoard.fill('.')
                     }
                 }
             } finally {
