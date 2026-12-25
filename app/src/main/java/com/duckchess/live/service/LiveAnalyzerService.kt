@@ -2094,6 +2094,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 "Capture recovery: reattached existing surface after ${latestAge}ms without a fresh frame"
             )
         } catch (error: Throwable) {
+            // Best-effort restoration if the detach succeeded but reattachment failed.
+            try {
+                if (surface.isValid) display.setSurface(surface)
+            } catch (restoreError: Throwable) {
+                Log.e("DuckChessLive", "Capture surface restoration failed", restoreError)
+            }
             Log.w("DuckChessLive", "Capture surface reattach failed", error)
         }
     }
