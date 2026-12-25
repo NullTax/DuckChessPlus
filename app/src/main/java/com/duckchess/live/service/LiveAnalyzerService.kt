@@ -219,6 +219,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var trustedCanonicalArrowMask: BooleanArray? = null
     private var trustedCanonicalOrientation: String? = null
     private var trustedCanonicalPosition: ChessPosition? = null
+    private var lastRejectedCanonicalPixels: IntArray? = null
+    private var lastRejectedCanonicalMask: BooleanArray? = null
+    private var lastRejectedCanonicalOrientation: String? = null
+    private var lastRejectedTrustedBoardFen: String? = null
     private val provisionalFrameGuard = ProvisionalFrameGuard()
     private var provisionalBasePosition: ChessPosition? = null
     private var provisionalBaseLastMoveUci: String? = null
@@ -1704,7 +1708,40 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
 
+
+    private fun clearRejectedCanonicalFrame() {
+        lastRejectedCanonicalPixels?.fill(0)
+        lastRejectedCanonicalMask?.fill(false)
+        lastRejectedCanonicalPixels = null
+        lastRejectedCanonicalMask = null
+        lastRejectedCanonicalOrientation = null
+        lastRejectedTrustedBoardFen = null
+    }
+
+    private fun rememberRejectedCanonicalFrame(canonical: IntArray, mask: BooleanArray?) {
+        clearRejectedCanonicalFrame()
+        lastRejectedCanonicalPixels = canonical.copyOf()
+        lastRejectedCanonicalMask = mask?.copyOf()
+        lastRejectedCanonicalOrientation = vision.orientation
+        lastRejectedTrustedBoardFen = trustedCanonicalPosition?.boardFen()
+    }
+
+    private fun isSameRejectedCanonicalFrame(canonical: IntArray, mask: Boolean?): Boolean {
+        if (lastRejectedCanonicalOrientation != vision.orientation ||
+            lastRejectedTrustedBoardFen != trustedCanonicalPosition?.boardFen()
+        ) return false
+        val priorPixels = lastRejectedCanonicalPixels ?: return false
+        if (!priorPixels.contentEquals(canonical)) return false
+        val priorMask = lastRejectedCanonicalMask
+        return when {
+            priorMask == null -> mask == null
+            mask == null -> false
+            else -> priorMask.contentEquals(mask)
+        }
+    }
+
     private fun clearTrustedBoardPixelCache() {
+        clearRejectedCanonicalFrame()
         trustedCanonicalPixels?.fill(0)
         trustedCanonicalArrowMask?.fill(false)
         trustedCanonicalPixels = null
@@ -1728,6 +1765,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         trustedCanonicalArrowMask = arrowMask?.copyOf()
         trustedCanonicalOrientation = vision.orientation
         trustedCanonicalPosition = position.copy()
+        clearRejectedCanonicalFrame()
         provisionalFrameGuard.invalidate()
         provisionalBasePosition = null
         provisionalBaseLastMoveUci = null
@@ -2834,6 +2872,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
             region.size
         )
         val activeMask = if (arrowsTemporarilySuppressed) null else currentArrowMask
+        if (isSameRejectedCanonicalFrame(canonical, activeMask)) {
+            mainHandler.post {
+                LiveStateRepository.update {
+                    it.copy(statusMessage = "Unchanged disputed square · waiting for fresh pixels")
+                }
+                floatingHudView?.render(LiveStateRepository.current)
+            }
+            noteUnresolvedLiveObservation(nowMs, "identical disputed board pixels")
+            return
+        }
         // The last trusted arrows remain visible during verification. Exclude their stable
         // geometry from both ordinary and deep recognition.
         val directRecognition = if (unclearProtectionActive) {
@@ -2911,6 +2959,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             arrowMask = activeMask
         )
         if (fusedBoard == null || !fusedBoard.contentEquals(stableObservedPosition.board)) {
+            rememberRejectedCanonicalFrame(canonical, activeMask)
             RustChessCore.rejectLiveObservationCandidate()
             pendingConfirmFen = null
             consecutiveRejectedLiveFrames++
@@ -3017,6 +3066,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
         }
 
+        clearRejectedCanonicalFrame()
         val unclearStatus = if (lastAppliedSettings?.unclearProtectionEnabled == true) {
             RustChessCore.observeUnclearProtection(
                 frameSequence = frameSequence,
