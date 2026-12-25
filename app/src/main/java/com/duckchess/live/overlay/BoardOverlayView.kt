@@ -9,12 +9,11 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.view.View
-import com.duckchess.live.chess.ChessPosition
-import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.MoveCategory
 import com.duckchess.live.model.MoveSuggestion
 import com.duckchess.live.model.NormalizedRect
+import com.duckchess.live.service.NativeLivePipeline
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -109,10 +108,7 @@ class BoardOverlayView(context: Context) : View(context) {
     }
 
     fun setBoardNormRect(rect: NormalizedRect?) {
-        if (boardNormRect == rect) {
-            postInvalidateOnAnimation()
-            return
-        }
+        if (boardNormRect == rect) return
         boardNormRect = rect
         postInvalidateOnAnimation()
     }
@@ -141,51 +137,20 @@ class BoardOverlayView(context: Context) : View(context) {
         orientation: String,
         showArrows: Boolean,
         showEvalBar: Boolean,
-        arrowOpacityPercent: Int
+        arrowOpacityPercent: Int,
+        nativeCoordinates: FloatArray? = null
     ) {
         val nextOrientation = if (orientation == "black") "black" else "white"
         val nextAlpha = ((arrowOpacityPercent.coerceIn(20, 100) / 100f) * 255f).toInt().coerceIn(40, 255)
-        if (this.suggestions == suggestions && this.evaluation == evaluation &&
-            this.orientation == nextOrientation && this.showArrows == showArrows &&
-            this.showEvalBar == showEvalBar && this.arrowAlpha == nextAlpha
-        ) {
-            // Even identical state can need repainting after a window visibility/attachment
-            // transition; do not let equality short-circuit a missed compositor frame.
-            postInvalidateOnAnimation()
-            return
-        }
         val nextSuggestions = suggestions.toList()
-        val validIndices = ArrayList<Int>(nextSuggestions.size)
-        val squarePairs = ArrayList<Int>(nextSuggestions.size * 2)
-        nextSuggestions.forEachIndexed { index, suggestion ->
-            if (suggestion.move.length >= 4) {
-                val from = ChessPosition.parseSquare(suggestion.move.substring(0, 2))
-                val to = ChessPosition.parseSquare(suggestion.move.substring(2, 4))
-                if (from in 0..63 && to in 0..63 && from != to) {
-                    validIndices.add(index)
-                    squarePairs.add(from)
-                    squarePairs.add(to)
-                }
-            }
-        }
-        val cachedCoordinates = FloatArray(nextSuggestions.size * 4) { Float.NaN }
-        if (squarePairs.isNotEmpty()) {
-            val pairs = squarePairs.toIntArray()
-            val fallback = OverlayArrowGeometry.normalizedCoordinates(pairs, nextOrientation)
-            if (fallback != null) {
-                validIndices.forEachIndexed { pairIndex, suggestionIndex ->
-                    fallback.copyInto(cachedCoordinates, suggestionIndex * 4, pairIndex * 4, pairIndex * 4 + 4)
-                }
-                // Rust remains the fast geometry path, but never publish coordinates that
-                // disagree with the canonical board-orientation mapping used by the view.
-                val native = RustChessCore.overlayArrowCoordinates(pairs, nextOrientation == "black")
-                if (native != null && OverlayArrowGeometry.nativeMatchesFallback(native, fallback)) {
-                    validIndices.forEachIndexed { pairIndex, suggestionIndex ->
-                        native.copyInto(cachedCoordinates, suggestionIndex * 4, pairIndex * 4, pairIndex * 4 + 4)
-                    }
-                }
-            }
-        }
+        val cachedCoordinates = nativeCoordinates?.copyOf()
+            ?.takeIf { it.size == nextSuggestions.size * 4 && it.all(Float::isFinite) }
+            ?: FloatArray(nextSuggestions.size * 4) { Float.NaN }
+        if (this.suggestions == nextSuggestions && this.nativeArrowCoordinates.contentEquals(cachedCoordinates) &&
+            this.evaluation == evaluation && this.orientation == nextOrientation &&
+            this.showArrows == showArrows && this.showEvalBar == showEvalBar &&
+            this.arrowAlpha == nextAlpha
+        ) return
         this.nativeArrowCoordinates = cachedCoordinates
         this.suggestions = nextSuggestions
         this.evaluation = evaluation
@@ -210,20 +175,30 @@ class BoardOverlayView(context: Context) : View(context) {
         canvas.drawPoint(0f, 0f, nudgePaint)
 
         val norm = boardNormRect ?: return
-        val bounds = if (useLocalContainerBounds) {
-            OverlayArrowGeometry.mapCaptureRectToView(
-                norm, width, height, 0, 0
-            )
+        val captureWidth: Int
+        val captureHeight: Int
+        val originX: Int
+        val originY: Int
+        if (useLocalContainerBounds) {
+            captureWidth = width
+            captureHeight = height
+            originX = 0
+            originY = 0
         } else {
             getLocationOnScreen(locOnScreen)
-            OverlayArrowGeometry.mapCaptureRectToView(
-                norm, realScreenW, realScreenH, locOnScreen[0], locOnScreen[1]
-            )
-        } ?: return
-        val left = bounds.left
-        val top = bounds.top
-        val bw = bounds.width
-        val bh = bounds.height
+            captureWidth = realScreenW
+            captureHeight = realScreenH
+            originX = locOnScreen[0]
+            originY = locOnScreen[1]
+        }
+        val bounds = NativeLivePipeline.mapCaptureRect(
+            floatArrayOf(norm.left, norm.top, norm.right, norm.bottom),
+            captureWidth, captureHeight, originX, originY
+        ) ?: return
+        val left = bounds[0]
+        val top = bounds[1]
+        val bw = bounds[2]
+        val bh = bounds[3]
         if (bw < 40f || bh < 40f) return
 
         // Adaptive Eval Bar (drawn outside the 8x8 board area)
@@ -256,15 +231,8 @@ class BoardOverlayView(context: Context) : View(context) {
                 x2 = left + cached[coordOffset + 2] * bw
                 y2 = top + cached[coordOffset + 3] * bh
             } else {
-                val fromSquare = ChessPosition.parseSquare(s.move.substring(0, 2))
-                val toSquare = ChessPosition.parseSquare(s.move.substring(2, 4))
-                if (fromSquare !in 0..63 || toSquare !in 0..63) continue
-                val fromVisual = ChessPosition.squareToVisualIndex(fromSquare, orientation)
-                val toVisual = ChessPosition.squareToVisualIndex(toSquare, orientation)
-                x1 = left + (fromVisual % 8 + 0.5f) * (bw / 8f)
-                y1 = top + (fromVisual / 8 + 0.5f) * (bh / 8f)
-                x2 = left + (toVisual % 8 + 0.5f) * (bw / 8f)
-                y2 = top + (toVisual / 8 + 0.5f) * (bh / 8f)
+                // Coordinates must come from the canonical Rust arrow snapshot.
+                continue
             }
             val promoBadge = s.promotionBadgeLabel()
             val dupRank = if (promoBadge != null) {
@@ -356,7 +324,7 @@ class BoardOverlayView(context: Context) : View(context) {
         dupRank: Int
     ) {
         // Strictly within corner badge slot (ex + 0.21*cell, ey - 0.21*cell) with radius <= 0.21*cell
-        // so GeometricArrowMask 100% neutralizes it during MediaProjection capture.
+        // so the native Rust capture mask neutralizes it during MediaProjection capture.
         val slotCx = ex + cell * 0.21f
         val slotCy = ey - cell * 0.21f
         val shift = if (dupRank > 0) {

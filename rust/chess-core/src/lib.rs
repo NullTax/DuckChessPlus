@@ -4,6 +4,2390 @@ use jni::JNIEnv;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+// Native live-analysis pipeline: Rust owns vision, synchronization, verification,
+// move matching, engine result generations, arrow state and Auto Play validation.
+pub mod live {
+
+    pub mod arrows {
+        use std::hash::{Hash, Hasher};
+        
+        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        pub struct Arrow {
+            pub from: u8,
+            pub to: u8,
+            pub category: u8,
+            pub promotion: u8,
+        }
+        
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct ArrowSnapshot {
+            pub revision: u64,
+            pub generation: u64,
+            pub fen: String,
+            pub orientation_black: bool,
+            pub coordinates: Vec<f32>,
+            pub arrows: Vec<Arrow>,
+            pub signature: u64,
+        }
+        
+        #[derive(Default)]
+        pub struct ArrowPublisher {
+            revision: u64,
+            current: Option<ArrowSnapshot>,
+        }
+        
+        impl ArrowPublisher {
+            pub fn publish(
+                &mut self, generation: u64, fen: &str, orientation_black: bool, arrows: &[Arrow]
+            ) -> Option<ArrowSnapshot> {
+                if generation == 0 { return self.current.clone(); }
+                if let Some(old) = &self.current {
+                    if generation < old.generation { return self.current.clone(); }
+                    // Transient empty engine/recognition publications do not erase trusted arrows.
+                    if arrows.is_empty() && !old.coordinates.is_empty() && fen == old.fen {
+                        return self.current.clone();
+                    }
+                }
+                let coordinates = arrow_coordinates(arrows, orientation_black);
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                generation.hash(&mut hasher);
+                fen.hash(&mut hasher);
+                orientation_black.hash(&mut hasher);
+                for value in &coordinates { value.to_bits().hash(&mut hasher); }
+                let signature = hasher.finish();
+                if let Some(old) = &self.current {
+                    if old.signature == signature { return Some(old.clone()); }
+                }
+                self.revision = self.revision.wrapping_add(1).max(1);
+                let snapshot = ArrowSnapshot {
+                    revision: self.revision, generation, fen: fen.to_owned(),
+                    orientation_black, coordinates, arrows: arrows.to_vec(), signature
+                };
+                self.current = Some(snapshot.clone());
+                Some(snapshot)
+            }
+        
+            pub fn invalidate_generation(&mut self, generation: u64) {
+                if self.current.as_ref().is_some_and(|old| old.generation < generation) {
+                    self.current = None;
+                }
+            }
+        
+            pub fn current(&self) -> Option<ArrowSnapshot> { self.current.clone() }
+        
+            pub fn current_arrow_context(&self) -> (Vec<Arrow>, bool) {
+                self.current.as_ref()
+                    .map(|snapshot| (snapshot.arrows.clone(), snapshot.orientation_black))
+                    .unwrap_or_default()
+            }
+        }
+        
+        pub fn arrow_coordinates(arrows: &[Arrow], orientation_black: bool) -> Vec<f32> {
+            let mut out = Vec::with_capacity(arrows.len() * 4);
+            for arrow in arrows.iter().take(24) {
+                if arrow.from >= 64 || arrow.to >= 64 || arrow.from == arrow.to { continue; }
+                let point = |square: u8| -> (f32, f32) {
+                    let rank = (square / 8) as usize;
+                    let file = (square % 8) as usize;
+                    let (col, row) = if orientation_black { (7 - file, rank) } else { (file, 7 - rank) };
+                    ((col as f32 + 0.5) / 8.0, (row as f32 + 0.5) / 8.0)
+                };
+                let (x1, y1) = point(arrow.from);
+                let (x2, y2) = point(arrow.to);
+                out.extend_from_slice(&[x1, y1, x2, y2]);
+            }
+            out
+        }
+        
+        pub fn build_capture_mask(board_size: usize, arrows: &[Arrow], orientation_black: bool) -> Vec<bool> {
+            if board_size < 64 || board_size > 768 || board_size % 8 != 0 { return Vec::new(); }
+            let mut mask = vec![false; board_size * board_size];
+            let coords = arrow_coordinates(arrows, orientation_black);
+            let cell = board_size as f32 / 8.0;
+            for points in coords.chunks_exact(4) {
+                let (x1, y1, x2, y2) = (points[0] * board_size as f32, points[1] * board_size as f32,
+                    points[2] * board_size as f32, points[3] * board_size as f32);
+                let dx = x2 - x1;
+                let dy = y2 - y1;
+                let len2 = dx * dx + dy * dy;
+                let radius = (cell * 0.11).max(2.0);
+                let min_x = (x1.min(x2) - radius * 2.2).floor().max(0.0) as usize;
+                let max_x = (x1.max(x2) + radius * 2.2).ceil().min(board_size as f32 - 1.0) as usize;
+                let min_y = (y1.min(y2) - radius * 2.2).floor().max(0.0) as usize;
+                let max_y = (y1.max(y2) + radius * 2.2).ceil().min(board_size as f32 - 1.0) as usize;
+                for y in min_y..=max_y {
+                    for x in min_x..=max_x {
+                        let t = if len2 <= f32::EPSILON { 0.0 } else {
+                            (((x as f32 - x1) * dx + (y as f32 - y1) * dy) / len2).clamp(0.0, 1.0)
+                        };
+                        let px = x1 + t * dx;
+                        let py = y1 + t * dy;
+                        if (x as f32 - px).powi(2) + (y as f32 - py).powi(2) <= radius * radius {
+                            mask[y * board_size + x] = true;
+                        }
+                    }
+                }
+            }
+            mask
+        }
+        
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test]
+            fn arrow_geometry_rotates_for_black_orientation() {
+                let arrow = Arrow { from: 0, to: 63, category: 0, promotion: 0 };
+                assert_eq!(arrow_coordinates(&[arrow.clone()], false), vec![0.0625,0.9375,0.9375,0.0625]);
+                assert_eq!(arrow_coordinates(&[arrow], true), vec![0.9375,0.0625,0.0625,0.9375]);
+            }
+            #[test]
+            fn identical_geometry_does_not_advance_revision() {
+                let mut p = ArrowPublisher::default();
+                let a = Arrow { from: 12, to: 28, category: 1, promotion: 0 };
+                let first = p.publish(2, "fen", false, &[a.clone()]).unwrap();
+                let second = p.publish(2, "fen", false, &[a]).unwrap();
+                assert_eq!(first.revision, second.revision);
+            }
+        }
+        
+    }
+
+    pub mod autoplay {
+        use super::position::Position;
+        
+        #[derive(Clone, Debug)]
+        pub struct PendingAutoPlay {
+            pub board_generation: u64,
+            pub fen: String,
+            pub move_uci: String,
+            pub deadline_ms: u64,
+            pub package_name: String,
+        }
+        
+        #[derive(Default)]
+        pub struct AutoPlayGate {
+            pub pending: Option<PendingAutoPlay>,
+        }
+        
+        pub fn bot_target_allowed(package_name: &str, visible_text: &str) -> bool {
+            let package = package_name.trim().to_ascii_lowercase();
+            if !matches!(package.as_str(), "com.duckchess.plus" | "com.duckchess.plus.debug" |
+                "com.chess" | "org.lichess.mobileapp") { return false; }
+            let text = visible_text.to_ascii_lowercase();
+            text.contains("computer opponent") || text.contains("bot opponent") ||
+                text.contains("playing against computer") || text.contains("playing against a computer") ||
+                text.contains("playing vs computer") || text.contains("playing versus computer") ||
+                text.contains("playing against bot") || text.contains("playing vs bot") ||
+                rated_computer_label(&text) || text.contains("opponent is a bot") ||
+                text.contains("computer is your opponent")
+        }
+        
+        fn rated_computer_label(text: &str) -> bool {
+            let bytes = text.as_bytes();
+            let needle = b"computer";
+            let mut cursor = 0;
+            while cursor + needle.len() <= bytes.len() {
+                if bytes[cursor..].starts_with(needle) {
+                    let rest = &text[cursor + needle.len()..];
+                    let trimmed = rest.trim_start();
+                    if let Some(after_open) = trimmed.strip_prefix('(') {
+                        let digits: String = after_open.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        if digits.len() >= 3 && digits.len() <= 4 && after_open[digits.len()..].starts_with(')') {
+                            return true;
+                        }
+                    }
+                }
+                cursor += 1;
+            }
+            false
+        }
+        
+        impl AutoPlayGate {
+            pub fn schedule(&mut self, position: &Position, board_generation: u64, move_uci: &str,
+                package_name: &str, visible_text: &str, now_ms: u64, countdown_ms: u64) -> bool {
+                if !bot_target_allowed(package_name, visible_text) ||
+                    !position.legal_uci().iter().any(|candidate| candidate == move_uci) {
+                    self.pending = None;
+                    return false;
+                }
+                let fen = position.fen();
+                if self.pending.as_ref().is_some_and(|pending|
+                    pending.board_generation == board_generation && pending.fen == fen &&
+                    pending.move_uci == move_uci && pending.package_name == package_name) {
+                    return false;
+                }
+                self.pending = Some(PendingAutoPlay {
+                    board_generation, fen, move_uci: move_uci.to_owned(),
+                    deadline_ms: now_ms.saturating_add(countdown_ms), package_name: package_name.to_owned()
+                });
+                true
+            }
+
+            pub fn can_dispatch_move(&self, position: &Position, board_generation: u64,
+                expected_generation: u64, expected_fen: &str, move_uci: &str,
+                package_name: &str, visible_text: &str, now_ms: u64) -> bool {
+                let Some(pending) = self.pending.as_ref() else { return false; };
+                pending.move_uci == move_uci && pending.board_generation == expected_generation &&
+                    pending.fen == expected_fen && self.can_dispatch(
+                        position, board_generation, package_name, visible_text, now_ms)
+            }
+        
+            pub fn can_dispatch(&self, position: &Position, board_generation: u64,
+                package_name: &str, visible_text: &str, now_ms: u64) -> bool {
+                let Some(pending) = &self.pending else { return false; };
+                pending.board_generation == board_generation &&
+                    pending.fen == position.fen() &&
+                    pending.package_name == package_name &&
+                    now_ms >= pending.deadline_ms &&
+                    bot_target_allowed(package_name, visible_text) &&
+                    position.legal_uci().iter().any(|m| m == &pending.move_uci)
+            }
+        
+            pub fn validate_each_tap(&mut self, position: &Position, board_generation: u64,
+                expected_generation: u64, expected_fen: &str, move_uci: &str) -> bool {
+                let pending_matches = self.pending.as_ref().is_some_and(|pending|
+                    pending.board_generation == expected_generation && pending.fen == expected_fen &&
+                    pending.move_uci == move_uci);
+                let ok = pending_matches && board_generation == expected_generation &&
+                    position.fen() == expected_fen &&
+                    position.legal_uci().iter().any(|m| m == move_uci);
+                if !ok { self.pending = None; }
+                ok
+            }
+        
+            pub fn cancel(&mut self) { self.pending = None; }
+        }
+        
+        pub fn tap_points(
+            move_uci: &str, left: f32, top: f32, size: f32,
+            screen_width: f32, screen_height: f32, orientation_black: bool
+        ) -> Option<[f32; 4]> {
+            if move_uci.len() < 4 || !left.is_finite() || !top.is_finite() ||
+                !size.is_finite() || size < 120.0 || screen_width <= 0.0 || screen_height <= 0.0 {
+                return None;
+            }
+            let from = super::position::parse_square(&move_uci[0..2])? as usize;
+            let to = super::position::parse_square(&move_uci[2..4])? as usize;
+            let point = |square: usize| {
+                let rank = square / 8;
+                let file = square % 8;
+                let (col, row) = if orientation_black { (7 - file, rank) } else { (file, 7 - rank) };
+                (left + (col as f32 + 0.5) * size / 8.0,
+                    top + (row as f32 + 0.5) * size / 8.0)
+            };
+            let (x1, y1) = point(from);
+            let (x2, y2) = point(to);
+            if [x1,y1,x2,y2].iter().any(|v| !v.is_finite() || *v < 0.0 ||
+                *v >= screen_width.max(screen_height) * 2.0) { return None; }
+            Some([x1, y1, x2, y2])
+        }
+        
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test] fn rejects_non_bot_target_and_accepts_rated_computer_context() {
+                assert!(!bot_target_allowed("com.chess", "Playing against Jerald"));
+                assert!(bot_target_allowed("com.chess", "Computer (1800)"));
+                assert!(!bot_target_allowed("example.browser", "computer opponent"));
+            }
+        }
+        
+    }
+
+    pub mod engine {
+        #[derive(Clone, Debug)]
+        pub struct EngineRequest {
+            pub request_generation: u64,
+            pub board_generation: u64,
+            pub fen: String,
+        }
+        
+        #[derive(Default)]
+        pub struct EngineCoordinator {
+            next_request_generation: u64,
+            current: Option<EngineRequest>,
+        }
+        
+        impl EngineCoordinator {
+            pub fn begin(&mut self, board_generation: u64, fen: &str) -> EngineRequest {
+                self.next_request_generation = self.next_request_generation.wrapping_add(1).max(1);
+                let request = EngineRequest {
+                    request_generation: self.next_request_generation,
+                    board_generation,
+                    fen: fen.to_owned(),
+                };
+                self.current = Some(request.clone());
+                request
+            }
+
+            /// Returns None when this exact position already owns the active search.
+            /// The Android Stockfish adapter can therefore be called on every accepted
+            /// board frame without restarting an unchanged search.
+            pub fn begin_if_changed(&mut self, board_generation: u64, fen: &str) -> Option<EngineRequest> {
+                if self.current.as_ref().is_some_and(|current|
+                    current.board_generation == board_generation && current.fen == fen) {
+                    return None;
+                }
+                Some(self.begin(board_generation, fen))
+            }
+        
+            pub fn accepts(&self, request_generation: u64, board_generation: u64, fen: &str,
+                current_board_generation: u64, current_fen: &str) -> bool {
+                self.current.as_ref().is_some_and(|r|
+                    r.request_generation == request_generation &&
+                    r.board_generation == board_generation &&
+                    r.board_generation == current_board_generation &&
+                    r.fen == fen && r.fen == current_fen)
+            }
+        
+            pub fn invalidate(&mut self) {
+                self.next_request_generation = self.next_request_generation.wrapping_add(1).max(1);
+                self.current = None;
+            }
+        }
+        
+        #[derive(Clone, Debug)]
+        pub struct EngineProfile {
+            pub movetime_ms: u64,
+            pub multipv: usize,
+            pub target_elo: Option<u16>,
+            pub continuous: bool,
+            pub hash_mb: usize,
+        }
+        
+        pub fn profile(thinking_level: &str, is_player_turn: bool, configured_movetime_ms: u64,
+            configured_multipv: usize, elo: Option<u16>) -> EngineProfile {
+            match thinking_level {
+                "fast" => EngineProfile { movetime_ms: if is_player_turn { 200 } else { 100 },
+                    multipv: 1, target_elo: elo, continuous: false, hash_mb: 128 },
+                "maximum" => EngineProfile { movetime_ms: 30_000, multipv: 1,
+                    target_elo: None, continuous: true, hash_mb: 878 },
+                "ultra" => EngineProfile { movetime_ms: 120_000, multipv: 1,
+                    target_elo: None, continuous: true, hash_mb: 878 },
+                _ => EngineProfile { movetime_ms: if is_player_turn { configured_movetime_ms } else { configured_movetime_ms.min(140) },
+                    multipv: if is_player_turn { configured_multipv.clamp(1, 6) } else { 1 },
+                    target_elo: elo, continuous: false, hash_mb: 512 },
+            }
+        }
+        
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test] fn maximum_and_ultra_keep_the_full_native_hash_budget() {
+                assert_eq!(profile("maximum", true, 400, 6, Some(1600)).hash_mb, 878);
+                assert_eq!(profile("ultra", true, 400, 6, Some(1600)).hash_mb, 878);
+                assert!(profile("ultra", true, 400, 6, Some(1600)).continuous);
+                assert_eq!(profile("ultra", true, 400, 6, Some(1600)).target_elo, None);
+            }
+            #[test] fn stale_engine_generations_are_rejected() {
+                let mut c = EngineCoordinator::default();
+                let req = c.begin(4, "a");
+                let _new = c.begin(5, "b");
+                assert!(!c.accepts(req.request_generation, 4, "a", 5, "b"));
+            }
+        }
+        
+    }
+
+    pub mod frame_diff {
+        #[derive(Default)]
+        pub struct FrameDifferenceGate {
+            previous: Option<[u32; 48 * 48]>,
+            pub skipped_frames: u64,
+            pub analyzed_frames: u64,
+        }
+        
+        impl FrameDifferenceGate {
+            pub fn should_analyze(&mut self, pixels: &[i32], width: usize, height: usize, force: bool) -> bool {
+                if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
+                    return false;
+                }
+                let mut thumb = [0u32; 48 * 48];
+                for y in 0..48 {
+                    let sy = (((y as f32 + 0.5) * height as f32) / 48.0) as usize;
+                    let row = sy.min(height - 1) * width;
+                    for x in 0..48 {
+                        let sx = (((x as f32 + 0.5) * width as f32) / 48.0) as usize;
+                        thumb[y * 48 + x] = pixels[row + sx.min(width - 1)] as u32;
+                    }
+                }
+                let Some(previous) = self.previous.as_ref() else {
+                    self.previous = Some(thumb);
+                    self.analyzed_frames = self.analyzed_frames.saturating_add(1);
+                    return true;
+                };
+                if force {
+                    self.previous = Some(thumb);
+                    self.analyzed_frames = self.analyzed_frames.saturating_add(1);
+                    return true;
+                }
+                let mut maximum = 0.0f32;
+                for block_y in 0..8 {
+                    for block_x in 0..8 {
+                        let mut sum = 0.0f32;
+                        for y in 0..6 {
+                            for x in 0..6 {
+                                let index = (block_y * 6 + y) * 48 + block_x * 6 + x;
+                                let a = previous[index];
+                                let b = thumb[index];
+                                let dr = ((a >> 16) & 255) as f32 - ((b >> 16) & 255) as f32;
+                                let dg = ((a >> 8) & 255) as f32 - ((b >> 8) & 255) as f32;
+                                let db = (a & 255) as f32 - (b & 255) as f32;
+                                sum += (dr * dr + dg * dg + db * db) / 3.0;
+                            }
+                        }
+                        maximum = maximum.max((sum / 36.0).sqrt());
+                    }
+                }
+                if maximum <= 2.1 {
+                    self.skipped_frames = self.skipped_frames.saturating_add(1);
+                    false
+                } else {
+                    self.previous = Some(thumb);
+                    self.analyzed_frames = self.analyzed_frames.saturating_add(1);
+                    true
+                }
+            }
+        
+            pub fn reset(&mut self) {
+                self.previous = None;
+                self.skipped_frames = 0;
+                self.analyzed_frames = 0;
+            }
+        }
+        
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test]
+            fn identical_frames_are_skipped_until_forced() {
+                let mut gate = FrameDifferenceGate::default();
+                let frame = vec![0xff202020u32 as i32; 160 * 160];
+                assert!(gate.should_analyze(&frame, 160, 160, false));
+                assert!(!gate.should_analyze(&frame, 160, 160, false));
+                assert!(gate.should_analyze(&frame, 160, 160, true));
+            }
+            #[test]
+            fn frame_size_mismatch_is_rejected() {
+                let mut gate = FrameDifferenceGate::default();
+                assert!(!gate.should_analyze(&[0; 10], 160, 160, true));
+            }
+        }
+        
+    }
+
+    pub mod jni {
+        use jni::objects::{JClass, JFloatArray, JIntArray, JObjectArray, JString};
+        use jni::sys::{jboolean, jint, jfloat, jfloatArray, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
+        use jni::JNIEnv;
+        use serde_json::json;
+        
+        use super::{remove_session, session};
+        use super::arrows::{Arrow, arrow_coordinates};
+        use super::autoplay::{bot_target_allowed, tap_points};
+        use super::position::{Position, parse_square};
+        
+        fn json_string(env: &mut JNIEnv<'_>, value: serde_json::Value) -> jstring {
+            env.new_string(value.to_string()).map_or(std::ptr::null_mut(), |s| s.into_raw())
+        }
+        
+        fn read_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
+            env.get_string(value).ok().map(|s| s.into())
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeResetSession(
+            _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+        ) {
+            if let Some(s) = session(session_id) {
+                if let Ok(mut pipeline) = s.lock() { pipeline.reset(); }
+            }
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeDestroySession(
+            _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+        ) {
+            remove_session(session_id);
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeForceSync(
+            _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, _manual: jboolean
+        ) {
+            if let Some(s) = session(session_id) {
+                if let Ok(mut pipeline) = s.lock() {
+                    pipeline.scheduler.request_force_sync();
+                    pipeline.state.snapshot.sync_pending = true;
+                    pipeline.engine.invalidate();
+                    pipeline.auto_play.cancel();
+                }
+            }
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeProcessFrame(
+            mut env: JNIEnv<'_>, _class: JClass<'_>,
+            session_id: jlong, pixels: JIntArray<'_>, width: jint, height: jint,
+            frame_sequence: jlong, timestamp_ms: jlong, force_sync: jboolean,
+            _preferred_orientation: JString<'_>
+        ) -> jstring {
+            if width < 160 || height < 160 || width > 4096 || height > 4096 ||
+                frame_sequence <= 0 || timestamp_ms < 0 { return std::ptr::null_mut(); }
+            let count = match (width as usize).checked_mul(height as usize) {
+                Some(n) if n <= 16_000_000 => n, _ => return std::ptr::null_mut()
+            };
+            if env.get_array_length(&pixels).unwrap_or(-1) as usize != count { return std::ptr::null_mut(); }
+            let mut argb = vec![0i32; count];
+            if env.get_int_array_region(&pixels, 0, &mut argb).is_err() { return std::ptr::null_mut(); }
+        
+            let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+            let force = force_sync == JNI_TRUE;
+            let ticket = {
+                let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                let forced = force || pipeline.scheduler.force_sync;
+                let disputed = pipeline.state.snapshot.disputed_since_ms > 0;
+                let ticket = pipeline.state.begin_frame(frame_sequence as u64, timestamp_ms as u64, forced);
+                if let Some(ticket) = ticket {
+                    // Stable full-screen thumbnails are skipped natively. During dispute, retry
+                    // recognition periodically even on identical pixels, and never gate Force Sync.
+                    let retry_dispute = disputed && frame_sequence % 3 == 0;
+                    let analyze = pipeline.frame_gate.should_analyze(
+                        &argb, width as usize, height as usize, forced || retry_dispute
+                    );
+                    if !analyze {
+                        pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
+                        return json_string(&mut env, json!({
+                            "status":"UNCHANGED",
+                            "generation":pipeline.state.snapshot.board_generation,
+                            "frameSequence":frame_sequence,
+                            "fen":pipeline.state.snapshot.position.as_ref().map(Position::fen).unwrap_or_default(),
+                            "boardFen":pipeline.state.snapshot.position.as_ref().map(Position::placement).unwrap_or_default(),
+                            "orientation":pipeline.state.snapshot.orientation,
+                            "left":pipeline.state.snapshot.board_left,
+                            "top":pipeline.state.snapshot.board_top,
+                            "size":pipeline.state.snapshot.board_size,
+                            "confidence":pipeline.state.snapshot.confidence,
+                            "changedSquares":[],
+                            "moves":[],
+                            "requestSync":false,
+                            "requestNudge":false,
+                            "diagnostics":format!("native frame gate · skipped={} frame={}",pipeline.frame_gate.skipped_frames,frame_sequence)
+                        }));
+                    }
+                }
+                ticket
+            };
+            let Some(ticket) = ticket else {
+                return json_string(&mut env, json!({
+                    "status":"STALE", "generation":0, "frameSequence":frame_sequence,
+                    "requestSync":false, "requestNudge":false, "diagnostics":"out-of-order capture dropped"
+                }));
+            };
+        
+            // Expensive image processing happens without the state/session lock. A later frame
+            // can advance the capture generation while this inference runs; apply_observation
+            // rejects this result on return if it is no longer the newest request.
+            let (overlay_arrows, overlay_orientation_black) = {
+                let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                pipeline.arrows.current_arrow_context()
+            };
+            let observation = super::vision::scan_frame(
+                &argb, width as usize, height as usize, &overlay_arrows, overlay_orientation_black
+            );
+            let decision = {
+                let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                pipeline.observe_verification(frame_sequence as u64, observation.as_ref());
+                let decision = pipeline.state.apply_observation(ticket, observation);
+                pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
+                if decision.status == "ACCEPTED_SYNC" || decision.status == "ACCEPTED_MOVE" {
+                    pipeline.invalidate_after_board_change();
+                    pipeline.watchdog.reset();
+                    pipeline.queue_verification(frame_sequence as u64);
+                }
+                if decision.request_sync {
+                    pipeline.scheduler.request_force_sync();
+                }
+                decision
+            };
+        
+            json_string(&mut env, json!({
+                "status":decision.status,
+                "generation":decision.generation,
+                "frameSequence":decision.frame_sequence,
+                "fen":decision.fen,
+                "boardFen":decision.board_fen,
+                "orientation":decision.orientation,
+                "left":decision.left,
+                "top":decision.top,
+                "size":decision.size,
+                "confidence":decision.confidence,
+                "changedSquares":decision.changed_squares,
+                "moves":decision.moves,
+                "requestSync":decision.request_sync,
+                "requestNudge":decision.request_nudge,
+                "diagnostics":decision.diagnostics
+            }))
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeBeginEngineSearch(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            board_generation: jlong, fen: JString<'_>
+        ) -> jlong {
+            if board_generation <= 0 { return 0; }
+            let Some(fen) = read_string(&mut env, &fen) else { return 0; };
+            let Some(s) = session(session_id) else { return 0; };
+            let Ok(mut pipeline) = s.lock() else { return 0; };
+            let current = &pipeline.state.snapshot;
+            if current.board_generation != board_generation as u64 ||
+                current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) { return 0; }
+            pipeline.engine.begin_if_changed(board_generation as u64, &fen)
+                .map(|request| request.request_generation as jlong).unwrap_or(0)
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeAcceptEngineResult(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            request_generation: jlong, board_generation: jlong, fen: JString<'_>
+        ) -> jboolean {
+            if request_generation <= 0 || board_generation <= 0 { return JNI_FALSE; }
+            let Some(fen) = read_string(&mut env, &fen) else { return JNI_FALSE; };
+            let Some(s) = session(session_id) else { return JNI_FALSE; };
+            let Ok(pipeline) = s.lock() else { return JNI_FALSE; };
+            let current = &pipeline.state.snapshot;
+            if pipeline.engine.accepts(request_generation as u64, board_generation as u64, &fen,
+                current.board_generation, current.position.as_ref().map(Position::fen).as_deref().unwrap_or("")) {
+                JNI_TRUE
+            } else { JNI_FALSE }
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeEngineProfile(
+            mut env: JNIEnv<'_>, _class: JClass<'_>,
+            session_id: jlong, board_generation: jlong, fen: JString<'_>,
+            thinking_level: JString<'_>, player_side: JString<'_>, orientation: JString<'_>,
+            configured_movetime_ms: jlong, configured_multipv: jint, elo: jint
+        ) -> jintArray {
+            if board_generation <= 0 || configured_movetime_ms < 0 { return std::ptr::null_mut(); }
+            let (Some(fen), Some(level), Some(side), Some(orientation)) = (
+                read_string(&mut env, &fen), read_string(&mut env, &thinking_level),
+                read_string(&mut env, &player_side), read_string(&mut env, &orientation)
+            ) else { return std::ptr::null_mut(); };
+            let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+            let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+            let state = &pipeline.state.snapshot;
+            let Some(position) = state.position.as_ref() else { return std::ptr::null_mut(); };
+            if state.board_generation != board_generation as u64 || position.fen() != fen {
+                return std::ptr::null_mut();
+            }
+            let player_white = match side.as_str() {
+                "white" => true,
+                "black" => false,
+                _ => orientation != "black",
+            };
+            let is_player_turn = position.white_to_move == player_white;
+            let target_elo = if elo < 0 { None } else { Some(elo.clamp(100, 3200) as u16) };
+            let profile = super::engine::profile(
+                &level,
+                is_player_turn,
+                configured_movetime_ms.clamp(0, 600_000) as u64,
+                (configured_multipv.max(1) as usize).clamp(1, 6),
+                target_elo,
+            );
+            let values = [
+                if is_player_turn { 1 } else { 0 },
+                profile.movetime_ms.min(i32::MAX as u64) as i32,
+                profile.multipv.clamp(1, 6) as i32,
+                profile.target_elo.map(|v| v as i32).unwrap_or(-1),
+                if profile.continuous { 1 } else { 0 },
+                profile.hash_mb.min(i32::MAX as usize) as i32,
+            ];
+            let output = match env.new_int_array(values.len() as i32) {
+                Ok(array) => array, Err(_) => return std::ptr::null_mut(),
+            };
+            if env.set_int_array_region(&output, 0, &values).is_err() {
+                return std::ptr::null_mut();
+            }
+            output.into_raw()
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeInvalidateEngine(
+            _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+        ) {
+            if let Some(s) = session(session_id) {
+                if let Ok(mut pipeline) = s.lock() { pipeline.engine.invalidate(); }
+            }
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeValidateAutoPlay(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            board_generation: jlong, fen: JString<'_>, move_uci: JString<'_>,
+            package_name: JString<'_>, visible_text: JString<'_>, now_ms: jlong, countdown_ms: jlong
+        ) -> jboolean {
+            let (Some(fen), Some(move_uci), Some(package_name), Some(visible_text)) = (
+                read_string(&mut env, &fen), read_string(&mut env, &move_uci),
+                read_string(&mut env, &package_name), read_string(&mut env, &visible_text)
+            ) else { return JNI_FALSE; };
+            let Some(s) = session(session_id) else { return JNI_FALSE; };
+            let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
+            let current = &pipeline.state.snapshot;
+            if current.board_generation != board_generation as u64 ||
+                current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) ||
+                !bot_target_allowed(&package_name, &visible_text) { return JNI_FALSE; }
+            let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
+            if !position.legal_uci().iter().any(|m| m == &move_uci) { return JNI_FALSE; }
+            if pipeline.auto_play.schedule(position, current.board_generation, &move_uci,
+                &package_name, &visible_text, now_ms.max(0) as u64, countdown_ms.max(0) as u64) {
+                JNI_TRUE
+            } else { JNI_FALSE }
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeCanDispatchAutoPlay(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            expected_generation: jlong, fen: JString<'_>, move_uci: JString<'_>,
+            package_name: JString<'_>, visible_text: JString<'_>, now_ms: jlong
+        ) -> jboolean {
+            let (Some(fen), Some(move_uci), Some(package_name), Some(visible_text)) = (
+                read_string(&mut env, &fen), read_string(&mut env, &move_uci),
+                read_string(&mut env, &package_name), read_string(&mut env, &visible_text)
+            ) else { return JNI_FALSE; };
+            let Some(s) = session(session_id) else { return JNI_FALSE; };
+            let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
+            let current = &pipeline.state.snapshot;
+            let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
+            if pipeline.auto_play.can_dispatch_move(position, current.board_generation,
+                expected_generation as u64, &fen, &move_uci, &package_name, &visible_text,
+                now_ms.max(0) as u64) { JNI_TRUE } else { JNI_FALSE }
+        }
+
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeCancelAutoPlay(
+            _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+        ) {
+            if let Some(s) = session(session_id) {
+                if let Ok(mut pipeline) = s.lock() { pipeline.auto_play.cancel(); }
+            }
+        }
+
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeValidateTap(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            expected_generation: jlong, fen: JString<'_>, move_uci: JString<'_>,
+            package_name: JString<'_>, visible_text: JString<'_>
+        ) -> jboolean {
+            let (Some(fen), Some(move_uci), Some(package_name), Some(visible_text)) = (
+                read_string(&mut env, &fen), read_string(&mut env, &move_uci),
+                read_string(&mut env, &package_name), read_string(&mut env, &visible_text)
+            ) else { return JNI_FALSE; };
+            let Some(s) = session(session_id) else { return JNI_FALSE; };
+            let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
+            let generation = pipeline.state.snapshot.board_generation;
+            let Some(position) = pipeline.state.snapshot.position.as_ref() else { return JNI_FALSE; };
+            let position = position.clone();
+            if !bot_target_allowed(&package_name, &visible_text) ||
+                !pipeline.auto_play.validate_each_tap(
+                    &position, generation, expected_generation as u64, &fen, &move_uci
+                ) {
+                pipeline.auto_play.cancel();
+                return JNI_FALSE;
+            }
+            JNI_TRUE
+        }
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeTapPoints(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            expected_generation: jlong, fen: JString<'_>, move_uci: JString<'_>,
+            left: jfloat, top: jfloat, size: jfloat, screen_width: jint, screen_height: jint,
+            orientation_black: jboolean
+        ) -> jfloatArray {
+            let (Some(fen), Some(move_uci)) = (read_string(&mut env, &fen), read_string(&mut env, &move_uci))
+                else { return std::ptr::null_mut(); };
+            let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+            let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+            let current = &pipeline.state.snapshot;
+            let Some(position) = current.position.as_ref() else { return std::ptr::null_mut(); };
+            if current.board_generation != expected_generation as u64 || position.fen() != fen ||
+                !position.legal_uci().iter().any(|m| m == &move_uci) { return std::ptr::null_mut(); }
+            let Some(points) = tap_points(&move_uci, left, top, size, screen_width as f32,
+                screen_height as f32, orientation_black == JNI_TRUE) else { return std::ptr::null_mut(); };
+            let out = match env.new_float_array(4) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
+            if env.set_float_array_region(&out, 0, &points).is_err() { return std::ptr::null_mut(); }
+            out.into_raw()
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeMapCaptureRect(
+            mut env: JNIEnv<'_>, _class: JClass<'_>,
+            left: jfloat, top: jfloat, right: jfloat, bottom: jfloat,
+            capture_width: jint, capture_height: jint, origin_x: jint, origin_y: jint
+        ) -> jfloatArray {
+            let Some(bounds) = super::arrows::map_capture_rect_to_view(
+                [left, top, right, bottom], capture_width, capture_height, origin_x, origin_y
+            ) else { return std::ptr::null_mut(); };
+            let values = [bounds.left, bounds.top, bounds.width, bounds.height];
+            let output = match env.new_float_array(4) {
+                Ok(array) => array, Err(_) => return std::ptr::null_mut(),
+            };
+            if env.set_float_array_region(&output, 0, &values).is_err() {
+                return std::ptr::null_mut();
+            }
+            output.into_raw()
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeArrowCoordinates(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            board_generation: jlong, fen: JString<'_>, orientation_black: jboolean, moves: JObjectArray<'_>
+        ) -> jfloatArray {
+            let Some(fen) = read_string(&mut env, &fen) else { return std::ptr::null_mut(); };
+            let length = env.get_array_length(&moves).unwrap_or(0).clamp(0, 24);
+            let mut parsed = Vec::with_capacity(length as usize);
+            for index in 0..length {
+                let object = match env.get_object_array_element(&moves, index) { Ok(v) => v, Err(_) => continue };
+                let item = JString::from(object);
+                let Some(text) = read_string(&mut env, &item) else { continue; };
+                if text.len() < 4 { continue; }
+                let Some(from) = parse_square(&text[0..2]) else { continue; };
+                let Some(to) = parse_square(&text[2..4]) else { continue; };
+                parsed.push(Arrow {
+                    from: from as u8, to: to as u8,
+                    category: 1,
+                    promotion: if text.len() >= 5 { text.as_bytes()[4] } else { 0 }
+                });
+            }
+            let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+            let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+            let current = &pipeline.state.snapshot;
+            if current.board_generation != board_generation as u64 ||
+                current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) {
+                return std::ptr::null_mut();
+            }
+            let snapshot = pipeline.arrows.publish(board_generation as u64, &fen,
+                orientation_black == JNI_TRUE, &parsed);
+            let coordinates = snapshot.map(|s| s.coordinates).unwrap_or_default();
+            let out = match env.new_float_array(coordinates.len() as i32) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
+            if env.set_float_array_region(&out, 0, &coordinates).is_err() { return std::ptr::null_mut(); }
+            out.into_raw()
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeNextCaptureIntervalMs(
+            _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            modal_occluded: jboolean, scroll_relocating: jboolean
+        ) -> jint {
+            let Some(s) = session(session_id) else { return 165; };
+            let Ok(pipeline) = s.lock() else { return 165; };
+            let state = &pipeline.state.snapshot;
+            pipeline.scheduler.capture_interval_ms(
+                pipeline.scheduler.force_sync || state.sync_pending,
+                state.position.is_some(),
+                state.disputed_since_ms > 0,
+                modal_occluded == JNI_TRUE,
+                scroll_relocating == JNI_TRUE,
+            ).min(i32::MAX as u64) as jint
+        }
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeDiagnostics(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+        ) -> jstring {
+            let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+            let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+            let state = &pipeline.state.snapshot;
+            let text = format!(
+                "captureGen={} boardGen={} latestFrame={} acceptedFrame={} scans={} rejected={} skipped={} verified={} verifierDisagreements={} disputedAgeMs={} syncPending={}",
+                state.capture_generation, state.board_generation, state.latest_frame_sequence,
+                state.last_accepted_frame_sequence, state.recognition_frames, state.rejected_frames,
+                pipeline.frame_gate.skipped_frames, pipeline.verified_frames, pipeline.verification_disagreements,
+                pipeline.watchdog.unresolved_age_ms(state.latest_timestamp_ms),
+                state.sync_pending
+            );
+            env.new_string(text).map_or(std::ptr::null_mut(), |v| v.into_raw())
+        }
+        
+    }
+
+    pub mod position {
+        use std::fmt::Write;
+        
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct Position {
+            pub board: [u8; 64], // a1..h8
+            pub white_to_move: bool,
+            pub castling: i32,
+            pub ep_square: i32,
+            pub halfmove: i32,
+            pub fullmove: i32,
+        }
+        
+        impl Position {
+            pub fn parse(fen: &str) -> Option<Self> {
+                let mut parts = fen.split_whitespace();
+                let placement = parts.next()?;
+                let active = parts.next().unwrap_or("w");
+                let castling = parts.next().unwrap_or("-");
+                let ep = parts.next().unwrap_or("-");
+                let halfmove = parts.next().unwrap_or("0").parse::<i32>().ok()?;
+                let fullmove = parts.next().unwrap_or("1").parse::<i32>().ok()?;
+                let mut board = [b'.'; 64];
+                let rows: Vec<&str> = placement.split('/').collect();
+                if rows.len() != 8 { return None; }
+                for (fen_row, row) in rows.iter().enumerate() {
+                    let mut file = 0usize;
+                    for token in row.bytes() {
+                        if token.is_ascii_digit() {
+                            file = file.checked_add((token - b'0') as usize)?;
+                        } else if b"PNBRQKpnbrqk".contains(&token) {
+                            if file >= 8 { return None; }
+                            let rank = 7 - fen_row;
+                            board[rank * 8 + file] = token;
+                            file += 1;
+                        } else { return None; }
+                    }
+                    if file != 8 { return None; }
+                }
+                let mut rights = 0;
+                if castling.contains('K') { rights |= 1; }
+                if castling.contains('Q') { rights |= 2; }
+                if castling.contains('k') { rights |= 4; }
+                if castling.contains('q') { rights |= 8; }
+                let ep_square = parse_square(ep).unwrap_or(-1);
+                let position = Self {
+                    board, white_to_move: active == "w", castling: rights, ep_square,
+                    halfmove: halfmove.clamp(0, 1000), fullmove: fullmove.clamp(1, 10000)
+                };
+                if !position.is_sane() { return None; }
+                Some(position)
+            }
+        
+            pub fn from_board(board: [u8; 64], white_to_move: bool) -> Option<Self> {
+                let mut castling = 0;
+                if board[4] == b'K' && board[7] == b'R' { castling |= 1; }
+                if board[4] == b'K' && board[0] == b'R' { castling |= 2; }
+                if board[60] == b'k' && board[63] == b'r' { castling |= 4; }
+                if board[60] == b'k' && board[56] == b'r' { castling |= 8; }
+                let p = Self { board, white_to_move, castling, ep_square: -1, halfmove: 0, fullmove: 1 };
+                p.is_sane().then_some(p)
+            }
+        
+            /// Recovery constructor used only after repeated high-confidence Force Sync frames.
+            /// Unknown castling/en-passant history is cleared conservatively rather than inferred
+            /// from piece placement, which could incorrectly restore castling rights.
+            pub fn from_recovered_board(board: [u8; 64], white_to_move: bool) -> Option<Self> {
+                let p = Self {
+                    board,
+                    white_to_move,
+                    castling: 0,
+                    ep_square: -1,
+                    halfmove: 0,
+                    fullmove: 1,
+                };
+                p.is_sane().then_some(p)
+            }
+        
+            pub fn is_sane(&self) -> bool {
+                if !self.board.iter().all(|p| b".PNBRQKpnbrqk".contains(p)) { return false; }
+                if self.board.iter().filter(|p| **p == b'K').count() != 1 ||
+                    self.board.iter().filter(|p| **p == b'k').count() != 1 { return false; }
+                let pawns_w = self.board.iter().filter(|p| **p == b'P').count();
+                let pawns_b = self.board.iter().filter(|p| **p == b'p').count();
+                if pawns_w > 8 || pawns_b > 8 { return false; }
+                if self.board[..8].iter().chain(self.board[56..].iter()).any(|p| *p == b'P' || *p == b'p') {
+                    return false;
+                }
+                true
+            }
+        
+            pub fn placement(&self) -> String {
+                let mut out = String::with_capacity(72);
+                for fen_row in (0..8).rev() {
+                    if fen_row != 7 { out.push('/'); }
+                    let mut empty = 0;
+                    for file in 0..8 {
+                        let piece = self.board[fen_row * 8 + file];
+                        if piece == b'.' { empty += 1; }
+                        else {
+                            if empty > 0 { out.push(char::from(b'0' + empty as u8)); empty = 0; }
+                            out.push(piece as char);
+                        }
+                    }
+                    if empty > 0 { out.push(char::from(b'0' + empty as u8)); }
+                }
+                out
+            }
+        
+            pub fn fen(&self) -> String {
+                let mut castle = String::new();
+                if self.castling & 1 != 0 { castle.push('K'); }
+                if self.castling & 2 != 0 { castle.push('Q'); }
+                if self.castling & 4 != 0 { castle.push('k'); }
+                if self.castling & 8 != 0 { castle.push('q'); }
+                if castle.is_empty() { castle.push('-'); }
+                let ep = square_name(self.ep_square).unwrap_or_else(|| "-".to_owned());
+                format!("{} {} {} {} {} {}", self.placement(),
+                    if self.white_to_move { "w" } else { "b" },
+                    castle, ep, self.halfmove, self.fullmove)
+            }
+        
+            pub fn legal_uci(&self) -> Vec<String> {
+                crate::legal_moves(&self.board, self.white_to_move, self.castling, self.ep_square)
+                    .into_iter().map(|m| move_uci(m.0, m.1, m.2)).collect()
+            }
+        
+            pub fn apply_uci(&self, uci: &str) -> Option<Self> {
+                if uci.len() != 4 && uci.len() != 5 { return None; }
+                let from = parse_square(&uci[0..2])?;
+                let to = parse_square(&uci[2..4])?;
+                let promotion = if uci.len() == 5 {
+                    let p = uci.as_bytes()[4].to_ascii_lowercase();
+                    if !b"qrbn".contains(&p) { return None; }
+                    p
+                } else { 0 };
+                if !crate::legal_moves(&self.board, self.white_to_move, self.castling, self.ep_square)
+                    .iter().any(|m| m.0 == from as usize && m.1 == to as usize && m.2 == promotion) {
+                    return None;
+                }
+                let (board, white_to_move, castling, ep_square, halfmove, fullmove) =
+                    crate::apply_position_move(&self.board, self.white_to_move, self.castling,
+                        self.ep_square, self.halfmove, self.fullmove,
+                        from as usize, to as usize, promotion)?;
+                Some(Self { board, white_to_move, castling, ep_square, halfmove, fullmove })
+            }
+        
+            pub fn is_terminal(&self) -> bool {
+                crate::legal_moves(&self.board, self.white_to_move, self.castling, self.ep_square).is_empty()
+            }
+        }
+        
+        pub fn parse_square(s: &str) -> Option<i32> {
+            let b = s.as_bytes();
+            if b.len() != 2 || !(b'a'..=b'h').contains(&b[0]) || !(b'1'..=b'8').contains(&b[1]) {
+                return None;
+            }
+            Some(((b[1] - b'1') as i32) * 8 + (b[0] - b'a') as i32)
+        }
+        
+        pub fn square_name(square: i32) -> Option<String> {
+            if !(0..64).contains(&square) { return None; }
+            let file = (b'a' + (square as usize % 8) as u8) as char;
+            let rank = (b'1' + (square as usize / 8) as u8) as char;
+            Some(format!("{file}{rank}"))
+        }
+        
+        pub fn move_uci(from: usize, to: usize, promotion: u8) -> String {
+            let mut out = format!("{}{}", square_name(from as i32).unwrap_or_default(),
+                square_name(to as i32).unwrap_or_default());
+            if promotion != 0 { out.push(promotion as char); }
+            out
+        }
+        
+        pub fn infer_side_to_move(board: &[u8; 64]) -> bool {
+            let white_attacks = crate::attack_map(board, true);
+            let black_attacks = crate::attack_map(board, false);
+            let white_king = board.iter().position(|p| *p == b'K');
+            let black_king = board.iter().position(|p| *p == b'k');
+            let white_in_check = white_king.map(|sq| black_attacks & (1u64 << sq) != 0).unwrap_or(false);
+            let black_in_check = black_king.map(|sq| white_attacks & (1u64 << sq) != 0).unwrap_or(false);
+            if white_in_check && !black_in_check { true }
+            else if black_in_check && !white_in_check { false }
+            else { true }
+        }
+        
+        pub fn format_path(path: &[(usize, usize, u8)]) -> Vec<String> {
+            path.iter().map(|(from, to, promo)| move_uci(*from, *to, *promo)).collect()
+        }
+        
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test] fn fen_roundtrip_start_position() {
+                let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+                assert_eq!(Position::parse(fen).unwrap().fen(), fen);
+            }
+            #[test] fn coordinates_follow_a1_zero_convention() {
+                assert_eq!(parse_square("a1"), Some(0));
+                assert_eq!(parse_square("h8"), Some(63));
+                assert_eq!(square_name(60).as_deref(), Some("e8"));
+            }
+        }
+        
+    }
+
+    pub mod scheduler {
+        #[derive(Default)]
+        pub struct LiveScheduler {
+            pub last_processed_sequence: u64,
+            pub last_recognition_ms: u64,
+            pub last_idle_probe_ms: u64,
+            pub last_occlusion_probe_ms: u64,
+            pub hud_quiet_until_ms: u64,
+            pub board_occluded_since_ms: u64,
+            pub force_sync: bool,
+        }
+        
+        impl LiveScheduler {
+            pub fn should_process(
+                &self, sequence: u64, now_ms: u64, service_active: bool, screen_interactive: bool,
+                deep_idle: bool, hud_dragging: bool, occlusion_probe_due: bool
+            ) -> bool {
+                if !service_active || sequence == 0 || sequence <= self.last_processed_sequence { return false; }
+                if self.force_sync { return true; }
+                if !screen_interactive || deep_idle || hud_dragging || now_ms < self.hud_quiet_until_ms {
+                    return false;
+                }
+                if self.board_occluded_since_ms > 0 && !occlusion_probe_due { return false; }
+                true
+            }
+        
+            pub fn mark_processed(&mut self, sequence: u64, now_ms: u64) {
+                self.last_processed_sequence = sequence;
+                self.last_recognition_ms = now_ms;
+                self.force_sync = false;
+            }
+        
+            pub fn request_force_sync(&mut self) { self.force_sync = true; }
+        
+            pub fn set_hud_drag(&mut self, dragging: bool, now_ms: u64) {
+                if dragging { self.hud_quiet_until_ms = u64::MAX; }
+                else { self.hud_quiet_until_ms = now_ms.saturating_add(450); }
+            }
+        
+            pub fn capture_interval_ms(
+                &self,
+                force_sync: bool,
+                has_board: bool,
+                disputed: bool,
+                modal_occluded: bool,
+                scroll_relocating: bool,
+            ) -> u64 {
+                if force_sync { return 70; }
+                if modal_occluded { return 750; }
+                if disputed || scroll_relocating { return 90; }
+                if has_board { return 165; }
+                380
+            }
+        
+            pub fn next_delay_ms(&self, now_ms: u64, has_board: bool) -> u64 {
+                if self.force_sync { return 0; }
+                if !has_board {
+                    if self.last_idle_probe_ms == 0 { return 0; }
+                    return 1_000u64.saturating_sub(now_ms.saturating_sub(self.last_idle_probe_ms)).clamp(80, 1_000);
+                }
+                20u64.saturating_sub(now_ms.saturating_sub(self.last_recognition_ms)).min(20)
+            }
+        }
+        
+        #[derive(Default)]
+        pub struct ReconciliationWatchdog {
+            unresolved_since_ms: u64,
+            last_nudge_ms: u64,
+        }
+        
+        impl ReconciliationWatchdog {
+            pub fn note_unresolved(&mut self, now_ms: u64) -> (bool, bool) {
+                if self.unresolved_since_ms == 0 { self.unresolved_since_ms = now_ms.max(1); }
+                let nudge = self.last_nudge_ms == 0 || now_ms.saturating_sub(self.last_nudge_ms) >= 120;
+                if nudge { self.last_nudge_ms = now_ms.max(1); }
+                let escalate = now_ms.saturating_sub(self.unresolved_since_ms) >= 900;
+                (nudge, escalate)
+            }
+            pub fn reset(&mut self) {
+                self.unresolved_since_ms = 0;
+                self.last_nudge_ms = 0;
+            }
+            pub fn unresolved_age_ms(&self, now_ms: u64) -> u64 {
+                if self.unresolved_since_ms == 0 { 0 } else { now_ms.saturating_sub(self.unresolved_since_ms) }
+            }
+        }
+        
+        #[derive(Default)]
+        pub struct LatestOnlyVerifier {
+            pub next_request_id: u64,
+            pub latest_request_id: u64,
+            pub latest_source_generation: u64,
+            pub latest_source_sequence: u64,
+            pub latest_verified_sequence: u64,
+        }
+        
+        impl LatestOnlyVerifier {
+            pub fn enqueue(&mut self, generation: u64, frame_sequence: u64) -> u64 {
+                self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
+                self.latest_request_id = self.next_request_id;
+                self.latest_source_generation = generation;
+                self.latest_source_sequence = frame_sequence;
+                self.next_request_id
+            }
+        
+            pub fn accepts(&mut self, request_id: u64, generation: u64, source_sequence: u64,
+                verification_sequence: u64, current_generation: u64) -> bool {
+                if request_id == 0 || request_id != self.latest_request_id ||
+                    generation != self.latest_source_generation || generation != current_generation ||
+                    source_sequence != self.latest_source_sequence ||
+                    verification_sequence <= source_sequence ||
+                    verification_sequence <= self.latest_verified_sequence {
+                    return false;
+                }
+                self.latest_verified_sequence = verification_sequence;
+                true
+            }
+        
+            pub fn invalidate(&mut self) { self.latest_request_id = 0; }
+        }
+        
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test] fn force_sync_bypasses_hud_drag_and_idle_gates() {
+                let mut s = LiveScheduler::default();
+                s.request_force_sync();
+                assert!(s.should_process(1, 100, true, true, true, true, false));
+            }
+            #[test] fn obsolete_verification_cannot_be_applied() {
+                let mut v = LatestOnlyVerifier::default();
+                let old = v.enqueue(1, 10);
+                let _new = v.enqueue(2, 11);
+                assert!(!v.accepts(old, 1, 10, 12, 2));
+            }
+        }
+        
+    }
+
+    pub mod state {
+        use super::position::{Position, format_path, infer_side_to_move};
+        
+        #[derive(Clone, Copy, Debug)]
+        pub struct FrameTicket {
+            pub request_generation: u64,
+            pub session_epoch: u64,
+            pub frame_sequence: u64,
+            pub timestamp_ms: u64,
+            pub force_sync: bool,
+        }
+        
+        #[derive(Clone, Debug, Default)]
+        pub struct StateSnapshot {
+            pub session_epoch: u64,
+            pub capture_generation: u64,
+            pub board_generation: u64,
+            pub latest_frame_sequence: u64,
+            pub latest_timestamp_ms: u64,
+            pub last_accepted_frame_sequence: u64,
+            pub position: Option<Position>,
+            pub orientation: String,
+            pub board_left: i32,
+            pub board_top: i32,
+            pub board_size: i32,
+            pub confidence: f32,
+            pub disputed_since_ms: u64,
+            pub last_nudge_ms: u64,
+            pub rejected_frames: u64,
+            pub recognition_frames: u64,
+            pub sync_pending: bool,
+            pub unchanged_trusted_streak: u8,
+            pub last_trusted_confirmation_sequence: u64,
+            pub disputed_squares: Vec<usize>,
+            pub force_candidate_board: Option<[u8; 64]>,
+            pub force_candidate_count: u8,
+            pub force_candidate_last_sequence: u64,
+        }
+        
+        #[derive(Clone, Debug)]
+        pub struct FrameDecision {
+            pub status: &'static str,
+            pub generation: u64,
+            pub frame_sequence: u64,
+            pub fen: String,
+            pub board_fen: String,
+            pub orientation: String,
+            pub left: i32,
+            pub top: i32,
+            pub size: i32,
+            pub confidence: f32,
+            pub changed_squares: Vec<usize>,
+            pub moves: Vec<String>,
+            pub request_sync: bool,
+            pub request_nudge: bool,
+            pub diagnostics: String,
+        }
+        
+        #[derive(Default)]
+        pub struct StateOwner {
+            pub snapshot: StateSnapshot,
+        }
+        
+        impl StateOwner {
+            pub fn reset(&mut self) {
+                let epoch = self.snapshot.session_epoch.wrapping_add(1).max(1);
+                self.snapshot = StateSnapshot { session_epoch: epoch, ..StateSnapshot::default() };
+            }
+        
+            pub fn begin_frame(&mut self, sequence: u64, timestamp_ms: u64, force_sync: bool) -> Option<FrameTicket> {
+                if sequence == 0 || sequence <= self.snapshot.latest_frame_sequence { return None; }
+                self.snapshot.latest_frame_sequence = sequence;
+                self.snapshot.latest_timestamp_ms = timestamp_ms;
+                self.snapshot.capture_generation = self.snapshot.capture_generation.wrapping_add(1).max(1);
+                if force_sync { self.snapshot.sync_pending = true; }
+                Some(FrameTicket {
+                    request_generation: self.snapshot.capture_generation,
+                    session_epoch: self.snapshot.session_epoch,
+                    frame_sequence: sequence,
+                    timestamp_ms,
+                    force_sync
+                })
+            }
+        
+            pub fn reject_stale(&self, ticket: FrameTicket) -> bool {
+                ticket.session_epoch != self.snapshot.session_epoch ||
+                    ticket.request_generation != self.snapshot.capture_generation ||
+                    ticket.frame_sequence != self.snapshot.latest_frame_sequence
+            }
+        
+            pub fn apply_observation(
+                &mut self,
+                ticket: FrameTicket,
+                observation: Option<super::vision::VisionObservation>
+            ) -> FrameDecision {
+                if self.reject_stale(ticket) {
+                    self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
+                    return self.decision("STALE", ticket.frame_sequence, Vec::new(), Vec::new(), false, false);
+                }
+                self.snapshot.recognition_frames = self.snapshot.recognition_frames.saturating_add(1);
+                let Some(obs) = observation else {
+                    self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
+                    let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                    return self.decision("NO_BOARD", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
+                };
+        
+                self.snapshot.board_left = obs.left;
+                self.snapshot.board_top = obs.top;
+                self.snapshot.board_size = obs.size;
+                self.snapshot.orientation = obs.orientation.clone();
+                self.snapshot.confidence = obs.overall_confidence;
+        
+                if !obs.overall_confidence.is_finite() || obs.overall_confidence < 0.78 {
+                    self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
+                    let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                    return self.decision("LOW_CONFIDENCE", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
+                }
+        
+                if self.snapshot.position.is_none() {
+                    if obs.overall_confidence < 0.88 || !position_is_plausible(&obs.board) {
+                        self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
+                        let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                        return self.decision("DISPUTED", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
+                    }
+                    let side = infer_side_to_move(&obs.board);
+                    let Some(position) = Position::from_board(obs.board, side) else {
+                        let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                        return self.decision("DISPUTED", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
+                    };
+                    self.accept(ticket.frame_sequence, position);
+                    return self.decision("ACCEPTED_SYNC", ticket.frame_sequence, (0..64).collect(), Vec::new(), false, false);
+                }
+        
+                let trusted = self.snapshot.position.as_ref().unwrap().clone();
+                if trusted.board == obs.board {
+                    self.snapshot.last_accepted_frame_sequence = ticket.frame_sequence;
+                    self.snapshot.force_candidate_board = None;
+                    self.snapshot.force_candidate_count = 0;
+                    if self.snapshot.disputed_since_ms == 0 {
+                        self.snapshot.sync_pending = false;
+                        self.snapshot.unchanged_trusted_streak = 0;
+                        if ticket.force_sync {
+                            return self.decision("RECOVERED_UNCHANGED", ticket.frame_sequence, Vec::new(), Vec::new(), false, false);
+                        }
+                        return self.decision("UNCHANGED", ticket.frame_sequence, Vec::new(), Vec::new(), false, false);
+                    }
+                    let disputed_confidence_ok = if self.snapshot.disputed_squares.is_empty() {
+                        obs.overall_confidence >= 0.86
+                    } else {
+                        self.snapshot.disputed_squares.iter()
+                            .all(|sq| *sq < 64 && obs.square_confidences[*sq] >= 0.80)
+                    };
+                    if disputed_confidence_ok &&
+                        ticket.frame_sequence > self.snapshot.last_trusted_confirmation_sequence {
+                        self.snapshot.unchanged_trusted_streak =
+                            self.snapshot.unchanged_trusted_streak.saturating_add(1);
+                        self.snapshot.last_trusted_confirmation_sequence = ticket.frame_sequence;
+                    } else {
+                        self.snapshot.unchanged_trusted_streak = 0;
+                    }
+                    if self.snapshot.unchanged_trusted_streak >= 2 && obs.overall_confidence >= 0.86 {
+                        self.snapshot.disputed_since_ms = 0;
+                        self.snapshot.sync_pending = false;
+                        self.snapshot.last_nudge_ms = 0;
+                        self.snapshot.unchanged_trusted_streak = 0;
+                        self.snapshot.disputed_squares.clear();
+                        self.snapshot.last_accepted_frame_sequence = ticket.frame_sequence;
+                        return self.decision("RECOVERED_UNCHANGED", ticket.frame_sequence, Vec::new(), Vec::new(), false, false);
+                    }
+                    let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                    return self.decision("UNCHANGED_DISPUTED", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
+                }
+        
+                let changed: Vec<usize> = (0..64).filter(|sq| trusted.board[*sq] != obs.board[*sq]).collect();
+                if changed.is_empty() {
+                    let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                    return self.decision("DISPUTED", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
+                }
+                let min_conf = changed.iter().map(|sq| obs.square_confidences[*sq]).fold(1.0f32, f32::min);
+                if !min_conf.is_finite() || min_conf < 0.93 {
+                    self.snapshot.disputed_squares = changed.clone();
+                    let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                    return self.decision("LOW_CHANGED_SQUARE_CONFIDENCE", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
+                }
+        
+                let paths = crate::find_exact_paths(
+                    &trusted.board, trusted.white_to_move, trusted.castling, trusted.ep_square,
+                    &obs.board, 2
+                );
+                if paths.len() == 1 {
+                    self.snapshot.force_candidate_board = None;
+                    self.snapshot.force_candidate_count = 0;
+                    let path = &paths[0];
+                    let mut position = trusted;
+                    let mut moves = Vec::with_capacity(path.len());
+                    for (from, to, promotion) in path {
+                        let uci = super::position::move_uci(*from, *to, *promotion);
+                        let Some(next) = position.apply_uci(&uci) else {
+                            let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                            return self.decision("DISPUTED", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
+                        };
+                        moves.push(uci);
+                        position = next;
+                    }
+                    if position.board != obs.board {
+                        let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                        return self.decision("DISPUTED", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
+                    }
+                    self.accept(ticket.frame_sequence, position);
+                    return self.decision("ACCEPTED_MOVE", ticket.frame_sequence, changed, moves, false, false);
+                }
+        
+                if ticket.force_sync && obs.overall_confidence >= 0.90 &&
+                    changed.iter().all(|sq| obs.square_confidences[*sq] >= 0.95) &&
+                    position_is_plausible(&obs.board) {
+                    if self.snapshot.force_candidate_board.as_ref() == Some(&obs.board) &&
+                        ticket.frame_sequence > self.snapshot.force_candidate_last_sequence {
+                        self.snapshot.force_candidate_count = self.snapshot.force_candidate_count.saturating_add(1);
+                    } else {
+                        self.snapshot.force_candidate_board = Some(obs.board);
+                        self.snapshot.force_candidate_count = 1;
+                    }
+                    self.snapshot.force_candidate_last_sequence = ticket.frame_sequence;
+                    if self.snapshot.force_candidate_count >= 3 {
+                        let side = infer_side_to_move(&obs.board);
+                        if let Some(recovered) = Position::from_recovered_board(obs.board, side) {
+                            self.snapshot.force_candidate_board = None;
+                            self.snapshot.force_candidate_count = 0;
+                            self.accept(ticket.frame_sequence, recovered);
+                            return self.decision("ACCEPTED_FORCE_RECOVERY", ticket.frame_sequence,
+                                changed, Vec::new(), false, false);
+                        }
+                    }
+                } else if ticket.force_sync {
+                    self.snapshot.force_candidate_board = None;
+                    self.snapshot.force_candidate_count = 0;
+                }
+        
+                self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
+                self.snapshot.disputed_squares = changed.clone();
+                self.snapshot.unchanged_trusted_streak = 0;
+                let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
+                self.decision(if paths.len() > 1 { "AMBIGUOUS" } else { "DISPUTED" },
+                    ticket.frame_sequence, changed, Vec::new(), sync, nudge)
+            }
+        
+            fn accept(&mut self, sequence: u64, position: Position) {
+                self.snapshot.position = Some(position);
+                self.snapshot.board_generation = self.snapshot.board_generation.wrapping_add(1).max(1);
+                self.snapshot.last_accepted_frame_sequence = sequence;
+                self.snapshot.disputed_since_ms = 0;
+                self.snapshot.last_nudge_ms = 0;
+                self.snapshot.sync_pending = false;
+                self.snapshot.force_candidate_board = None;
+                self.snapshot.force_candidate_count = 0;
+                self.snapshot.unchanged_trusted_streak = 0;
+                self.snapshot.disputed_squares.clear();
+            }
+        
+            fn note_dispute(&mut self, now_ms: u64) -> (bool, bool) {
+                if self.snapshot.disputed_since_ms == 0 { self.snapshot.disputed_since_ms = now_ms.max(1); }
+                let age = now_ms.saturating_sub(self.snapshot.disputed_since_ms);
+                let nudge = self.snapshot.last_nudge_ms == 0 ||
+                    now_ms.saturating_sub(self.snapshot.last_nudge_ms) >= 120;
+                if nudge { self.snapshot.last_nudge_ms = now_ms.max(1); }
+                // A disagreement never blocks live recognition: after 900 ms escalate to a
+                // full re-detection request while preserving the last trusted board and arrows.
+                let sync = age >= 900;
+                if sync { self.snapshot.sync_pending = true; }
+                (sync, nudge)
+            }
+        
+            fn decision(
+                &self, status: &'static str, sequence: u64,
+                changed: Vec<usize>, moves: Vec<String>, request_sync: bool, request_nudge: bool
+            ) -> FrameDecision {
+                let position = self.snapshot.position.as_ref();
+                let fen = position.map(Position::fen).unwrap_or_default();
+                let board_fen = position.map(Position::placement).unwrap_or_default();
+                let diagnostics = format!(
+                    "frame={} gen={} boardGen={} scans={} rejected={} confidence={:.0}%{}",
+                    sequence, self.snapshot.capture_generation, self.snapshot.board_generation,
+                    self.snapshot.recognition_frames, self.snapshot.rejected_frames,
+                    self.snapshot.confidence * 100.0,
+                    if self.snapshot.disputed_since_ms > 0 { " disputed" } else { "" }
+                );
+                FrameDecision {
+                    status, generation: self.snapshot.board_generation, frame_sequence: sequence,
+                    fen, board_fen, orientation: self.snapshot.orientation.clone(),
+                    left: self.snapshot.board_left, top: self.snapshot.board_top, size: self.snapshot.board_size,
+                    confidence: self.snapshot.confidence, changed_squares: changed, moves,
+                    request_sync, request_nudge, diagnostics
+                }
+            }
+        }
+        
+        fn position_is_plausible(board: &[u8; 64]) -> bool {
+            if !crate::plausible_position(board) { return false; }
+            let kings = board.iter().filter(|p| **p == b'K' || **p == b'k').count();
+            kings == 2
+        }
+        
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test]
+            fn stale_frame_ticket_cannot_replace_a_newer_capture() {
+                let mut owner = StateOwner::default();
+                let old = owner.begin_frame(1, 100, false).unwrap();
+                let _new = owner.begin_frame(2, 110, false).unwrap();
+                assert!(owner.reject_stale(old));
+            }
+            #[test]
+            fn repeated_disagreement_escalates_without_mutating_trusted_position() {
+                let mut owner = StateOwner::default();
+                owner.snapshot.disputed_since_ms = 100;
+                let (sync, _) = owner.note_dispute(1_050);
+                assert!(sync);
+                assert!(owner.snapshot.position.is_none());
+            }
+        }
+        
+    }
+
+    pub mod themes {
+        use std::collections::HashMap;
+        use std::io::{Cursor, Read};
+        
+        use flate2::read::GzDecoder;
+        use serde_json::{json, Value};
+        
+        use super::position::Position;
+        
+        pub const SIGNATURE_LEN: usize = 2592;
+        pub const CLASS_COUNT: usize = 13;
+        pub const MAX_PROTOTYPES_PER_CLASS: usize = 8;
+        pub const MAX_THEME_BANK: usize = 50;
+        
+        const PIECE_CLASSES: [u8; CLASS_COUNT] = *b".PNBRQKpnbrqk";
+        const MAX_THEME_JSON_BYTES: usize = 24 * 1024 * 1024;
+        const MAX_BUILTIN_GZIP_BYTES: usize = 12 * 1024 * 1024;
+        const MAX_BUILTIN_RAW_BYTES: usize = 24 * 1024 * 1024;
+        
+        #[derive(Clone, Debug)]
+        pub struct ThemeProfile {
+            pub prototypes: HashMap<u8, Vec<Vec<f32>>>,
+            pub orientation: bool,
+            pub mean_vector: Vec<f32>,
+            pub white_l: f32,
+            pub black_l: f32,
+        }
+        
+        impl ThemeProfile {
+            fn new(prototypes: HashMap<u8, Vec<Vec<f32>>>, orientation_black: bool,
+                white_l: f32, black_l: f32) -> Self {
+                let mean_vector = mean_proto_vector(&prototypes);
+                Self { prototypes, orientation: orientation_black, mean_vector, white_l, black_l }
+            }
+        
+            fn packed(&self) -> (Vec<i32>, Vec<i32>, Vec<f32>) {
+                let codes: Vec<i32> = PIECE_CLASSES.iter().map(|p| *p as i32).collect();
+                let mut counts = vec![0i32; CLASS_COUNT];
+                let mut packed = vec![0.0f32; CLASS_COUNT * MAX_PROTOTYPES_PER_CLASS * SIGNATURE_LEN];
+                for (class_index, piece) in PIECE_CLASSES.iter().enumerate() {
+                    if let Some(prototypes) = self.prototypes.get(piece) {
+                        counts[class_index] = prototypes.len().min(MAX_PROTOTYPES_PER_CLASS) as i32;
+                        for (prototype_index, prototype) in prototypes.iter()
+                            .take(MAX_PROTOTYPES_PER_CLASS).enumerate() {
+                            if prototype.len() != SIGNATURE_LEN { continue; }
+                            let base = (class_index * MAX_PROTOTYPES_PER_CLASS + prototype_index) * SIGNATURE_LEN;
+                            packed[base..base + SIGNATURE_LEN].copy_from_slice(prototype);
+                        }
+                    }
+                }
+                (codes, counts, packed)
+            }
+        }
+        
+        #[derive(Clone, Debug, Default)]
+        pub struct ThemeBank {
+            pub learned: Vec<ThemeProfile>,
+            pub built_in: Vec<ThemeProfile>,
+            pub active: Option<ThemeProfile>,
+        }
+        
+        impl ThemeBank {
+            pub fn with_builtins() -> Self {
+                let mut bank = Self::default();
+                let data = include_bytes!("../../../app/src/main/resources/duckchess_builtin_themes.bin.gz");
+                let _ = bank.load_builtin_gzip(data);
+                bank
+            }
+        
+            pub fn learned_count(&self) -> usize { self.learned.len() }
+        
+            pub fn clear(&mut self) {
+                self.learned.clear();
+                self.active = None;
+            }
+        
+            pub fn load_json(&mut self, input: &str) -> Result<usize, String> {
+                if input.len() > MAX_THEME_JSON_BYTES { return Err("theme bank exceeds size limit".into()); }
+                let root: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+                let themes = root.get("themes").and_then(Value::as_array)
+                    .ok_or_else(|| "theme bank has no themes array".to_owned())?;
+                let mut parsed = Vec::new();
+                for item in themes.iter().take(MAX_THEME_BANK) {
+                    let orientation = item.get("orientation").and_then(Value::as_str) == Some("black");
+                    let white_l = finite_number(item.get("whiteL")).unwrap_or(f32::NAN);
+                    let black_l = finite_number(item.get("blackL")).unwrap_or(f32::NAN);
+                    let Some(prototype_object) = item.get("prototypes").and_then(Value::as_object) else { continue; };
+                    let mut prototypes = HashMap::<u8, Vec<Vec<f32>>>::new();
+                    for (key, values) in prototype_object {
+                        let key_bytes = key.as_bytes();
+                        if key_bytes.len() != 1 || !PIECE_CLASSES.contains(&key_bytes[0]) { continue; }
+                        let Some(array) = values.as_array() else { continue; };
+                        let mut rows = Vec::new();
+                        for row in array.iter().take(MAX_PROTOTYPES_PER_CLASS) {
+                            let Some(vector) = row.as_array() else { continue; };
+                            if vector.len() != SIGNATURE_LEN { continue; }
+                            let mut out = Vec::with_capacity(SIGNATURE_LEN);
+                            let mut valid = true;
+                            for value in vector {
+                                match finite_number(Some(value)) {
+                                    Some(v) if v.abs() <= 8.0 => out.push(v),
+                                    _ => { valid = false; break; }
+                                }
+                            }
+                            if valid { rows.push(out); }
+                        }
+                        if !rows.is_empty() { prototypes.insert(key_bytes[0], rows); }
+                    }
+                    if !prototypes.is_empty() { parsed.push(ThemeProfile::new(prototypes, orientation, white_l, black_l)); }
+                }
+                self.learned = parsed;
+                self.active = self.learned.first().cloned();
+                Ok(self.learned.len())
+            }
+        
+            pub fn to_json(&self) -> Result<String, String> {
+                let themes: Vec<Value> = self.learned.iter().take(MAX_THEME_BANK).map(|profile| {
+                    let mut prototypes = serde_json::Map::new();
+                    for (piece, vectors) in &profile.prototypes {
+                        if !PIECE_CLASSES.contains(piece) { continue; }
+                        let rows: Vec<Value> = vectors.iter().take(MAX_PROTOTYPES_PER_CLASS)
+                            .map(|vector| Value::Array(vector.iter().map(|value|
+                                json!(if value.is_finite() { *value } else { 0.0 })).collect()))
+                            .collect();
+                        prototypes.insert((*piece as char).to_string(), Value::Array(rows));
+                    }
+                    let mut object = serde_json::Map::new();
+                    object.insert("orientation".into(), json!(if profile.orientation { "black" } else { "white" }));
+                    if profile.white_l.is_finite() { object.insert("whiteL".into(), json!(profile.white_l)); }
+                    if profile.black_l.is_finite() { object.insert("blackL".into(), json!(profile.black_l)); }
+                    object.insert("prototypes".into(), Value::Object(prototypes));
+                    Value::Object(object)
+                }).collect();
+                serde_json::to_string(&json!({"themes": themes})).map_err(|e| e.to_string())
+            }
+        
+            pub fn load_builtin_gzip(&mut self, compressed: &[u8]) -> Result<usize, String> {
+                if compressed.len() > MAX_BUILTIN_GZIP_BYTES { return Err("built-in themes exceed compressed size limit".into()); }
+                let mut decoder = GzDecoder::new(Cursor::new(compressed));
+                let mut raw = Vec::new();
+                decoder.take((MAX_BUILTIN_RAW_BYTES + 1) as u64).read_to_end(&mut raw)
+                    .map_err(|e| e.to_string())?;
+                if raw.len() > MAX_BUILTIN_RAW_BYTES { return Err("built-in themes exceed expanded size limit".into()); }
+                let mut cursor = Cursor::new(raw);
+                let mut magic = [0u8; 4];
+                cursor.read_exact(&mut magic).map_err(|e| e.to_string())?;
+                if &magic != b"DCBT" { return Err("invalid built-in theme header".into()); }
+                let version = read_u16(&mut cursor)?;
+                if version != 1 { return Err("unsupported built-in theme version".into()); }
+                let theme_count = read_u16(&mut cursor)? as usize;
+                if !(1..=128).contains(&theme_count) { return Err("invalid built-in theme count".into()); }
+                let mut profiles = Vec::with_capacity(theme_count);
+                for _ in 0..theme_count {
+                    let orientation = read_u8(&mut cursor)? == 1;
+                    let class_count = read_u8(&mut cursor)? as usize;
+                    if !(1..=CLASS_COUNT).contains(&class_count) { return Err("invalid theme class count".into()); }
+                    let mut prototypes = HashMap::new();
+                    for _ in 0..class_count {
+                        let piece = read_u8(&mut cursor)?;
+                        let vector_count = read_u8(&mut cursor)? as usize;
+                        if !PIECE_CLASSES.contains(&piece) || !(1..=MAX_PROTOTYPES_PER_CLASS).contains(&vector_count) {
+                            return Err("invalid built-in prototype header".into());
+                        }
+                        let mut vectors = Vec::with_capacity(vector_count);
+                        for _ in 0..vector_count {
+                            let mut vector = Vec::with_capacity(SIGNATURE_LEN);
+                            for _ in 0..SIGNATURE_LEN {
+                                vector.push((read_u16(&mut cursor)? as f32 / 10000.0).clamp(0.0, 1.0));
+                            }
+                            vectors.push(vector);
+                        }
+                        prototypes.insert(piece, vectors);
+                    }
+                    profiles.push(ThemeProfile::new(prototypes, orientation, f32::NAN, f32::NAN));
+                }
+                self.built_in = profiles;
+                Ok(self.built_in.len())
+            }
+        
+            pub fn calibrate(&mut self, position: &Position, signatures: &[f32],
+                orientation_black: bool, white_l: f32, black_l: f32) -> bool {
+                if signatures.len() != 64 * SIGNATURE_LEN { return false; }
+                let mut prototypes: HashMap<u8, Vec<Vec<f32>>> = HashMap::new();
+                // Match the former classifier's preference for central files and non-back-rank
+                // samples before edge squares, reducing border/UI artefacts in learned prototypes.
+                let mut order: Vec<usize> = (0..64).collect();
+                order.sort_by_key(|visual| {
+                    let row = visual / 8;
+                    let col = visual % 8;
+                    (if col == 0 || col == 7 { 2 } else { 0 }) + (if row == 0 || row == 7 { 1 } else { 0 })
+                });
+                for visual in order {
+                    let square = visual_to_square(visual, orientation_black);
+                    let piece = position.board[square];
+                    let list = prototypes.entry(piece).or_default();
+                    if list.len() < MAX_PROTOTYPES_PER_CLASS {
+                        let start = visual * SIGNATURE_LEN;
+                        list.push(signatures[start..start + SIGNATURE_LEN].to_vec());
+                    }
+                }
+                if !prototypes.contains_key(&b'.') || prototypes.len() < 4 { return false; }
+                let profile = ThemeProfile::new(prototypes, orientation_black, white_l, black_l);
+                self.upsert(profile.clone());
+                self.active = Some(profile);
+                true
+            }
+        
+            pub fn learn_confirmed(&mut self, position: &Position, signatures: &[f32],
+                confidences: &[f32; 64], mask: &[u8], orientation_black: bool) -> bool {
+                if signatures.len() != 64 * SIGNATURE_LEN { return false; }
+                let Some(active) = self.active.as_ref() else { return false; };
+                let mut updated = active.prototypes.clone();
+                let mut changed = false;
+                for visual in 0..64 {
+                    if confidences[visual] < 0.60 { continue; }
+                    if !mask.is_empty() && mask_square_fraction(mask, visual) > 0.0 { continue; }
+                    let square = visual_to_square(visual, orientation_black);
+                    let piece = position.board[square];
+                    let list = updated.entry(piece).or_default();
+                    if list.len() >= MAX_PROTOTYPES_PER_CLASS { continue; }
+                    let start = visual * SIGNATURE_LEN;
+                    let signature = &signatures[start..start + SIGNATURE_LEN];
+                    if list.iter().all(|prototype| zero_shift_mse(signature, prototype) > 0.012) {
+                        list.push(signature.to_vec());
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let profile = ThemeProfile::new(updated, orientation_black, active.white_l, active.black_l);
+                    self.active = Some(profile.clone());
+                    self.upsert(profile);
+                }
+                changed
+            }
+        
+            pub fn select_best(&mut self, signatures: &[f32]) -> bool {
+                if signatures.len() != 64 * SIGNATURE_LEN { return false; }
+                let best_user = self.learned.iter()
+                    .map(|profile| (profile, score_profile(signatures, profile)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((profile, score)) = best_user {
+                    if score < 0.048 {
+                        self.active = Some(profile.clone());
+                        return true;
+                    }
+                }
+                let best_builtin = self.built_in.iter()
+                    .map(|profile| (profile, score_profile(signatures, profile)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((profile, score)) = best_builtin {
+                    if score < 0.056 {
+                        self.active = Some(profile.clone());
+                        return true;
+                    }
+                }
+                false
+            }
+        
+            pub fn active_profile(&self) -> Option<&ThemeProfile> { self.active.as_ref() }
+        
+            pub fn active_packed(&self) -> (Vec<i32>, Vec<i32>, Vec<f32>) {
+                self.active.as_ref().map(ThemeProfile::packed)
+                    .unwrap_or_else(|| universal_prior_pack())
+            }
+        
+            fn upsert(&mut self, profile: ThemeProfile) {
+                let duplicate = self.learned.iter().position(|old| {
+                    if old.orientation != profile.orientation || old.mean_vector.len() != profile.mean_vector.len() {
+                        return false;
+                    }
+                    let mean = old.mean_vector.iter().zip(&profile.mean_vector)
+                        .map(|(a,b)| (a-b)*(a-b)).sum::<f32>() / profile.mean_vector.len().max(1) as f32;
+                    mean < 0.0045
+                });
+                if let Some(index) = duplicate { self.learned.remove(index); }
+                self.learned.insert(0, profile);
+                self.learned.truncate(MAX_THEME_BANK);
+            }
+        }
+        
+        pub fn zero_shift_mse(a: &[f32], b: &[f32]) -> f32 {
+            if a.len() != SIGNATURE_LEN || b.len() != SIGNATURE_LEN { return f32::MAX; }
+            let mut total = 0.0;
+            for (x, y) in a.iter().zip(b) { total += (x-y)*(x-y); }
+            total / SIGNATURE_LEN as f32
+        }
+        
+        fn score_profile(signatures: &[f32], profile: &ThemeProfile) -> f32 {
+            let mut flattened = Vec::new();
+            for piece in PIECE_CLASSES {
+                if let Some(rows) = profile.prototypes.get(&piece) {
+                    for row in rows { flattened.extend_from_slice(row); }
+                }
+            }
+            crate::score_theme_profile_rust(signatures, &flattened).unwrap_or(f32::MAX)
+        }
+        
+        fn mean_proto_vector(prototypes: &HashMap<u8, Vec<Vec<f32>>>) -> Vec<f32> {
+            let mut out = vec![0.0f32; SIGNATURE_LEN];
+            let mut count = 0usize;
+            for (piece, rows) in prototypes {
+                if *piece == b'.' { continue; }
+                for row in rows {
+                    if row.len() != SIGNATURE_LEN { continue; }
+                    for (target, value) in out.iter_mut().zip(row) { *target += *value; }
+                    count += 1;
+                }
+            }
+            if count > 0 { for value in &mut out { *value /= count as f32; } }
+            out
+        }
+        
+        fn visual_to_square(visual: usize, black: bool) -> usize {
+            let row = visual / 8;
+            let col = visual % 8;
+            if black { row * 8 + (7-col) } else { (7-row) * 8 + col }
+        }
+        
+        fn mask_square_fraction(mask: &[u8], visual: usize) -> f32 {
+            if mask.len() != 384 * 384 { return 0.0; }
+            let row = visual / 8;
+            let col = visual % 8;
+            let mut count = 0usize;
+            for y in row*48..(row+1)*48 {
+                for x in col*48..(col+1)*48 { count += (mask[y*384+x] != 0) as usize; }
+            }
+            count as f32 / (48*48) as f32
+        }
+        
+        fn finite_number(value: Option<&Value>) -> Option<f32> {
+            let n = value?.as_f64()?;
+            let f = n as f32;
+            (n.is_finite() && f.is_finite()).then_some(f)
+        }
+        
+        fn read_u8(reader: &mut impl Read) -> Result<u8, String> {
+            let mut b = [0u8;1]; reader.read_exact(&mut b).map_err(|e|e.to_string())?; Ok(b[0])
+        }
+        fn read_u16(reader: &mut impl Read) -> Result<u16, String> {
+            let mut b = [0u8;2]; reader.read_exact(&mut b).map_err(|e|e.to_string())?; Ok(u16::from_be_bytes(b))
+        }
+        
+        // Port of UniversalPiecePriors: two synthetic 36x36 signatures per piece provide
+        // a native fallback before any user theme has been calibrated.
+        fn universal_prior_pack() -> (Vec<i32>, Vec<i32>, Vec<f32>) {
+            let mut codes = Vec::new();
+            let mut counts = vec![0i32; CLASS_COUNT];
+            let mut packed = vec![0.0f32; CLASS_COUNT*MAX_PROTOTYPES_PER_CLASS*SIGNATURE_LEN];
+            for (class_index, piece) in PIECE_CLASSES.iter().enumerate() {
+                codes.push(*piece as i32);
+                if *piece == b'.' { continue; }
+                let white = piece.is_ascii_uppercase();
+                let kind = (*piece as char).to_ascii_lowercase();
+                let light = synthetic_signature(kind, white, 0.85);
+                let dark = synthetic_signature(kind, white, 0.45);
+                counts[class_index] = 2;
+                for (prototype_index, signature) in [light, dark].iter().enumerate() {
+                    let start = (class_index*MAX_PROTOTYPES_PER_CLASS + prototype_index)*SIGNATURE_LEN;
+                    packed[start..start+SIGNATURE_LEN].copy_from_slice(signature);
+                }
+            }
+            (codes, counts, packed)
+        }
+        
+        fn synthetic_signature(kind: char, white: bool, tile_luma: f32) -> Vec<f32> {
+            const SIZE: usize = 48;
+            const GAUSS: [f32;5] = [0.120078,0.233881,0.292082,0.233881,0.120078];
+            const DEADZONE: f32 = 0.004;
+            let fill = if white {0.96} else {0.16};
+            let stroke = if white {0.12} else {0.06};
+            let mut img = vec![tile_luma; SIZE*SIZE];
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let d = sdf_piece(kind,x as f32/SIZE as f32,y as f32/SIZE as f32);
+                    if d < 0.0 { img[y*SIZE+x] = if d > -0.045 {stroke} else {fill}; }
+                }
+            }
+            let mut tmp=vec![0.0f32;SIZE*SIZE];
+            let mut blur=vec![0.0f32;SIZE*SIZE];
+            for y in 0..SIZE { for x in 0..SIZE {
+                let mut acc=0.0;
+                for k in -2isize..=2 {let sx=(x as isize+k).clamp(0,47) as usize;acc+=img[y*SIZE+sx]*GAUSS[(k+2) as usize];}
+                tmp[y*SIZE+x]=acc;
+            }}
+            for y in 0..SIZE { for x in 0..SIZE {
+                let mut acc=0.0;
+                for k in -2isize..=2 {let sy=(y as isize+k).clamp(0,47) as usize;acc+=tmp[sy*SIZE+x]*GAUSS[(k+2) as usize];}
+                blur[y*SIZE+x]=acc;
+            }}
+            let mut signed=vec![0.0f32;SIZE*SIZE];
+            let mut edge=vec![0.0f32;SIZE*SIZE];
+            for i in 0..img.len() {
+                let raw=img[i]-blur[i]; let lc=if raw.abs()<=DEADZONE{0.0}else{raw};
+                signed[i]=(lc*4.0+0.5).clamp(0.0,1.0);
+                edge[i]=(lc.abs()*4.0).clamp(0.0,1.0);
+            }
+            let mut out=vec![0.0f32;SIGNATURE_LEN];
+            for y in 0..36 {for x in 0..36 {
+                let sy=(y*SIZE/36).min(47);let sx=(x*SIZE/36).min(47);let src=sy*SIZE+sx;let dst=y*36+x;
+                out[dst]=signed[src];out[1296+dst]=edge[src];
+            }}
+            out
+        }
+        
+        fn sdf_piece(kind: char, x: f32, y: f32) -> f32 {
+            let dx=(x-0.5).abs();
+            match kind {
+                'p' => {
+                    let head=(((x-0.5).powi(2)+(y-0.30).powi(2)).sqrt())-0.11;
+                    let body=(y-0.84).max((0.38-y).max(dx-(0.08+0.19*(y-0.38).max(0.0)/0.46)));
+                    head.min(body)
+                }
+                'r' => {
+                    let base=((y-0.78).abs()-0.08).max(dx-0.25);
+                    let tower=((y-0.52).abs()-0.22).max(dx-0.16);
+                    let crown=((y-0.24).abs()-0.08).max(dx-0.22);
+                    base.min(tower.min(crown))
+                }
+                'n' => {
+                    let base=((y-0.78).abs()-0.08).max(dx-0.24);
+                    let neck=((((x-0.52)*1.1).powi(2)+((y-0.46)*0.85).powi(2)).sqrt())-0.21;
+                    let snout=((((x-0.36)*1.3).powi(2)+((y-0.34)*1.6).powi(2)).sqrt())-0.12;
+                    base.min(neck.min(snout))
+                }
+                'b' => {
+                    let base=((y-0.79).abs()-0.07).max(dx-0.24);
+                    let mitre=((((x-0.5)*1.25).powi(2)+((y-0.48)*0.9).powi(2)).sqrt())-0.18;
+                    let finial=(((x-0.5).powi(2)+(y-0.20).powi(2)).sqrt())-0.06;
+                    base.min(mitre.min(finial))
+                }
+                'q' => {
+                    let base=((y-0.79).abs()-0.07).max(dx-0.26);
+                    let body=(y-0.75).max((0.32-y).max(dx-(0.12+0.14*(0.75-y)/0.43)));
+                    let crown=(((x-0.5).powi(2)+(y-0.22).powi(2)).sqrt())-0.06;
+                    base.min(body.min(crown))
+                }
+                _ => {
+                    let base=((y-0.79).abs()-0.07).max(dx-0.26);
+                    let body=((y-0.53).abs()-0.20).max(dx-0.20);
+                    let cross_v=((y-0.20).abs()-0.10).max(dx-0.04);
+                    let cross_h=((y-0.18).abs()-0.04).max(dx-0.10);
+                    base.min(body).min(cross_v.min(cross_h))
+                }
+            }
+        }
+        
+    }
+
+    pub mod vision {
+        use image::{DynamicImage, ImageBuffer, Rgba};
+        use std::sync::{Mutex, OnceLock};
+        
+        use crate::chesstal::{Image, PieceRecognizer, slice_board};
+        use super::arrows::Arrow;
+        
+        static LIVE_RECOGNIZER: OnceLock<Result<Mutex<PieceRecognizer>, String>> = OnceLock::new();
+        
+        #[derive(Clone, Debug)]
+        pub struct VisionObservation {
+            pub board: [u8; 64], // canonical a1..h8
+            pub square_confidences: [f32; 64],
+            pub square_margins: [f32; 64],
+            pub overall_confidence: f32,
+            pub grid_score: f64,
+            pub orientation: String,
+            pub left: i32,
+            pub top: i32,
+            pub size: i32,
+        }
+        
+        fn recognizer() -> Option<&'static Mutex<PieceRecognizer>> {
+            LIVE_RECOGNIZER.get_or_init(|| PieceRecognizer::with_threads(1).map(Mutex::new)
+                .map_err(|e| e.to_string())).as_ref().ok()
+        }
+        
+        fn erase_overlay_mask_from_squares(
+            squares: &mut [Image],
+            arrows: &[Arrow],
+            orientation_black: bool,
+        ) {
+            if arrows.is_empty() || squares.len() != 64 { return; }
+            let from: Vec<i32> = arrows.iter().map(|a| a.from as i32).collect();
+            let to: Vec<i32> = arrows.iter().map(|a| a.to as i32).collect();
+            let categories: Vec<i32> = arrows.iter().map(|a| (a.category.min(3)) as i32).collect();
+            let promotions: Vec<u8> = arrows.iter().map(|a| a.promotion).collect();
+            // Reuse the exact same Rust painter geometry as the overlay capture-mask path.
+            // The recognition images are grayscale, and marked arrow pixels are inpainted
+            // from nearby unmarked pixels before the CNN sees the 64 squares.
+            let Some(mask) = crate::build_overlay_arrow_mask_rust(
+                384, &from, &to, &categories, &promotions, orientation_black
+            ) else { return; };
+            const BOARD: usize = 384;
+            const CELL: usize = 48;
+            for square_index in 0..64 {
+                let image = &mut squares[square_index];
+                if image.channels != 1 || image.width == 0 || image.height == 0 { continue; }
+                let row = square_index / 8;
+                let col = square_index % 8;
+                let original = image.data.clone();
+                for y in 0..image.height {
+                    for x in 0..image.width {
+                        let mx = col * CELL + ((x as f32 + 0.5) * CELL as f32 / image.width as f32) as usize;
+                        let my = row * CELL + ((y as f32 + 0.5) * CELL as f32 / image.height as f32) as usize;
+                        let mx = mx.min(BOARD - 1);
+                        let my = my.min(BOARD - 1);
+                        if mask[my * BOARD + mx] == 0 { continue; }
+                        let mut sum = 0u32;
+                        let mut count = 0u32;
+                        // Average closest unmasked samples around the overlay stroke. This removes
+                        // compositor-painted arrows without erasing the underlying piece silhouette.
+                        for radius in 1..=4isize {
+                            for (dx, dy) in [
+                                (-radius, 0), (radius, 0), (0, -radius), (0, radius),
+                                (-radius, -radius), (radius, -radius), (-radius, radius), (radius, radius)
+                            ] {
+                                let nx = x as isize + dx;
+                                let ny = y as isize + dy;
+                                if nx < 0 || ny < 0 || nx >= image.width as isize || ny >= image.height as isize {
+                                    continue;
+                                }
+                                let nmx = col * CELL + ((nx as f32 + 0.5) * CELL as f32 / image.width as f32) as usize;
+                                let nmy = row * CELL + ((ny as f32 + 0.5) * CELL as f32 / image.height as f32) as usize;
+                                if mask[nmy.min(BOARD - 1) * BOARD + nmx.min(BOARD - 1)] != 0 { continue; }
+                                sum += original[ny as usize * image.width + nx as usize] as u32;
+                                count += 1;
+                            }
+                            if count >= 4 { break; }
+                        }
+                        if count > 0 {
+                            image.data[y * image.width + x] = (sum / count) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        
+        pub fn scan_frame(
+            argb: &[i32],
+            width: usize,
+            height: usize,
+            overlay_arrows: &[Arrow],
+            overlay_orientation_black: bool,
+        ) -> Option<VisionObservation> {
+            if width < 160 || height < 160 || width > 4096 || height > 4096 ||
+                width.checked_mul(height)? != argb.len() || argb.len() > 16_000_000 { return None; }
+            let mut rgba = Vec::with_capacity(argb.len().checked_mul(4)?);
+            for px in argb {
+                let v = *px as u32;
+                rgba.push(((v >> 16) & 0xff) as u8);
+                rgba.push(((v >> 8) & 0xff) as u8);
+                rgba.push((v & 0xff) as u8);
+                rgba.push(((v >> 24) & 0xff) as u8);
+            }
+            let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width as u32, height as u32, rgba)?;
+            let dynamic = DynamicImage::ImageRgba8(image);
+            let mut sliced = slice_board(&Image::from_dynamic(&dynamic));
+            if sliced.squares.len() != 64 { return None; }
+            erase_overlay_mask_from_squares(&mut sliced.squares, overlay_arrows, overlay_orientation_black);
+        
+            let engine = recognizer()?;
+            let model = engine.lock().ok()?;
+            let classified = model.classify_board_with_confidence(&sliced.squares).ok()?;
+            if classified.len() != 64 { return None; }
+        
+            // The CNN labels are in screen row-major order. Infer which army occupies the
+            // lower ranks before converting to canonical a1..h8 square indexing.
+            let mut white_bottom = 0.0f32;
+            let mut black_bottom = 0.0f32;
+            for visual in 0..64 {
+                let row = visual / 8;
+                let piece = classified[visual].0.unwrap_or('.');
+                let edge_weight = 2.0f32;
+                if row >= 6 {
+                    if piece.is_ascii_uppercase() && piece != '.' { white_bottom += edge_weight; }
+                    if piece.is_ascii_lowercase() && piece != '.' { black_bottom += edge_weight; }
+                } else if row <= 1 {
+                    if piece.is_ascii_uppercase() && piece != '.' { white_bottom -= edge_weight; }
+                    if piece.is_ascii_lowercase() && piece != '.' { black_bottom -= edge_weight; }
+                }
+            }
+            let orientation = if white_bottom >= black_bottom { "white" } else { "black" };
+        
+            let mut board = [b'.'; 64];
+            let mut confidences = [0.0f32; 64];
+            let mut margins = [0.0f32; 64];
+            let mut confidence_sum = 0.0f32;
+            for screen_index in 0..64 {
+                let row = screen_index / 8;
+                let col = screen_index % 8;
+                let (rank, file) = if orientation == "white" {
+                    (7 - row, col)
+                } else {
+                    (row, 7 - col)
+                };
+                let internal = rank * 8 + file;
+                let (piece, confidence, margin) = classified[screen_index];
+                let piece = piece.unwrap_or('.');
+                if !b".PNBRQKpnbrqk".contains(&(piece as u8)) { return None; }
+                board[internal] = piece as u8;
+                if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) ||
+                    !margin.is_finite() || !(0.0..=1.0).contains(&margin) { return None; }
+                confidences[internal] = confidence;
+                margins[internal] = margin;
+                confidence_sum += confidence;
+            }
+            if !crate::plausible_position(&board) { return None; }
+        
+            let top = *sliced.grid.0.first()? as i32;
+            let bottom = *sliced.grid.0.last()? as i32;
+            let left = *sliced.grid.1.first()? as i32;
+            let right = *sliced.grid.1.last()? as i32;
+            let size = (right - left).min(bottom - top);
+            if left < 0 || top < 0 || size < 120 || left + size > width as i32 ||
+                top + size > height as i32 { return None; }
+        
+            Some(VisionObservation {
+                board,
+                square_confidences: confidences,
+                square_margins: margins,
+                overall_confidence: confidence_sum / 64.0,
+                grid_score: sliced.score,
+                orientation: orientation.to_owned(),
+                left,
+                top,
+                size,
+            })
+        }
+        
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+        
+            #[test]
+            fn dimensions_are_checked_before_allocating() {
+                assert!(scan_frame(&[], 100, 100, &[], false).is_none());
+                assert!(scan_frame(&[0; 10], 160, 160, &[], false).is_none());
+            }
+        
+            #[test]
+            fn overlay_mask_inpainting_preserves_square_buffer_dimensions() {
+                let mut squares = vec![Image::new(32, 32, 1); 64];
+                let arrow = Arrow { from: 12, to: 28, category: 1, promotion: 0 };
+                erase_overlay_mask_from_squares(&mut squares, &[arrow], false);
+                assert!(squares.iter().all(|s| s.width == 32 && s.height == 32 && s.data.len() == 1024));
+            }
+        }
+        
+    }
+
+    
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    
+    use arrows::ArrowPublisher;
+    use autoplay::AutoPlayGate;
+    use engine::EngineCoordinator;
+    use frame_diff::FrameDifferenceGate;
+    use scheduler::{LatestOnlyVerifier, LiveScheduler, ReconciliationWatchdog};
+    use state::StateOwner;
+    use themes::ThemeBank;
+    use vision::VisionObservation;
+    
+    #[derive(Clone)]
+    pub struct PendingVerification {
+        pub request_id: u64,
+        pub board_generation: u64,
+        pub source_frame_sequence: u64,
+        pub board: [u8; 64],
+    }
+    
+    pub struct LivePipeline {
+        pub state: StateOwner,
+        pub themes: Arc<Mutex<ThemeBank>>,
+        pub scheduler: LiveScheduler,
+        pub watchdog: ReconciliationWatchdog,
+        pub verifier: LatestOnlyVerifier,
+        pub frame_gate: FrameDifferenceGate,
+        pub pending_verification: Option<PendingVerification>,
+        pub verified_frames: u64,
+        pub verification_disagreements: u64,
+        pub engine: EngineCoordinator,
+        pub arrows: ArrowPublisher,
+        pub auto_play: AutoPlayGate,
+    }
+    
+    impl Default for LivePipeline {
+        fn default() -> Self {
+            Self {
+                state: StateOwner::default(),
+                themes: Arc::new(Mutex::new(ThemeBank::with_builtins())),
+                scheduler: LiveScheduler::default(),
+                watchdog: ReconciliationWatchdog::default(),
+                verifier: LatestOnlyVerifier::default(),
+                frame_gate: FrameDifferenceGate::default(),
+                pending_verification: None,
+                verified_frames: 0,
+                verification_disagreements: 0,
+                engine: EngineCoordinator::default(),
+                arrows: ArrowPublisher::default(),
+                auto_play: AutoPlayGate::default(),
+            }
+        }
+    }
+    
+    impl LivePipeline {
+        pub fn reset(&mut self) {
+            self.state.reset();
+            self.scheduler = LiveScheduler::default();
+            self.watchdog.reset();
+            self.verifier.invalidate();
+            self.frame_gate.reset();
+            self.pending_verification = None;
+            self.verified_frames = 0;
+            self.verification_disagreements = 0;
+            self.engine.invalidate();
+            self.arrows = ArrowPublisher::default();
+            self.auto_play.cancel();
+        }
+    
+        /// A read-only temporal observer. It consumes the next newer frame's independently
+        /// captured image result and never delays or mutates the live state owner's decision.
+        pub fn observe_verification(&mut self, sequence: u64, observation: Option<&VisionObservation>) {
+            let Some(pending) = self.pending_verification.clone() else { return; };
+            if sequence <= pending.source_frame_sequence { return; }
+            if sequence.saturating_sub(pending.source_frame_sequence) > 6 {
+                self.pending_verification = None;
+                self.verifier.invalidate();
+                return;
+            }
+            let Some(obs) = observation else { return; };
+            let current_generation = self.state.snapshot.board_generation;
+            let accepted = self.verifier.accepts(
+                pending.request_id,
+                pending.board_generation,
+                pending.source_frame_sequence,
+                sequence,
+                current_generation,
+            );
+            if !accepted { return; }
+            if obs.overall_confidence >= 0.84 && obs.board == pending.board {
+                self.verified_frames = self.verified_frames.saturating_add(1);
+            } else {
+                // The verifier is diagnostic/recovery-only. A fresh legal move may already
+                // be present, so it never rolls the authoritative state backward.
+                self.verification_disagreements = self.verification_disagreements.saturating_add(1);
+            }
+            self.pending_verification = None;
+        }
+    
+        pub fn queue_verification(&mut self, sequence: u64) {
+            let Some(position) = self.state.snapshot.position.as_ref() else {
+                self.pending_verification = None;
+                return;
+            };
+            let generation = self.state.snapshot.board_generation;
+            let request_id = self.verifier.enqueue(generation, sequence);
+            self.pending_verification = Some(PendingVerification {
+                request_id,
+                board_generation: generation,
+                source_frame_sequence: sequence,
+                board: position.board,
+            });
+        }
+    
+        pub fn invalidate_after_board_change(&mut self) {
+            self.engine.invalidate();
+            self.auto_play.cancel();
+            self.arrows.invalidate_generation(self.state.snapshot.board_generation);
+        }
+    }
+    
+    static SESSIONS: OnceLock<Mutex<HashMap<i64, Arc<Mutex<LivePipeline>>>>> = OnceLock::new();
+    
+    pub fn session(id: i64) -> Option<Arc<Mutex<LivePipeline>>> {
+        if id <= 0 { return None; }
+        let sessions = SESSIONS.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut map = sessions.lock().ok()?;
+        Some(map.entry(id).or_insert_with(|| Arc::new(Mutex::new(LivePipeline::default()))).clone())
+    }
+    
+    pub fn theme_bank(id: i64) -> Option<Arc<Mutex<ThemeBank>>> {
+        let owner = session(id)?;
+        let themes = owner.lock().ok()?.themes.clone();
+        Some(themes)
+    }
+    
+    pub fn remove_session(id: i64) {
+        if let Some(sessions) = SESSIONS.get() {
+            if let Ok(mut map) = sessions.lock() { map.remove(&id); }
+        }
+    }
+    
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn reset_clears_frame_gate_and_pending_verification() {
+            let mut p = LivePipeline::default();
+            p.pending_verification = Some(PendingVerification {
+                request_id: 1, board_generation: 1, source_frame_sequence: 1, board: [b'.'; 64]
+            });
+            p.reset();
+            assert!(p.pending_verification.is_none());
+        }
+    }
+    
+}
+
 mod duck_fusion {
 use jni::objects::{JBooleanArray, JClass, JFloatArray, JString};
 use jni::sys::{jboolean, jfloat, jstring, JNI_TRUE};
