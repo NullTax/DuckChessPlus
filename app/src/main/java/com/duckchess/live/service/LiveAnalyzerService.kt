@@ -3390,7 +3390,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (rec.boardFen == gameTracker.position.boardFen()) {
                     vision.learnFromConfirmed(canonical, rec.boardFen, rec.squareConfidences, activeMask)
                 }
-                rememberTrustedBoardPixels(canonical, activeMask, gameTracker.position)
+                if (provisionalFrameToken == null) {
+                    rememberTrustedBoardPixels(canonical, activeMask, gameTracker.position)
+                }
                 val frameAgeMs = if (frameTimestampNs > 0L) {
                     ((System.nanoTime() - frameTimestampNs).coerceAtLeast(0L) / 1_000_000L)
                 } else -1L
