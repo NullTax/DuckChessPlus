@@ -1387,7 +1387,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val accessibilityWakePending = accessibilityRevision != lastAccessibilityWindowRevision
 
             // Ignore compositor frames changed only by dragging the floating HUD.
-            if (LiveFramePacing.shouldPauseForHudDrag(hudDragActive, now, hudDragQuietUntilMs)) {
+            if (LiveFramePacing.shouldPauseForHudDrag(
+                    hudDragActive, now, hudDragQuietUntilMs, forceSyncPending = pendingSync
+                )
+            ) {
                 try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
                 nextDelay = 28L
                 return

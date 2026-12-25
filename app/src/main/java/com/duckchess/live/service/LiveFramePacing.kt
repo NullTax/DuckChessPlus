@@ -52,8 +52,12 @@ internal object LiveFramePacing {
         if (lastIdleProbeAtMs <= 0L || nowMs < lastIdleProbeAtMs) 0L
         else (IDLE_PROBE_INTERVAL_MS - (nowMs - lastIdleProbeAtMs)).coerceIn(80L, IDLE_PROBE_INTERVAL_MS)
 
-    fun shouldPauseForHudDrag(dragActive: Boolean, nowMs: Long, quietUntilMs: Long): Boolean =
-        dragActive || nowMs < quietUntilMs
+    fun shouldPauseForHudDrag(
+        dragActive: Boolean,
+        nowMs: Long,
+        quietUntilMs: Long,
+        forceSyncPending: Boolean = false
+    ): Boolean = !forceSyncPending && (dragActive || nowMs < quietUntilMs)
     private const val FOLLOW_UP_GAP_MS = 14L
     private const val STALLED_REDRAW_MS = 120L
 

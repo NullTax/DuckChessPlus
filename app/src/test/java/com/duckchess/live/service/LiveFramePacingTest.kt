@@ -64,6 +64,7 @@ class LiveFramePacingTest {
     fun hudDragAndItsQuietWindowPauseRecognitionWithoutChangingEngineSettings() {
         assertTrue(LiveFramePacing.shouldPauseForHudDrag(true, 1_000L, 0L))
         assertTrue(LiveFramePacing.shouldPauseForHudDrag(false, 1_000L, 1_450L))
+        assertFalse(LiveFramePacing.shouldPauseForHudDrag(false, 1_000L, 1_450L, forceSyncPending = true))
         assertFalse(LiveFramePacing.shouldPauseForHudDrag(false, 1_450L, 1_450L))
         assertFalse(LiveFramePacing.shouldPauseForHudDrag(false, 2_000L, 1_450L))
     }
