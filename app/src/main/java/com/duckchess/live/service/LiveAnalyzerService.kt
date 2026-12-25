@@ -177,8 +177,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile
     private var pendingManualSync = false
 
-    // Live bootstrap uses two distinct matching fresh frames for responsive startup.
-    // Per-square DuckFusion confidence checks remain in force before consensus.
+    // Live bootstrap publishes the first fully validated screen read immediately.
+    // A newer capture is forced through live recognition for background verification.
     // Accept the first fully validated screen read immediately; the next fresh frame is
     // consumed by the live recognizer as background verification, not as a display gate.
     private val forceSyncConsensus = ForceSyncConsensus(requiredFrames = 1)
@@ -2481,7 +2481,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         val ready = forceSyncConsensus.observe(frameSequence, reading.boardFen, vision.orientation)
-        val count = forceSyncConsensus.consecutiveCount
         latestCaptureDiagnostics =
             "Sync frame $frameSequence · Board ${region.left},${region.top} ${region.size}px · Vision ${(reading.confidence * 100f).toInt()}% · Initial read accepted"
         LiveStateRepository.update {
