@@ -589,22 +589,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (!alive || fen.isBlank() || boardGeneration <= 0L) return
         val position = ChessPosition.fromFen(fen) ?: return
         val settings = settingsStore.settings
-        val playerWhite = when (settings.playerSide) {
-            "white" -> true
-            "black" -> false
-            else -> currentOrientation == "white"
-        }
-        val playerTurn = position.whiteToMove == playerWhite
-        val continuous = settings.thinkingLevel == "maximum" || settings.thinkingLevel == "ultra"
-        val movetime = when (settings.thinkingLevel) {
-            "fast" -> if (playerTurn) 200 else 100
-            "maximum" -> 30_000
-            "ultra" -> 120_000
-            else -> if (playerTurn) settings.movetimeMs else min(settings.movetimeMs, 140)
-        }
-        val multiPv = if (continuous || !playerTurn || settings.thinkingLevel == "fast") 1
-            else settings.moveCount.coerceIn(1, 6)
-        val targetElo = if (continuous) null else settings.elo
+        val profile = NativeLivePipeline.engineProfile(
+            sessionId, boardGeneration, fen, settings.thinkingLevel, settings.playerSide,
+            currentOrientation, settings.movetimeMs.toLong(), settings.moveCount, settings.elo ?: -1
+        ) ?: return
+        val playerTurn = profile.isPlayerTurn
         val request = NativeLivePipeline.beginEngineSearch(sessionId, boardGeneration, fen)
         if (request <= 0L) return
         activeEngineBoardGeneration = boardGeneration
@@ -613,10 +602,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         stockfish.analyzeAsync(
             pos = position,
-            movetimeMs = movetime,
-            multipv = multiPv,
-            elo = targetElo,
-            continuous = continuous,
+            movetimeMs = profile.movetimeMs,
+            multipv = profile.multipv,
+            elo = profile.elo,
+            continuous = profile.continuous,
             onUpdate = { snapshot ->
                 publishEngineSnapshot(snapshot, request, boardGeneration, fen, false, playerTurn)
             },

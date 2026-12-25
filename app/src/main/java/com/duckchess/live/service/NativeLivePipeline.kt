@@ -9,7 +9,8 @@ internal data class NativeLiveFrameResult(
     val changedSquares: IntArray, val moves: List<String>,
     val requestSync: Boolean, val requestNudge: Boolean, val diagnostics: String
 ) {
-    val accepted: Boolean get() = status == "ACCEPTED_SYNC" || status == "ACCEPTED_MOVE"
+    val accepted: Boolean get() = status == "ACCEPTED_SYNC" || status == "ACCEPTED_MOVE" ||
+        status == "ACCEPTED_FORCE_RECOVERY" || status == "RECOVERED_UNCHANGED"
 
     companion object {
         fun parse(raw: String): NativeLiveFrameResult {
@@ -33,6 +34,15 @@ internal data class NativeLiveFrameResult(
 }
 
 /** Kotlin is a JNI and Android boundary; live analysis policy is implemented natively. */
+internal data class NativeEngineProfile(
+    val isPlayerTurn: Boolean,
+    val movetimeMs: Long,
+    val multipv: Int,
+    val elo: Int?,
+    val continuous: Boolean,
+    val hashMb: Int
+)
+
 internal object NativeLivePipeline {
     private val loaded = try {
         System.loadLibrary("duckchess_core")
@@ -56,6 +66,28 @@ internal object NativeLivePipeline {
         } catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
           catch (_: RuntimeException) { null }
+    }
+
+    fun engineProfile(
+        id: Long, generation: Long, fen: String, thinkingLevel: String,
+        playerSide: String, orientation: String, movetimeMs: Long, multipv: Int, elo: Int
+    ): NativeEngineProfile? {
+        if (!loaded || generation <= 0L || fen.isBlank()) return null
+        return try {
+            val values = nativeEngineProfile(
+                id, generation, fen, thinkingLevel, playerSide, orientation,
+                movetimeMs, multipv, elo
+            )
+            if (values.size != 6) null else NativeEngineProfile(
+                isPlayerTurn = values[0] != 0,
+                movetimeMs = values[1].toLong(),
+                multipv = values[2],
+                elo = values[3].takeIf { it >= 0 },
+                continuous = values[4] != 0,
+                hashMb = values[5]
+            )
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
     }
 
     fun beginEngineSearch(id: Long, boardGeneration: Long, fen: String): Long {
@@ -118,6 +150,18 @@ internal object NativeLivePipeline {
           catch (_: SecurityException) { null }
     }
 
+    fun mapCaptureRect(
+        rect: FloatArray, captureWidth: Int, captureHeight: Int, originX: Int, originY: Int
+    ): FloatArray? {
+        if (!loaded || rect.size != 4) return null
+        return try {
+            nativeMapCaptureRect(rect[0], rect[1], rect[2], rect[3],
+                captureWidth, captureHeight, originX, originY)
+                .takeIf { values -> values.size == 4 && values.all { it.isFinite() } }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun diagnostics(id: Long): String {
         if (!loaded || id <= 0) return "Native live pipeline unavailable"
         return try { nativeDiagnostics(id).orEmpty() }
@@ -131,6 +175,10 @@ internal object NativeLivePipeline {
         id: Long, pixels: IntArray, width: Int, height: Int, sequence: Long,
         timestampMs: Long, forceSync: Boolean, preferredSide: String
     ): String?
+    @JvmStatic private external fun nativeEngineProfile(
+        id: Long, generation: Long, fen: String, thinkingLevel: String,
+        playerSide: String, orientation: String, movetimeMs: Long, multipv: Int, elo: Int
+    ): IntArray
     @JvmStatic private external fun nativeBeginEngineSearch(id: Long, generation: Long, fen: String): Long
     @JvmStatic private external fun nativeAcceptEngineResult(
         id: Long, request: Long, generation: Long, fen: String

@@ -15,6 +15,7 @@ pub struct ArrowSnapshot {
     pub fen: String,
     pub orientation_black: bool,
     pub coordinates: Vec<f32>,
+    pub arrows: Vec<Arrow>,
     pub signature: u64,
 }
 
@@ -49,7 +50,7 @@ impl ArrowPublisher {
         self.revision = self.revision.wrapping_add(1).max(1);
         let snapshot = ArrowSnapshot {
             revision: self.revision, generation, fen: fen.to_owned(),
-            orientation_black, coordinates, signature
+            orientation_black, coordinates, arrows: arrows.to_vec(), signature
         };
         self.current = Some(snapshot.clone());
         Some(snapshot)
@@ -62,6 +63,12 @@ impl ArrowPublisher {
     }
 
     pub fn current(&self) -> Option<ArrowSnapshot> { self.current.clone() }
+
+    pub fn current_arrow_context(&self) -> (Vec<Arrow>, bool) {
+        self.current.as_ref()
+            .map(|snapshot| (snapshot.arrows.clone(), snapshot.orientation_black))
+            .unwrap_or_default()
+    }
 }
 
 pub fn arrow_coordinates(arrows: &[Arrow], orientation_black: bool) -> Vec<f32> {

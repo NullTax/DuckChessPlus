@@ -9,11 +9,11 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.view.View
-import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.MoveCategory
 import com.duckchess.live.model.MoveSuggestion
 import com.duckchess.live.model.NormalizedRect
+import com.duckchess.live.service.NativeLivePipeline
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -175,20 +175,30 @@ class BoardOverlayView(context: Context) : View(context) {
         canvas.drawPoint(0f, 0f, nudgePaint)
 
         val norm = boardNormRect ?: return
-        val bounds = if (useLocalContainerBounds) {
-            OverlayArrowGeometry.mapCaptureRectToView(
-                norm, width, height, 0, 0
-            )
+        val captureWidth: Int
+        val captureHeight: Int
+        val originX: Int
+        val originY: Int
+        if (useLocalContainerBounds) {
+            captureWidth = width
+            captureHeight = height
+            originX = 0
+            originY = 0
         } else {
             getLocationOnScreen(locOnScreen)
-            OverlayArrowGeometry.mapCaptureRectToView(
-                norm, realScreenW, realScreenH, locOnScreen[0], locOnScreen[1]
-            )
-        } ?: return
-        val left = bounds.left
-        val top = bounds.top
-        val bw = bounds.width
-        val bh = bounds.height
+            captureWidth = realScreenW
+            captureHeight = realScreenH
+            originX = locOnScreen[0]
+            originY = locOnScreen[1]
+        }
+        val bounds = NativeLivePipeline.mapCaptureRect(
+            floatArrayOf(norm.left, norm.top, norm.right, norm.bottom),
+            captureWidth, captureHeight, originX, originY
+        ) ?: return
+        val left = bounds[0]
+        val top = bounds[1]
+        val bw = bounds[2]
+        val bh = bounds[3]
         if (bw < 40f || bh < 40f) return
 
         // Adaptive Eval Bar (drawn outside the 8x8 board area)
@@ -314,7 +324,7 @@ class BoardOverlayView(context: Context) : View(context) {
         dupRank: Int
     ) {
         // Strictly within corner badge slot (ex + 0.21*cell, ey - 0.21*cell) with radius <= 0.21*cell
-        // so GeometricArrowMask 100% neutralizes it during MediaProjection capture.
+        // so the native Rust capture mask neutralizes it during MediaProjection capture.
         val slotCx = ex + cell * 0.21f
         val slotCy = ey - cell * 0.21f
         val shift = if (dupRank > 0) {

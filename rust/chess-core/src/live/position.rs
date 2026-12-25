@@ -60,6 +60,21 @@ impl Position {
         p.is_sane().then_some(p)
     }
 
+    /// Recovery constructor used only after repeated high-confidence Force Sync frames.
+    /// Unknown castling/en-passant history is cleared conservatively rather than inferred
+    /// from piece placement, which could incorrectly restore castling rights.
+    pub fn from_recovered_board(board: [u8; 64], white_to_move: bool) -> Option<Self> {
+        let p = Self {
+            board,
+            white_to_move,
+            castling: 0,
+            ep_square: -1,
+            halfmove: 0,
+            fullmove: 1,
+        };
+        p.is_sane().then_some(p)
+    }
+
     pub fn is_sane(&self) -> bool {
         if !self.board.iter().all(|p| b".PNBRQKpnbrqk".contains(p)) { return false; }
         if self.board.iter().filter(|p| **p == b'K').count() != 1 ||

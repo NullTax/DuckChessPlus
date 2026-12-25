@@ -28,6 +28,11 @@ pub struct StateSnapshot {
     pub rejected_frames: u64,
     pub recognition_frames: u64,
     pub sync_pending: bool,
+    pub unchanged_trusted_streak: u8,
+    pub last_trusted_confirmation_sequence: u64,
+    pub force_candidate_board: Option<[u8; 64]>,
+    pub force_candidate_count: u8,
+    pub force_candidate_last_sequence: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -109,7 +114,7 @@ impl StateOwner {
             return self.decision("LOW_CONFIDENCE", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
         }
 
-        if self.snapshot.position.is_none() || ticket.force_sync {
+        if self.snapshot.position.is_none() {
             if obs.overall_confidence < 0.88 || !position_is_plausible(&obs.board) {
                 self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
                 let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
@@ -127,9 +132,30 @@ impl StateOwner {
         let trusted = self.snapshot.position.as_ref().unwrap().clone();
         if trusted.board == obs.board {
             self.snapshot.last_accepted_frame_sequence = ticket.frame_sequence;
+            self.snapshot.force_candidate_board = None;
+            self.snapshot.force_candidate_count = 0;
             if self.snapshot.disputed_since_ms == 0 {
                 self.snapshot.sync_pending = false;
+                self.snapshot.unchanged_trusted_streak = 0;
                 return self.decision("UNCHANGED", ticket.frame_sequence, Vec::new(), Vec::new(), false, false);
+            }
+            let confidence_floor = obs.square_confidences.iter().copied()
+                .fold(1.0f32, f32::min);
+            if confidence_floor >= 0.80 &&
+                ticket.frame_sequence > self.snapshot.last_trusted_confirmation_sequence {
+                self.snapshot.unchanged_trusted_streak =
+                    self.snapshot.unchanged_trusted_streak.saturating_add(1);
+                self.snapshot.last_trusted_confirmation_sequence = ticket.frame_sequence;
+            } else {
+                self.snapshot.unchanged_trusted_streak = 0;
+            }
+            if self.snapshot.unchanged_trusted_streak >= 2 && obs.overall_confidence >= 0.86 {
+                self.snapshot.disputed_since_ms = 0;
+                self.snapshot.sync_pending = false;
+                self.snapshot.last_nudge_ms = 0;
+                self.snapshot.unchanged_trusted_streak = 0;
+                self.snapshot.last_accepted_frame_sequence = ticket.frame_sequence;
+                return self.decision("RECOVERED_UNCHANGED", ticket.frame_sequence, Vec::new(), Vec::new(), false, false);
             }
             let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
             return self.decision("UNCHANGED_DISPUTED", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
@@ -151,6 +177,8 @@ impl StateOwner {
             &obs.board, 2
         );
         if paths.len() == 1 {
+            self.snapshot.force_candidate_board = None;
+            self.snapshot.force_candidate_count = 0;
             let path = &paths[0];
             let mut position = trusted;
             let mut moves = Vec::with_capacity(path.len());
@@ -171,7 +199,34 @@ impl StateOwner {
             return self.decision("ACCEPTED_MOVE", ticket.frame_sequence, changed, moves, false, false);
         }
 
+        if ticket.force_sync && obs.overall_confidence >= 0.90 &&
+            changed.iter().all(|sq| obs.square_confidences[*sq] >= 0.95) &&
+            position_is_plausible(&obs.board) {
+            if self.snapshot.force_candidate_board.as_ref() == Some(&obs.board) &&
+                ticket.frame_sequence > self.snapshot.force_candidate_last_sequence {
+                self.snapshot.force_candidate_count = self.snapshot.force_candidate_count.saturating_add(1);
+            } else {
+                self.snapshot.force_candidate_board = Some(obs.board);
+                self.snapshot.force_candidate_count = 1;
+            }
+            self.snapshot.force_candidate_last_sequence = ticket.frame_sequence;
+            if self.snapshot.force_candidate_count >= 3 {
+                let side = infer_side_to_move(&obs.board);
+                if let Some(recovered) = Position::from_recovered_board(obs.board, side) {
+                    self.snapshot.force_candidate_board = None;
+                    self.snapshot.force_candidate_count = 0;
+                    self.accept(ticket.frame_sequence, recovered);
+                    return self.decision("ACCEPTED_FORCE_RECOVERY", ticket.frame_sequence,
+                        changed, Vec::new(), false, false);
+                }
+            }
+        } else if ticket.force_sync {
+            self.snapshot.force_candidate_board = None;
+            self.snapshot.force_candidate_count = 0;
+        }
+
         self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
+        self.snapshot.unchanged_trusted_streak = 0;
         let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
         self.decision(if paths.len() > 1 { "AMBIGUOUS" } else { "DISPUTED" },
             ticket.frame_sequence, changed, Vec::new(), sync, nudge)
@@ -184,6 +239,9 @@ impl StateOwner {
         self.snapshot.disputed_since_ms = 0;
         self.snapshot.last_nudge_ms = 0;
         self.snapshot.sync_pending = false;
+        self.snapshot.force_candidate_board = None;
+        self.snapshot.force_candidate_count = 0;
+        self.snapshot.unchanged_trusted_streak = 0;
     }
 
     fn note_dispute(&mut self, now_ms: u64) -> (bool, bool) {

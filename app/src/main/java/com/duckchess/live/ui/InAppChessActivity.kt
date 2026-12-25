@@ -59,7 +59,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import com.duckchess.live.R
 import com.duckchess.live.chess.ChessPosition
-import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.config.SettingsListener
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.engine.StockfishUciEngine
@@ -223,7 +222,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 action = LiveAnalyzerService.ACTION_STOP
             })
         }
-        RustChessCore.resetLiveOperatingState()
 
         stockfish = StockfishUciEngine(this)
         NativeLivePipeline.reset(nativeSessionId)
@@ -355,13 +353,20 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         mainHandler.post {
             val snap = LiveStateRepository.current
+            val nativeCoordinates = if (currentFen.isNotBlank() && currentBoardGeneration > 0L) {
+                NativeLivePipeline.arrowCoordinates(
+                    nativeSessionId, currentBoardGeneration, currentFen,
+                    currentOrientation == "black", currentSuggestions.map { it.move }.toTypedArray()
+                )
+            } else null
             boardOverlayView.updateDisplay(
                 suggestions = currentSuggestions,
                 evaluation = snap.analysis?.evaluation,
                 orientation = snap.orientation,
                 showArrows = settings.showOverlayArrows,
                 showEvalBar = settings.showOverlayEvalBar,
-                arrowOpacityPercent = settings.arrowOpacityPercent
+                arrowOpacityPercent = settings.arrowOpacityPercent,
+                nativeCoordinates = nativeCoordinates
             )
             floatingHudView.render(snap)
             val activeUrl = if (this::chessWebView.isInitialized && !webViewDestroyed) {
@@ -1520,22 +1525,11 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val boardGeneration = currentBoardGeneration
         if (boardGeneration <= 0L) return
         val cfg = settingsStore.settings
-        val playerIsWhite = when (cfg.playerSide) {
-            "white" -> true
-            "black" -> false
-            else -> currentOrientation == "white"
-        }
-        val playerTurn = position.whiteToMove == playerIsWhite
-        val continuous = cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra"
-        val movetime = when (cfg.thinkingLevel) {
-            "fast" -> if (playerTurn) 200 else 100
-            "maximum" -> 30_000
-            "ultra" -> 120_000
-            else -> if (playerTurn) cfg.movetimeMs else min(cfg.movetimeMs, 140)
-        }
-        val multipv = if (continuous || !playerTurn || cfg.thinkingLevel == "fast") 1
-            else cfg.moveCount.coerceIn(1, 6)
-        val elo = if (continuous) null else cfg.elo
+        val profile = NativeLivePipeline.engineProfile(
+            nativeSessionId, boardGeneration, expectedFen, cfg.thinkingLevel, cfg.playerSide,
+            currentOrientation, cfg.movetimeMs.toLong(), cfg.moveCount, cfg.elo ?: -1
+        ) ?: return
+        val playerTurn = profile.isPlayerTurn
         val request = NativeLivePipeline.beginEngineSearch(nativeSessionId, boardGeneration, expectedFen)
         if (request <= 0L) return
         val localGeneration = engineReqGen.incrementAndGet()
@@ -1545,10 +1539,10 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         stockfish.analyzeAsync(
             pos = position,
-            movetimeMs = movetime,
+            movetimeMs = profile.movetimeMs,
             multipv = multipv,
-            elo = elo,
-            continuous = continuous,
+            elo = profile.elo,
+            continuous = profile.continuous,
             onUpdate = { snap ->
                 publishNativeEngineSnapshot(snap, request, localGeneration, boardGeneration, expectedFen, playerTurn, false)
             },
