@@ -3,6 +3,7 @@ package com.duckchess.live.debug
 import android.accessibilityservice.AccessibilityService
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -38,7 +39,7 @@ internal object WirelessDebuggingPairingCoordinator {
             if (receiver != null) mainHandler.post { receiver(code) }
         } catch (_: Throwable) {
         } finally {
-            try { root.recycle() } catch (_: Throwable) {}
+            recycleNode(root)
         }
     }
 
@@ -52,6 +53,11 @@ internal object WirelessDebuggingPairingCoordinator {
         return match.groupValues[1] + match.groupValues[2]
     }
 
+    @Suppress("DEPRECATION")
+    private fun recycleNode(node: AccessibilityNodeInfo) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) node.recycle()
+    }
+
     private fun collectText(node: AccessibilityNodeInfo, output: StringBuilder, depth: Int) {
         if (depth > 24) return
         node.text?.toString()?.takeIf { it.isNotBlank() }?.let {
@@ -63,7 +69,7 @@ internal object WirelessDebuggingPairingCoordinator {
         for (index in 0 until node.childCount) {
             val child = try { node.getChild(index) } catch (_: Throwable) { null } ?: continue
             try { collectText(child, output, depth + 1) } finally {
-                try { child.recycle() } catch (_: Throwable) {}
+                recycleNode(child)
             }
         }
     }

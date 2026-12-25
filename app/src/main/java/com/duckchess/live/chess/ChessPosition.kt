@@ -166,7 +166,7 @@ class ChessPosition private constructor(
         var wTotal = 0
         var bTotal = 0
         for (sq in 0 until 64) {
-            when (val piece = rawBoard[sq]) {
+            when (rawBoard[sq]) {
                 '.' -> Unit
                 'K' -> { wk++; wkSq = sq; wTotal++ }
                 'k' -> { bk++; bkSq = sq; bTotal++ }

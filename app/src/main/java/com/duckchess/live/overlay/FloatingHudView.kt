@@ -59,7 +59,7 @@ class FloatingHudView(
     private val pillRoot: LinearLayout
     private val blackScreenBanner: TextView
     private val bubbleRoot: LinearLayout
-    private lateinit var quickPanel: LinearLayout
+    private val quickPanel: LinearLayout
     private val summaryText: TextView
     private val statusText: TextView
     private val eloLabel: TextView

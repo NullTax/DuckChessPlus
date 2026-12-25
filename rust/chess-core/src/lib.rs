@@ -102,7 +102,7 @@ fn fuse(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFuseBoardEvidence(
-    mut env: JNIEnv<'_>, _class: JClass,
+    env: JNIEnv<'_>, _class: JClass,
     trusted_board: JString, primary_board: JString, secondary_board: JString,
     secondary_masked_squares: JBooleanArray,
     secondary_confidences: JFloatArray, secondary_margins: JFloatArray,
@@ -320,7 +320,7 @@ async fn pair_impl(host: String, port: u16, code: String, key_der: Vec<u8>) -> R
     let tcp = TcpStream::connect((host.as_str(), port))
         .await
         .map_err(|error| format!("pairing port connection: {error}"))?;
-    let mut tcp = tcp;
+    let tcp = tcp;
     tcp.set_nodelay(true).map_err(|error| format!("pairing socket: {error}"))?;
     let mut transport = MaybeTls::plain(TokioTcp::new(tcp));
     pairing::pair(&mut transport, &tls, &key, &code, &mut rng)
@@ -344,7 +344,7 @@ async fn shell_impl(
     let tcp = TcpStream::connect((host.as_str(), port))
         .await
         .map_err(|error| format!("ADB connect: {error}"))?;
-    let mut tcp = tcp;
+    let tcp = tcp;
     tcp.set_nodelay(true).map_err(|error| format!("ADB socket: {error}"))?;
     let transport = MaybeTls::plain(TokioTcp::new(tcp));
     let mut connection = Connection::connect_tls(
@@ -370,7 +370,7 @@ async fn shell_impl(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbGenerateKey(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
 ) -> jbyteArray {
     let mut rng = OsRng;
@@ -392,7 +392,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbGene
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbPair(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     host: JString,
     port: jint,
@@ -495,7 +495,7 @@ fn build_helper_command(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbStartDetachedHelper(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     host: JString,
     port: jint,
@@ -1664,7 +1664,7 @@ mod tests {
     }
 }
 }
-mod chesstal {
+pub mod chesstal {
     pub use crate::board_finder::Grid;
     pub use crate::fen::FenFields;
     pub use crate::imaging::Image;
@@ -1717,7 +1717,7 @@ static RECOGNIZER: OnceLock<Result<Mutex<crate::chesstal::PieceRecognizer>, Stri
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeChessTalScan(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     pixels: JIntArray,
     width: jint,
@@ -1871,7 +1871,7 @@ fn contains_pattern(pixels: &[i32], width: usize, height: usize) -> bool {
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeMightContainBoardPattern(
-    mut env: JNIEnv<'_>, _class: JClass, pixels: JIntArray, width: jint, height: jint,
+    env: JNIEnv<'_>, _class: JClass, pixels: JIntArray, width: jint, height: jint,
 ) -> jboolean {
     if width < MIN_WINDOW as jint || height < MIN_WINDOW as jint ||
         width > 512 || height > 512 {
@@ -1914,7 +1914,7 @@ mod tests {
 
 }
 
-mod live_intelligence {
+pub mod live_intelligence {
 //! Focused live-operation policies for DuckChess+.
 //!
 //! This module deliberately does not own Stockfish resources, recognition scheduling,
@@ -1924,13 +1924,13 @@ mod live_intelligence {
 
 use std::sync::{Mutex, OnceLock};
 
-pub(crate) const BOARD_PRESENCE_MAX_AGE_MS: i64 = 1_200;
-pub(crate) const IDLE_PROBE_INTERVAL_MS: i64 = 1_000;
-pub(crate) const HUD_DRAG_SETTLE_MS: i64 = 450;
-pub(crate) const UNCLEAR_WINDOW_MS: i64 = 8_000;
+pub const BOARD_PRESENCE_MAX_AGE_MS: i64 = 1_200;
+pub const IDLE_PROBE_INTERVAL_MS: i64 = 1_000;
+pub const HUD_DRAG_SETTLE_MS: i64 = 450;
+pub const UNCLEAR_WINDOW_MS: i64 = 8_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BoardPresenceSnapshot {
+pub struct BoardPresenceSnapshot {
     pub present: bool,
     pub confirmed_at_ms: i64,
     pub generation: u64,
@@ -1983,7 +1983,7 @@ fn board_presence_state() -> &'static Mutex<BoardPresenceState> {
     STATE.get_or_init(|| Mutex::new(BoardPresenceState::default()))
 }
 
-pub(crate) fn set_board_presence(present: bool, now_ms: i64) -> bool {
+pub fn set_board_presence(present: bool, now_ms: i64) -> bool {
     let mut state = board_presence_state()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1992,7 +1992,7 @@ pub(crate) fn set_board_presence(present: bool, now_ms: i64) -> bool {
     was_present != next.present
 }
 
-pub(crate) fn board_presence_is_fresh(now_ms: i64, max_age_ms: i64) -> bool {
+pub fn board_presence_is_fresh(now_ms: i64, max_age_ms: i64) -> bool {
     board_presence_state()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2000,7 +2000,7 @@ pub(crate) fn board_presence_is_fresh(now_ms: i64, max_age_ms: i64) -> bool {
         .is_fresh_at(now_ms, max_age_ms)
 }
 
-pub(crate) fn reset_board_presence() {
+pub fn reset_board_presence() {
     board_presence_state()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2008,7 +2008,7 @@ pub(crate) fn reset_board_presence() {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LiveOperatingMode {
+pub enum LiveOperatingMode {
     DeepIdle,
     BoardCandidate,
     ActiveBoard,
@@ -2017,7 +2017,7 @@ pub(crate) enum LiveOperatingMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LiveOperatingInputs {
+pub struct LiveOperatingInputs {
     pub board_present: bool,
     pub board_confident: bool,
     pub screen_interactive: bool,
@@ -2028,7 +2028,7 @@ pub(crate) struct LiveOperatingInputs {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LiveOperatingDecision {
+pub struct LiveOperatingDecision {
     pub mode: LiveOperatingMode,
     pub run_board_vision: bool,
     pub allow_unclear_protection: bool,
@@ -2036,7 +2036,7 @@ pub(crate) struct LiveOperatingDecision {
     pub probe_after_ms: i64,
 }
 
-pub(crate) struct LiveOperatingState {
+pub struct LiveOperatingState {
     mode: LiveOperatingMode,
     last_probe_at_ms: i64,
     last_transition_at_ms: i64,
@@ -2135,7 +2135,7 @@ fn live_operating_state() -> &'static Mutex<LiveOperatingState> {
     STATE.get_or_init(|| Mutex::new(LiveOperatingState::default()))
 }
 
-pub(crate) fn idle_probe_delay_ms(now_ms: i64, board_present: bool, pending_sync: bool) -> i64 {
+pub fn idle_probe_delay_ms(now_ms: i64, board_present: bool, pending_sync: bool) -> i64 {
     let inputs = LiveOperatingInputs {
         board_present: board_present || pending_sync,
         board_confident: board_present,
@@ -2152,14 +2152,14 @@ pub(crate) fn idle_probe_delay_ms(now_ms: i64, board_present: bool, pending_sync
     if decision.decode_frame { 0 } else { decision.probe_after_ms }
 }
 
-pub(crate) fn mark_idle_probe_completed(now_ms: i64) {
+pub fn mark_idle_probe_completed(now_ms: i64) {
     live_operating_state()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .mark_probe_completed(now_ms);
 }
 
-pub(crate) fn reset_live_operating_state(now_ms: i64) {
+pub fn reset_live_operating_state(now_ms: i64) {
     live_operating_state()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2171,14 +2171,14 @@ fn unclear_activation_gate() -> &'static Mutex<UnclearActivationGate> {
     GATE.get_or_init(|| Mutex::new(UnclearActivationGate::default()))
 }
 
-pub(crate) fn start_unclear_activation_gate(now_ms: i64, board_present: bool) -> UnclearEntryDecision {
+pub fn start_unclear_activation_gate(now_ms: i64, board_present: bool) -> UnclearEntryDecision {
     unclear_activation_gate()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .start(now_ms, board_present)
 }
 
-pub(crate) fn observe_unclear_activation_gate(
+pub fn observe_unclear_activation_gate(
     sequence: u64,
     now_ms: i64,
     board_present: bool,
@@ -2202,14 +2202,14 @@ pub(crate) fn observe_unclear_activation_gate(
     }
 }
 
-pub(crate) fn unclear_activation_force_timeout() {
+pub fn unclear_activation_force_timeout() {
     unclear_activation_gate()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .force_timeout();
 }
 
-pub(crate) fn reset_unclear_activation_gate() {
+pub fn reset_unclear_activation_gate() {
     unclear_activation_gate()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2221,7 +2221,7 @@ fn live_diagnostics() -> &'static Mutex<LiveDiagnostics> {
     DIAGNOSTICS.get_or_init(|| Mutex::new(LiveDiagnostics::default()))
 }
 
-pub(crate) fn record_idle_probe(dropped: bool) {
+pub fn record_idle_probe(dropped: bool) {
     let mut diagnostics = live_diagnostics()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2229,35 +2229,35 @@ pub(crate) fn record_idle_probe(dropped: bool) {
     if dropped { diagnostics.frame_dropped_idle(); }
 }
 
-pub(crate) fn record_board_presence(present: bool) {
+pub fn record_board_presence(present: bool) {
     live_diagnostics()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .board_presence_changed(present);
 }
 
-pub(crate) fn record_overlay_update(accepted: bool) {
+pub fn record_overlay_update(accepted: bool) {
     live_diagnostics()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .overlay_update(accepted);
 }
 
-pub(crate) fn record_unclear_start() {
+pub fn record_unclear_start() {
     live_diagnostics()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .unclear_started();
 }
 
-pub(crate) fn record_unclear_timeout() {
+pub fn record_unclear_timeout() {
     live_diagnostics()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .unclear_timed_out();
 }
 
-pub(crate) fn live_diagnostics_snapshot() -> LiveDiagnosticsSnapshot {
+pub fn live_diagnostics_snapshot() -> LiveDiagnosticsSnapshot {
     live_diagnostics()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2265,7 +2265,7 @@ pub(crate) fn live_diagnostics_snapshot() -> LiveDiagnosticsSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OverlayRevision {
+pub struct OverlayRevision {
     pub generation: u64,
     pub frame_sequence: u64,
     pub position_key: String,
@@ -2273,7 +2273,7 @@ pub(crate) struct OverlayRevision {
 }
 
 #[derive(Default)]
-pub(crate) struct OverlayRevisionLedger {
+pub struct OverlayRevisionLedger {
     current: Option<OverlayRevision>,
     rejected_stale: u64,
     accepted: u64,
@@ -2335,7 +2335,7 @@ fn overlay_revision_ledger() -> &'static Mutex<OverlayRevisionLedger> {
     LEDGER.get_or_init(|| Mutex::new(OverlayRevisionLedger::default()))
 }
 
-pub(crate) fn accept_overlay_revision(
+pub fn accept_overlay_revision(
     generation: u64,
     frame_sequence: u64,
     position_key: &str,
@@ -2352,7 +2352,7 @@ pub(crate) fn accept_overlay_revision(
         })
 }
 
-pub(crate) fn overlay_revision_matches(
+pub fn overlay_revision_matches(
     generation: u64,
     frame_sequence: u64,
     position_key: &str,
@@ -2365,7 +2365,7 @@ pub(crate) fn overlay_revision_matches(
         && ledger.current().is_some_and(|current| current.frame_sequence == frame_sequence)
 }
 
-pub(crate) fn invalidate_overlay_revision(generation: u64) {
+pub fn invalidate_overlay_revision(generation: u64) {
     overlay_revision_ledger()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2373,7 +2373,7 @@ pub(crate) fn invalidate_overlay_revision(generation: u64) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UnclearEntryDecision {
+pub enum UnclearEntryDecision {
     RejectedNoBoard,
     Started,
     AlreadyActive,
@@ -2382,7 +2382,7 @@ pub(crate) enum UnclearEntryDecision {
 }
 
 #[derive(Default)]
-pub(crate) struct UnclearActivationGate {
+pub struct UnclearActivationGate {
     active: bool,
     started_at_ms: i64,
     last_frame_sequence: u64,
@@ -2541,7 +2541,7 @@ impl UnclearActivationGate {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct LiveDiagnosticsSnapshot {
+pub struct LiveDiagnosticsSnapshot {
     pub frames_seen: u64,
     pub frames_dropped_idle: u64,
     pub board_presence_acquired: u64,
@@ -2553,7 +2553,7 @@ pub(crate) struct LiveDiagnosticsSnapshot {
 }
 
 #[derive(Default)]
-pub(crate) struct LiveDiagnostics {
+pub struct LiveDiagnostics {
     counters: LiveDiagnosticsSnapshot,
 }
 
@@ -3318,7 +3318,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetLi
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeGetLiveDiagnostics(
-    mut env: JNIEnv<'_>, _class: JClass,
+    env: JNIEnv<'_>, _class: JClass,
 ) -> jlongArray {
     let snapshot = live_intelligence::live_diagnostics_snapshot();
     let values = [
@@ -3350,7 +3350,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetOv
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAcceptOverlayRevision(
-    mut env: JNIEnv<'_>, _class: JClass, generation: jlong, frame_sequence: jlong,
+    env: JNIEnv<'_>, _class: JClass, generation: jlong, frame_sequence: jlong,
     position_key: JString, black_orientation: jboolean,
 ) -> jboolean {
     if generation <= 0 || frame_sequence <= 0 { return JNI_FALSE; }
@@ -3393,7 +3393,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeStartUn
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeObserveUnclearProtection(
-    mut env: JNIEnv<'_>, _class: JClass, frame_sequence: jlong, now_elapsed_ms: jlong,
+    env: JNIEnv<'_>, _class: JClass, frame_sequence: jlong, now_elapsed_ms: jlong,
     trusted_board: JString, observed_board: JString, black_orientation: jboolean,
     confidence: jfloat, square_confidences: JFloatArray,
 ) -> jint {
@@ -3443,7 +3443,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetUn
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeConfirmLiveObservation(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     frame_sequence: jlong,
     capture_timestamp_ns: jlong,
@@ -3714,7 +3714,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRejectL
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCanAcceptLiveTransition(
-    mut env: JNIEnv<'_>, _class: JClass, current_board: JString, observed_board: JString,
+    env: JNIEnv<'_>, _class: JClass, current_board: JString, observed_board: JString,
 ) -> jboolean {
     let current: String = match env.get_string(&current_board) { Ok(v) => v.into(), Err(_) => return JNI_FALSE };
     let observed: String = match env.get_string(&observed_board) { Ok(v) => v.into(), Err(_) => return JNI_FALSE };
@@ -3723,7 +3723,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCanAcce
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsPlausiblePosition(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     board: JString,
 ) -> jboolean {
@@ -3736,7 +3736,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsPlaus
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeMatchesMoveGeometry(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     board: JString,
     piece: jchar,
@@ -3800,7 +3800,7 @@ fn attack_map(board: &[u8], by_white: bool) -> u64 {
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAttackMap(
-    mut env: JNIEnv<'_>, _class: JClass, board: JString, by_white: jboolean,
+    env: JNIEnv<'_>, _class: JClass, board: JString, by_white: jboolean,
 ) -> jlong {
     let board: String = match env.get_string(&board) { Ok(value) => value.into(), Err(_) => return 0 };
     attack_map(board.as_bytes(), by_white == JNI_TRUE) as jlong
@@ -3939,7 +3939,7 @@ fn repair_material_overflow(board: &[u8], costs: &[f32]) -> Option<[u8; 64]> {
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAnalyzePosition(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     board: JString,
 ) -> jlongArray {
@@ -3970,7 +3970,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAnalyze
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairMaterialOverflow(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     board: JString,
     costs: JFloatArray,
@@ -5092,7 +5092,7 @@ fn select_legal_visual_position(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSelectLegalVisualPosition(
-    mut env: JNIEnv<'_>, _class: JClass,
+    env: JNIEnv<'_>, _class: JClass,
     current_board: JString, white_to_move: jboolean, castling: jint, ep_square: jint,
     observed_board: JString, white_mask: jlong, black_mask: jlong,
     class_costs: JFloatArray, motion_hints: JIntArray, max_plies: jint,
@@ -5945,7 +5945,7 @@ fn classify_piece_signatures_rust(
 }
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdatePieceMotionTracks(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass,
     session_id: jlong,
     current_signatures: JObjectArray,
@@ -7866,7 +7866,7 @@ fn repair_legal_visual_board_rust(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairLegalVisualBoard(
-    mut env: JNIEnv<'_>, _class: JClass,
+    env: JNIEnv<'_>, _class: JClass,
     board: JString, costs: JFloatArray, fill_labs: JFloatArray,
     occupied_bb: jlong, white_bb: jlong, black_bb: jlong, black_orientation: jboolean,
 ) -> jlongArray {
@@ -8330,7 +8330,7 @@ fn square_recovery_mask_rust(confidences: &[f32], margins: &[f32], masked: &[u8]
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSquareRecoveryMask(
-    mut env: JNIEnv<'_>, _class: JClass,
+    env: JNIEnv<'_>, _class: JClass,
     confidences: JFloatArray, margins: JFloatArray, masked: JBooleanArray,
 ) -> jlong {
     if env.get_array_length(&confidences).unwrap_or(-1) != 64
