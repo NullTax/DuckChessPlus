@@ -4,6 +4,10 @@ use jni::JNIEnv;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+// Native live-analysis pipeline: Rust owns vision, synchronization, verification,
+// move matching, engine result generations, arrow state and Auto Play validation.
+pub mod live;
+
 mod duck_fusion {
 use jni::objects::{JBooleanArray, JClass, JFloatArray, JString};
 use jni::sys::{jboolean, jfloat, jstring, JNI_TRUE};

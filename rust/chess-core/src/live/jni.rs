@@ -1,0 +1,269 @@
+use jni::objects::{JClass, JFloatArray, JIntArray, JObjectArray, JString};
+use jni::sys::{jboolean, jint, jfloat, jfloatArray, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::JNIEnv;
+use serde_json::json;
+
+use super::{remove_session, session};
+use super::arrows::{Arrow, arrow_coordinates};
+use super::autoplay::{bot_target_allowed, tap_points};
+use super::position::{Position, parse_square};
+
+fn json_string(env: &mut JNIEnv<'_>, value: serde_json::Value) -> jstring {
+    env.new_string(value.to_string()).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+fn read_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
+    env.get_string(value).ok().map(|s| s.into())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeResetSession(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+) {
+    if let Some(s) = session(session_id) {
+        if let Ok(mut pipeline) = s.lock() { pipeline.reset(); }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeDestroySession(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+) {
+    remove_session(session_id);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeForceSync(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, _manual: jboolean
+) {
+    if let Some(s) = session(session_id) {
+        if let Ok(mut pipeline) = s.lock() {
+            pipeline.scheduler.request_force_sync();
+            pipeline.state.snapshot.sync_pending = true;
+            pipeline.engine.invalidate();
+            pipeline.auto_play.cancel();
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeProcessFrame(
+    mut env: JNIEnv<'_>, _class: JClass<'_>,
+    session_id: jlong, pixels: JIntArray<'_>, width: jint, height: jint,
+    frame_sequence: jlong, timestamp_ms: jlong, force_sync: jboolean,
+    _preferred_orientation: JString<'_>
+) -> jstring {
+    if width < 160 || height < 160 || width > 4096 || height > 4096 ||
+        frame_sequence <= 0 || timestamp_ms < 0 { return std::ptr::null_mut(); }
+    let count = match (width as usize).checked_mul(height as usize) {
+        Some(n) if n <= 16_000_000 => n, _ => return std::ptr::null_mut()
+    };
+    if env.get_array_length(&pixels).unwrap_or(-1) as usize != count { return std::ptr::null_mut(); }
+    let mut argb = vec![0i32; count];
+    if env.get_int_array_region(&pixels, 0, &mut argb).is_err() { return std::ptr::null_mut(); }
+
+    let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+    let ticket = {
+        let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+        pipeline.state.begin_frame(frame_sequence as u64, timestamp_ms as u64,
+            force_sync == JNI_TRUE || pipeline.scheduler.force_sync)
+    };
+    let Some(ticket) = ticket else {
+        return json_string(&mut env, json!({
+            "status":"STALE", "generation":0, "frameSequence":frame_sequence,
+            "requestSync":false, "requestNudge":false, "diagnostics":"out-of-order capture dropped"
+        }));
+    };
+
+    // Expensive image processing happens without the state/session lock. A later frame
+    // can advance the capture generation while this inference runs; apply_observation
+    // rejects this result on return if it is no longer the newest request.
+    let observation = super::vision::scan_frame(&argb, width as usize, height as usize);
+    let decision = {
+        let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+        let decision = pipeline.state.apply_observation(ticket, observation);
+        pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
+        if decision.status == "ACCEPTED_SYNC" || decision.status == "ACCEPTED_MOVE" {
+            pipeline.invalidate_after_board_change();
+            pipeline.watchdog.reset();
+        }
+        if decision.request_sync {
+            pipeline.scheduler.request_force_sync();
+        }
+        decision
+    };
+
+    json_string(&mut env, json!({
+        "status":decision.status,
+        "generation":decision.generation,
+        "frameSequence":decision.frame_sequence,
+        "fen":decision.fen,
+        "boardFen":decision.board_fen,
+        "orientation":decision.orientation,
+        "left":decision.left,
+        "top":decision.top,
+        "size":decision.size,
+        "confidence":decision.confidence,
+        "changedSquares":decision.changed_squares,
+        "moves":decision.moves,
+        "requestSync":decision.request_sync,
+        "requestNudge":decision.request_nudge,
+        "diagnostics":decision.diagnostics
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeBeginEngineSearch(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    board_generation: jlong, fen: JString<'_>
+) -> jlong {
+    if board_generation <= 0 { return 0; }
+    let Some(fen) = read_string(&mut env, &fen) else { return 0; };
+    let Some(s) = session(session_id) else { return 0; };
+    let Ok(mut pipeline) = s.lock() else { return 0; };
+    let current = &pipeline.state.snapshot;
+    if current.board_generation != board_generation as u64 ||
+        current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) { return 0; }
+    pipeline.engine.begin(board_generation as u64, &fen).request_generation as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeAcceptEngineResult(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    request_generation: jlong, board_generation: jlong, fen: JString<'_>
+) -> jboolean {
+    if request_generation <= 0 || board_generation <= 0 { return JNI_FALSE; }
+    let Some(fen) = read_string(&mut env, &fen) else { return JNI_FALSE; };
+    let Some(s) = session(session_id) else { return JNI_FALSE; };
+    let Ok(pipeline) = s.lock() else { return JNI_FALSE; };
+    let current = &pipeline.state.snapshot;
+    if pipeline.engine.accepts(request_generation as u64, board_generation as u64, &fen,
+        current.board_generation, current.position.as_ref().map(Position::fen).as_deref().unwrap_or("")) {
+        JNI_TRUE
+    } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeInvalidateEngine(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+) {
+    if let Some(s) = session(session_id) {
+        if let Ok(mut pipeline) = s.lock() { pipeline.engine.invalidate(); }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeValidateAutoPlay(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    board_generation: jlong, fen: JString<'_>, move_uci: JString<'_>,
+    package_name: JString<'_>, visible_text: JString<'_>
+) -> jboolean {
+    let (Some(fen), Some(move_uci), Some(package_name), Some(visible_text)) = (
+        read_string(&mut env, &fen), read_string(&mut env, &move_uci),
+        read_string(&mut env, &package_name), read_string(&mut env, &visible_text)
+    ) else { return JNI_FALSE; };
+    let Some(s) = session(session_id) else { return JNI_FALSE; };
+    let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
+    let current = &pipeline.state.snapshot;
+    if current.board_generation != board_generation as u64 ||
+        current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) ||
+        !bot_target_allowed(&package_name, &visible_text) { return JNI_FALSE; }
+    let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
+    if !position.legal_uci().iter().any(|m| m == &move_uci) { return JNI_FALSE; }
+    if pipeline.auto_play.schedule(position, current.board_generation, &move_uci,
+        &package_name, &visible_text, 0, 0) { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeValidateTap(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    expected_generation: jlong, fen: JString<'_>, move_uci: JString<'_>
+) -> jboolean {
+    let (Some(fen), Some(move_uci)) = (read_string(&mut env, &fen), read_string(&mut env, &move_uci))
+        else { return JNI_FALSE; };
+    let Some(s) = session(session_id) else { return JNI_FALSE; };
+    let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
+    let current = &pipeline.state.snapshot;
+    let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
+    if position.fen() != fen || current.board_generation != expected_generation as u64 ||
+        !position.legal_uci().iter().any(|m| m == &move_uci) {
+        pipeline.auto_play.cancel();
+        return JNI_FALSE;
+    }
+    JNI_TRUE
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeTapPoints(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    expected_generation: jlong, fen: JString<'_>, move_uci: JString<'_>,
+    left: jfloat, top: jfloat, size: jfloat, screen_width: jint, screen_height: jint,
+    orientation_black: jboolean
+) -> jfloatArray {
+    let (Some(fen), Some(move_uci)) = (read_string(&mut env, &fen), read_string(&mut env, &move_uci))
+        else { return std::ptr::null_mut(); };
+    let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+    let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+    let current = &pipeline.state.snapshot;
+    let Some(position) = current.position.as_ref() else { return std::ptr::null_mut(); };
+    if current.board_generation != expected_generation as u64 || position.fen() != fen ||
+        !position.legal_uci().iter().any(|m| m == &move_uci) { return std::ptr::null_mut(); }
+    let Some(points) = tap_points(&move_uci, left, top, size, screen_width as f32,
+        screen_height as f32, orientation_black == JNI_TRUE) else { return std::ptr::null_mut(); };
+    let out = match env.new_float_array(4) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
+    if env.set_float_array_region(&out, 0, &points).is_err() { return std::ptr::null_mut(); }
+    out.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeArrowCoordinates(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    board_generation: jlong, fen: JString<'_>, orientation_black: jboolean, moves: JObjectArray<'_>
+) -> jfloatArray {
+    let Some(fen) = read_string(&mut env, &fen) else { return std::ptr::null_mut(); };
+    let length = env.get_array_length(&moves).unwrap_or(0).clamp(0, 24);
+    let mut parsed = Vec::with_capacity(length as usize);
+    for index in 0..length {
+        let object = match env.get_object_array_element(&moves, index) { Ok(v) => v, Err(_) => continue };
+        let item = JString::from(object);
+        let Some(text) = read_string(&mut env, &item) else { continue; };
+        if text.len() < 4 { continue; }
+        let Some(from) = parse_square(&text[0..2]) else { continue; };
+        let Some(to) = parse_square(&text[2..4]) else { continue; };
+        parsed.push(Arrow {
+            from: from as u8, to: to as u8,
+            category: 0,
+            promotion: if text.len() >= 5 { text.as_bytes()[4] } else { 0 }
+        });
+    }
+    let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+    let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+    let current = &pipeline.state.snapshot;
+    if current.board_generation != board_generation as u64 ||
+        current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) {
+        return std::ptr::null_mut();
+    }
+    let snapshot = pipeline.arrows.publish(board_generation as u64, &fen,
+        orientation_black == JNI_TRUE, &parsed);
+    let coordinates = snapshot.map(|s| s.coordinates).unwrap_or_default();
+    let out = match env.new_float_array(coordinates.len() as i32) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
+    if env.set_float_array_region(&out, 0, &coordinates).is_err() { return std::ptr::null_mut(); }
+    out.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeDiagnostics(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+) -> jstring {
+    let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+    let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+    let state = &pipeline.state.snapshot;
+    let text = format!(
+        "captureGen={} boardGen={} latestFrame={} acceptedFrame={} scans={} rejected={} disputedAgeMs={} syncPending={}",
+        state.capture_generation, state.board_generation, state.latest_frame_sequence,
+        state.last_accepted_frame_sequence, state.recognition_frames, state.rejected_frames,
+        pipeline.watchdog.unresolved_age_ms(state.latest_frame_sequence),
+        state.sync_pending
+    );
+    env.new_string(text).map_or(std::ptr::null_mut(), |v| v.into_raw())
+}
