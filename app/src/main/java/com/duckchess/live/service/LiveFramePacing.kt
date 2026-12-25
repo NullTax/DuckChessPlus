@@ -173,6 +173,46 @@ internal class ForceSyncConsensus(private val requiredFrames: Int = 3) {
 }
 
 
+/**
+ * Tracks the newest provisional screen-read generation. A verification result is useful
+ * only when it belongs to the current generation and comes from a strictly newer frame.
+ */
+internal class ProvisionalFrameGuard {
+    data class Token(val generation: Long, val sourceFrameSequence: Long)
+
+    private var generation = 0L
+    private var latestSourceSequence = 0L
+    private var current: Token? = null
+
+    @Synchronized
+    fun begin(sourceFrameSequence: Long): Token? {
+        if (sourceFrameSequence <= 0L || sourceFrameSequence <= latestSourceSequence) return null
+        latestSourceSequence = sourceFrameSequence
+        generation++
+        return Token(generation, sourceFrameSequence).also { current = it }
+    }
+
+    @Synchronized
+    fun accepts(token: Token, verificationFrameSequence: Long): Boolean =
+        current == token && verificationFrameSequence > token.sourceFrameSequence
+
+    @Synchronized
+    fun confirm(token: Token, verificationFrameSequence: Long): Boolean {
+        if (!accepts(token, verificationFrameSequence)) return false
+        current = null
+        return true
+    }
+
+    @Synchronized
+    fun isCurrent(token: Token): Boolean = current == token
+
+    @Synchronized
+    fun invalidate() {
+        generation++
+        current = null
+    }
+}
+
 /** Validated reusable-bitmap layout for an RGBA_8888 ImageReader plane. */
 internal data class CapturePlaneLayout(
     val width: Int,
