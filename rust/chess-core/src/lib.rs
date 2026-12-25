@@ -245,7 +245,11 @@ pub mod live {
         
             pub fn validate_each_tap(&mut self, position: &Position, board_generation: u64,
                 expected_generation: u64, expected_fen: &str, move_uci: &str) -> bool {
-                let ok = board_generation == expected_generation && position.fen() == expected_fen &&
+                let pending_matches = self.pending.as_ref().is_some_and(|pending|
+                    pending.board_generation == expected_generation && pending.fen == expected_fen &&
+                    pending.move_uci == move_uci);
+                let ok = pending_matches && board_generation == expected_generation &&
+                    position.fen() == expected_fen &&
                     position.legal_uci().iter().any(|m| m == move_uci);
                 if !ok { self.pending = None; }
                 ok

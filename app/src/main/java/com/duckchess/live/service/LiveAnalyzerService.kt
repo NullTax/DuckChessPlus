@@ -100,6 +100,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    NativeLivePipeline.cancelAutoPlay(sessionId)
                     NativeLivePipeline.invalidateEngine(sessionId)
                     if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
                 }
@@ -699,7 +700,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 generation, fen, { currentBoardGeneration }
             ) { success, detail ->
                 mainHandler.post {
-                    if (!success) activeAutoPlaySignature = null
+                    if (!success) {
+                        activeAutoPlaySignature = null
+                        NativeLivePipeline.cancelAutoPlay(sessionId)
+                    }
                     LiveStateRepository.update {
                         it.copy(statusMessage = if (success) {
                             "Auto Play · Move dispatched · Vision verifying"
@@ -710,6 +714,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             if (!queued) {
                 activeAutoPlaySignature = null
+                NativeLivePipeline.cancelAutoPlay(sessionId)
                 publishStatus("Auto Play unavailable · enable DuckChess+ Accessibility")
             }
         }, 5_000L)
@@ -766,6 +771,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun stopCaptureOnly() {
+        NativeLivePipeline.cancelAutoPlay(sessionId)
         NativeLivePipeline.invalidateEngine(sessionId)
         if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
         releaseProjectionResources()
