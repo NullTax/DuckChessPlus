@@ -318,6 +318,7 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
         sigs: Array<FloatArray>,
         packedSignatures: FloatArray?
     ): Boolean {
+        invalidateRecognitionCache()
         // A new explicit theme-selection pass always refreshes the built-in cache.
         invalidateBuiltInThemeCache()
 
