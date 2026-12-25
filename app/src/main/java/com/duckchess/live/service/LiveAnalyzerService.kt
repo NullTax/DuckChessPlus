@@ -2861,6 +2861,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (!posted && chessTalVerificationHandler === worker) {
             chessTalVerificationInFlight.set(false)
             pendingChessTalVerification.getAndSet(null)?.let(::clearSecondaryChessTalRequest)
+            lastScheduledChessTalSignature = null
         }
     }
 
