@@ -3058,12 +3058,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 floatingHudView?.render(LiveStateRepository.current)
             }
         }
-        val observation = if (unclearStatus == RustChessCore.UNCLEAR_CONFIRMED) {
-            RustLiveObservationDecision(
+        val observation = when {
+            fastPathResult != null -> RustLiveObservationDecision(
+                RustChessCore.OBSERVATION_CONFIRMED, 0, rec.confidence, 1
+            )
+            unclearStatus == RustChessCore.UNCLEAR_CONFIRMED -> RustLiveObservationDecision(
                 RustChessCore.OBSERVATION_CONFIRMED, 0, rec.confidence, 3
             )
-        } else {
-            RustChessCore.evaluateLiveObservation(
+            else -> RustChessCore.evaluateLiveObservation(
                 frameSequence = frameSequence,
                 captureTimestampNs = frameTimestampNs,
                 currentBoard = trackedPosition.board,
@@ -3139,7 +3141,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         val secondConfirmReady = (pendingConfirmFen != null && pendingConfirmFen == rec.boardFen)
-        var res = gameTracker.reconcilePiecePlacement(
+        var res = fastPathResult ?: gameTracker.reconcilePiecePlacement(
             observedBoardFen = rec.boardFen,
             highlightedSquares = rec.highlightedPair,
             singleHighlightSquare = rec.singleHighlightSquare,
