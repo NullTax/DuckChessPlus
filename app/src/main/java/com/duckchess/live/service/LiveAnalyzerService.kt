@@ -599,7 +599,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (request <= 0L) return
         stockfish.analyzeAsync(
             pos = position,
-            movetimeMs = profile.movetimeMs,
+            movetimeMs = profile.movetimeMs.toInt(),
             multipv = profile.multipv,
             elo = profile.elo,
             continuous = profile.continuous,
