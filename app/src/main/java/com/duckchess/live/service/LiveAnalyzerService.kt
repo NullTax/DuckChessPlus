@@ -2083,10 +2083,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val surface = reader.surface
         if (!surface.isValid || reader !== imageReader) return@Runnable
 
-        // Reattach only the existing valid ImageReader surface. Do not tear down the
-        // MediaProjection, VirtualDisplay, or ImageReader, and debounce recovery attempts.
+        // Briefly detach and reattach only the existing valid ImageReader surface.
+        // The MediaProjection, VirtualDisplay, and ImageReader themselves stay alive.
         lastCaptureSurfaceReattachMs = now
         try {
+            display.setSurface(null)
             display.setSurface(surface)
             Log.i(
                 "DuckChessLive",
