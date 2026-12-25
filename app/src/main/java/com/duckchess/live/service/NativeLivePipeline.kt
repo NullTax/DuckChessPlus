@@ -215,6 +215,10 @@ internal object NativeLivePipeline {
     @JvmStatic private external fun nativeValidateTap(
         id: Long, generation: Long, fen: String, move: String, packageName: String, text: String
     ): Boolean
+    @JvmStatic private external fun nativeMapCaptureRect(
+        left: Float, top: Float, right: Float, bottom: Float,
+        captureWidth: Int, captureHeight: Int, originX: Int, originY: Int
+    ): FloatArray
     @JvmStatic private external fun nativeTapPoints(
         id: Long, generation: Long, fen: String, move: String, left: Float, top: Float,
         size: Float, screenWidth: Int, screenHeight: Int, blackOrientation: Boolean
