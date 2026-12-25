@@ -3005,7 +3005,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         )
         val processingStartedNs = System.nanoTime()
         val pixels = getFramePixels(bmp)
-        if (detectedNormRect == null) {
+        val norm = detectedNormRect ?: run {
             noteUnresolvedLiveObservation(nowMs, "missing trusted board rectangle")
             return
         }
