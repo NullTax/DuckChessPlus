@@ -288,7 +288,10 @@ class DuckVisionEngine(private val themeBankFile: File? = null) {
                 changed = true
             }
         }
-        if (changed) activePrototypes = updated
+        if (changed) {
+            activePrototypes = updated
+            invalidateRecognitionCache()
+        }
     }
 
     /**
