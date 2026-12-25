@@ -1540,8 +1540,8 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         stockfish.analyzeAsync(
             pos = position,
-            movetimeMs = profile.movetimeMs,
-            multipv = multipv,
+            movetimeMs = profile.movetimeMs.toInt(),
+            multipv = profile.multipv,
             elo = profile.elo,
             continuous = profile.continuous,
             onUpdate = { snap ->
