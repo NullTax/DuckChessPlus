@@ -215,6 +215,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var detectedNormRect: NormalizedRect? = null
 
     private var cachedDetectedRegion: BoardDetector.DetectedRegion? = null
+    private var trustedCanonicalPixels: IntArray? = null
+    private var trustedCanonicalArrowMask: BooleanArray? = null
+    private var trustedCanonicalOrientation: String? = null
+    private var trustedCanonicalPosition: ChessPosition? = null
+    private val provisionalFrameGuard = ProvisionalFrameGuard()
+    private var provisionalBasePosition: ChessPosition? = null
+    private var provisionalBaseLastMoveUci: String? = null
+    private var provisionalFrameToken: ProvisionalFrameGuard.Token? = null
     private var framePixelsBuffer: IntArray = IntArray(0)
 
     @Volatile
@@ -1691,6 +1699,124 @@ class LiveAnalyzerService : Service(), SettingsListener {
             mainHandler.removeCallbacks(failsafeUnsuppressArrowsRunnable)
             boardOverlayView?.setArrowsSuppressed(false)
         }
+    }
+
+
+    private fun clearTrustedBoardPixelCache() {
+        trustedCanonicalPixels?.fill(0)
+        trustedCanonicalArrowMask?.fill(false)
+        trustedCanonicalPixels = null
+        trustedCanonicalArrowMask = null
+        trustedCanonicalOrientation = null
+        trustedCanonicalPosition = null
+        provisionalFrameGuard.invalidate()
+        provisionalBasePosition = null
+        provisionalBaseLastMoveUci = null
+        provisionalFrameToken = null
+    }
+
+    private fun rememberTrustedBoardPixels(
+        canonical: IntArray,
+        arrowMask: BooleanArray?,
+        position: ChessPosition
+    ) {
+        trustedCanonicalPixels?.fill(0)
+        trustedCanonicalArrowMask?.fill(false)
+        trustedCanonicalPixels = canonical.copyOf()
+        trustedCanonicalArrowMask = arrowMask?.copyOf()
+        trustedCanonicalOrientation = vision.orientation
+        trustedCanonicalPosition = position.copy()
+        provisionalFrameGuard.invalidate()
+        provisionalBasePosition = null
+        provisionalBaseLastMoveUci = null
+        provisionalFrameToken = null
+    }
+
+    private fun boardPlacementFen(board: CharArray): String {
+        val out = StringBuilder(72)
+        for (rank in 7 downTo 0) {
+            var empty = 0
+            for (file in 0 until 8) {
+                val piece = board[rank * 8 + file]
+                if (piece == '.') {
+                    empty++
+                } else {
+                    if (empty > 0) {
+                        out.append(empty)
+                        empty = 0
+                    }
+                    out.append(piece)
+                }
+            }
+            if (empty > 0) out.append(empty)
+            if (rank > 0) out.append('/')
+        }
+        return out.toString()
+    }
+
+    /**
+     * Pixels that still match the last visually confirmed board retain their trusted piece,
+     * even if the current classifier disputes that square. Changed squares remain fully
+     * subject to normal recognition and DuckFusion confidence checks.
+     */
+    private fun preserveTrustedUnchangedSquares(
+        canonical: IntArray,
+        reading: DuckVisionEngine.RecognitionOutput,
+        currentMask: BooleanArray?
+    ): DuckVisionEngine.RecognitionOutput {
+        val baseline = trustedCanonicalPixels ?: return reading
+        val trusted = trustedCanonicalPosition ?: return reading
+        if (trustedCanonicalOrientation != vision.orientation ||
+            baseline.size != canonical.size ||
+            canonical.size != DuckVisionEngine.BOARD_SIZE * DuckVisionEngine.BOARD_SIZE
+        ) return reading
+
+        val priorMask = trustedCanonicalArrowMask
+        val step = DuckVisionEngine.BOARD_SIZE / 8
+        val margin = 2
+        val mergedBoard = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")?.board ?: return reading
+        val labels = reading.labels.copyOf()
+        val confidences = reading.squareConfidences.copyOf()
+        var reusedSquares = 0
+
+        for (visualIndex in 0 until 64) {
+            val row = visualIndex / 8
+            val col = visualIndex % 8
+            var changed = false
+            var compared = 0
+            loop@ for (y in row * step + margin until (row + 1) * step - margin) {
+                for (x in col * step + margin until (col + 1) * step - margin) {
+                    val index = y * DuckVisionEngine.BOARD_SIZE + x
+                    if (currentMask?.getOrNull(index) == true || priorMask?.getOrNull(index) == true) continue
+                    compared++
+                    if (canonical[index] != baseline[index]) {
+                        changed = true
+                        break@loop
+                    }
+                }
+            }
+            // Fully masked/occluded squares provide no evidence of pixel identity.
+            if (changed || compared == 0) continue
+
+            val square = ChessPosition.visualIndexToSquare(visualIndex, vision.orientation)
+            val trustedPiece = trusted.pieceAt(square)
+            mergedBoard[square] = trustedPiece
+            labels[visualIndex] = trustedPiece
+            confidences[visualIndex] = 1f
+            reusedSquares++
+        }
+
+        if (reusedSquares == 0) return reading
+        val merged = ChessPosition.fromFen("${boardPlacementFen(mergedBoard)} w - - 0 1") ?: return reading
+        Log.d("DuckChessLive", "Trusted square cache reused $reusedSquares unchanged squares")
+        return reading.copy(
+            boardFen = merged.boardFen(),
+            labels = labels,
+            whiteBitboard = merged.whiteBitboard,
+            blackBitboard = merged.blackBitboard,
+            occupiedBitboard = merged.occupiedBitboard,
+            squareConfidences = confidences
+        )
     }
 
     private fun getFramePixels(bmp: Bitmap): IntArray {
