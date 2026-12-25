@@ -236,7 +236,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile private var pendingAutoPlaySignature: String? = null
     @Volatile private var dispatchedAutoPlaySignature: String? = null
     @Volatile private var pendingAutoPlayExpectedFen: String? = null
-    private var autoPlayVerificationRunnable: Runnable? = null
+    @Volatile private var autoPlayVerificationRunnable: Runnable? = null
 
     @Volatile
     private var staleBoardAnalysisInvalidated = false
