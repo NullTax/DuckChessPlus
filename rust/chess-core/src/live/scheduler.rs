@@ -36,6 +36,21 @@ impl LiveScheduler {
         else { self.hud_quiet_until_ms = now_ms.saturating_add(450); }
     }
 
+    pub fn capture_interval_ms(
+        &self,
+        force_sync: bool,
+        has_board: bool,
+        disputed: bool,
+        modal_occluded: bool,
+        scroll_relocating: bool,
+    ) -> u64 {
+        if force_sync { return 70; }
+        if modal_occluded { return 750; }
+        if disputed || scroll_relocating { return 90; }
+        if has_board { return 165; }
+        380
+    }
+
     pub fn next_delay_ms(&self, now_ms: u64, has_board: bool) -> u64 {
         if self.force_sync { return 0; }
         if !has_board {

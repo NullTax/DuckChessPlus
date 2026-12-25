@@ -190,11 +190,11 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private val captureTickRunnable = object : Runnable {
         override fun run() {
             if (!activityResumed) return
-            val nextDelay = when {
-                modalOccludedActive && !pendingSync && !pendingScrollRelocate -> 750L
-                pendingSync || pendingManualSync || pendingScrollRelocate || needsFollowUpCheck -> 90L
-                else -> 165L
-            }
+            val nextDelay = NativeLivePipeline.nextCaptureIntervalMs(
+                nativeSessionId,
+                modalOccluded = modalOccludedActive,
+                scrollRelocating = pendingScrollRelocate || pendingManualSync
+            )
             try {
                 captureAndDispatchFrame()
             } catch (_: Throwable) {
@@ -353,13 +353,21 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         mainHandler.post {
             val snap = LiveStateRepository.current
+            val analysis = snap.analysis
+            val nativeCoordinates = analysis?.let {
+                NativeLivePipeline.arrowCoordinates(
+                    nativeSessionId, currentBoardGeneration, it.fen,
+                    currentOrientation == "black", currentSuggestions.map { move -> move.move }.toTypedArray()
+                )
+            }
             boardOverlayView.updateDisplay(
                 suggestions = currentSuggestions,
-                evaluation = snap.analysis?.evaluation,
+                evaluation = analysis?.evaluation,
                 orientation = snap.orientation,
                 showArrows = settings.showOverlayArrows,
                 showEvalBar = settings.showOverlayEvalBar,
-                arrowOpacityPercent = settings.arrowOpacityPercent
+                arrowOpacityPercent = settings.arrowOpacityPercent,
+                nativeCoordinates = nativeCoordinates
             )
             floatingHudView.render(snap)
             val activeUrl = if (this::chessWebView.isInitialized && !webViewDestroyed) {

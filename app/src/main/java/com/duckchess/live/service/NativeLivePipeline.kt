@@ -162,6 +162,14 @@ internal object NativeLivePipeline {
           catch (_: SecurityException) { null }
     }
 
+    fun nextCaptureIntervalMs(id: Long, modalOccluded: Boolean, scrollRelocating: Boolean): Long {
+        if (!loaded || id <= 0L) return 165L
+        return try {
+            nativeNextCaptureIntervalMs(id, modalOccluded, scrollRelocating).toLong().coerceIn(40L, 1_000L)
+        } catch (_: UnsatisfiedLinkError) { 165L }
+          catch (_: SecurityException) { 165L }
+    }
+
     fun diagnostics(id: Long): String {
         if (!loaded || id <= 0) return "Native live pipeline unavailable"
         return try { nativeDiagnostics(id).orEmpty() }
@@ -197,5 +205,6 @@ internal object NativeLivePipeline {
     @JvmStatic private external fun nativeArrowCoordinates(
         id: Long, generation: Long, fen: String, blackOrientation: Boolean, moves: Array<String>
     ): FloatArray
+    @JvmStatic private external fun nativeNextCaptureIntervalMs(id: Long, modalOccluded: Boolean, scrollRelocating: Boolean): Int
     @JvmStatic private external fun nativeDiagnostics(id: Long): String?
 }
