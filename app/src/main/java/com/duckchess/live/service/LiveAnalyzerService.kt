@@ -3536,6 +3536,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 holdingPieceSinceMs = 0L
                 premoveQueuedSinceMs = 0L
                 needsFollowUpCheck = provisionalFrameToken != null
+                if (provisionalFrameToken != null) {
+                    requestCompositorNudge()
+                    scheduleFreshCaptureRecovery()
+                }
                 overlayBaselineRefreshAtMs = 0L
                 overlayBaselineRefreshSawMotion = false
                 arrowsTemporarilySuppressed = false
