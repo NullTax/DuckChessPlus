@@ -110,6 +110,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile private var verificationHandler: Handler? = null
     private val verificationRequestSequence = AtomicLong(0L)
     private val verificationEpoch = AtomicLong(0L)
+    private val verificationInFlight = AtomicBoolean(false)
     private var lastAppliedVerificationFrameSequence = 0L
 
     @Volatile
@@ -930,7 +931,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         forceFullScan: Boolean
     ) {
         val worker = verificationHandler ?: return
-        if (frameSequence <= 0L || !serviceAlive) return
+        if (frameSequence <= 0L || !serviceAlive ||
+            !verificationInFlight.compareAndSet(false, true)
+        ) return
 
         val requestId = verificationRequestSequence.incrementAndGet()
         val epoch = verificationEpoch.get()
@@ -941,12 +944,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
             region.left, region.top, region.size, region.confidence
         )
 
-        // Only the newest queued check matters. Running work is allowed to finish, but
-        // obsolete results cannot publish because their request ID is no longer current.
-        worker.removeCallbacksAndMessages(null)
-        worker.post {
+        // One verification runs at a time on its own thread. Live recognition never waits;
+        // intermediate frames simply continue while this immutable snapshot is checked.
+        val posted = worker.post {
             if (!serviceAlive || requestId != verificationRequestSequence.get()) {
                 pixelSnapshot.fill(0)
+                verificationInFlight.set(false)
                 return@post
             }
 
@@ -960,63 +963,76 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
             pixelSnapshot.fill(0)
 
-            captureHandler?.post {
-                if (!serviceAlive ||
-                    epoch != verificationEpoch.get() ||
-                    requestId != verificationRequestSequence.get() ||
-                    frameSequence <= lastAppliedVerificationFrameSequence ||
-                    pendingSync ||
-                    gameTracker.position.boardFen() != boardFenSnapshot ||
-                    gameTracker.position.whiteToMove != sideToMoveSnapshot
-                ) return@post
+            val target = captureHandler
+            if (target == null) {
+                verificationInFlight.set(false)
+                return@post
+            }
+            target.post {
+                try {
+                    if (!serviceAlive ||
+                        epoch != verificationEpoch.get() ||
+                        requestId != verificationRequestSequence.get() ||
+                        frameSequence <= lastAppliedVerificationFrameSequence ||
+                        pendingSync ||
+                        gameTracker.position.boardFen() != boardFenSnapshot ||
+                        gameTracker.position.whiteToMove != sideToMoveSnapshot
+                    ) return@post
 
-                val currentRegion = cachedDetectedRegion ?: return@post
-                if (currentRegion.left != regionSnapshot.left ||
-                    currentRegion.top != regionSnapshot.top ||
-                    currentRegion.size != regionSnapshot.size
-                ) return@post
+                    val currentRegion = cachedDetectedRegion ?: return@post
+                    if (currentRegion.left != regionSnapshot.left ||
+                        currentRegion.top != regionSnapshot.top ||
+                        currentRegion.size != regionSnapshot.size
+                    ) return@post
 
-                lastAppliedVerificationFrameSequence = frameSequence
-                if (detected == null || detected.size < 80) {
-                    if (!cachedValid) {
-                        pauseForTemporaryBoardOcclusion(
-                            System.currentTimeMillis(),
-                            "background board verification could not confirm the cached region"
-                        )
+                    lastAppliedVerificationFrameSequence = frameSequence
+                    if (detected == null || detected.size < 80) {
+                        if (!cachedValid) {
+                            pauseForTemporaryBoardOcclusion(
+                                System.currentTimeMillis(),
+                                "background board verification could not confirm the cached region"
+                            )
+                        }
+                        return@post
                     }
-                    return@post
-                }
 
-                val tolerance = max(4, regionSnapshot.size / 40)
-                val geometryChanged = LiveFramePacing.hasBoardGeometryChanged(
-                    regionSnapshot.left, regionSnapshot.top, regionSnapshot.size,
-                    detected.left, detected.top, detected.size, tolerance
-                )
-                if (geometryChanged) {
-                    cachedDetectedRegion = detected
-                    detectedNormRect = NormalizedRect(
-                        detected.left.toFloat() / width,
-                        detected.top.toFloat() / height,
-                        (detected.left + detected.size).toFloat() / width,
-                        (detected.top + detected.size).toFloat() / height
+                    val tolerance = max(4, regionSnapshot.size / 40)
+                    val geometryChanged = LiveFramePacing.hasBoardGeometryChanged(
+                        regionSnapshot.left, regionSnapshot.top, regionSnapshot.size,
+                        detected.left, detected.top, detected.size, tolerance
                     )
-                    Log.i(
-                        "DuckChessLive",
-                        "Background verifier found changed board geometry at frame $frameSequence"
-                    )
-                    invalidateStaleBoardAnalysis()
-                    triggerCleanSync(130L)
-                } else if (cachedValid) {
-                    markBoardPresenceConfirmed()
-                } else if (lastAppliedSettings?.unclearProtectionEnabled == true) {
-                    noteUnresolvedLiveObservation(
-                        System.currentTimeMillis(),
-                        "background board-boundary verification failed"
-                    )
-                } else {
-                    triggerCleanSync(130L)
+                    if (geometryChanged) {
+                        cachedDetectedRegion = detected
+                        detectedNormRect = NormalizedRect(
+                            detected.left.toFloat() / width,
+                            detected.top.toFloat() / height,
+                            (detected.left + detected.size).toFloat() / width,
+                            (detected.top + detected.size).toFloat() / height
+                        )
+                        Log.i(
+                            "DuckChessLive",
+                            "Background verifier found changed board geometry at frame $frameSequence"
+                        )
+                        invalidateStaleBoardAnalysis()
+                        triggerCleanSync(130L)
+                    } else if (cachedValid) {
+                        markBoardPresenceConfirmed()
+                    } else if (lastAppliedSettings?.unclearProtectionEnabled == true) {
+                        noteUnresolvedLiveObservation(
+                            System.currentTimeMillis(),
+                            "background board-boundary verification failed"
+                        )
+                    } else {
+                        triggerCleanSync(130L)
+                    }
+                } finally {
+                    verificationInFlight.set(false)
                 }
             }
+        }
+        if (!posted) {
+            pixelSnapshot.fill(0)
+            verificationInFlight.set(false)
         }
     }
 
@@ -1028,6 +1044,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         verificationHandler = null
         verificationThread = null
         handler?.removeCallbacksAndMessages(null)
+        verificationInFlight.set(false)
         thread?.quitSafely()
     }
 
