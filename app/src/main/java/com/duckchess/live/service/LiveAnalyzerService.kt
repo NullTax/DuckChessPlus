@@ -179,7 +179,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     // Live bootstrap uses two distinct matching fresh frames for responsive startup.
     // Per-square DuckFusion confidence checks remain in force before consensus.
-    private val forceSyncConsensus = ForceSyncConsensus(requiredFrames = 2)
+    // Accept the first fully validated screen read immediately; the next fresh frame is
+    // consumed by the live recognizer as background verification, not as a display gate.
+    private val forceSyncConsensus = ForceSyncConsensus(requiredFrames = 1)
     private var forceSyncStartedAtMs = 0L
 
     @Volatile
@@ -1370,8 +1372,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 }
                 val isManual = pendingManualSync
                 if (!collectForceSyncSample(bmp, latestFrameSequence)) {
-                    // Every sync path, including automatic opening/new-game sync, needs
-                    // three distinct fresh captures. Cached frames never count as samples.
+                    // The first fully validated capture publishes immediately. Follow-up verification
+                    // is requested after sync and runs through the live path on a newer frame.
                     pendingSync = true
                     pendingManualSync = isManual
                     syncRequestedFrameSequence = latestFrameSequence
@@ -2481,10 +2483,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val ready = forceSyncConsensus.observe(frameSequence, reading.boardFen, vision.orientation)
         val count = forceSyncConsensus.consecutiveCount
         latestCaptureDiagnostics =
-            "Sync frame $frameSequence · Board ${region.left},${region.top} ${region.size}px · Vision ${(reading.confidence * 100f).toInt()}% · Confirmations $count/2"
+            "Sync frame $frameSequence · Board ${region.left},${region.top} ${region.size}px · Vision ${(reading.confidence * 100f).toInt()}% · Initial read accepted"
         LiveStateRepository.update {
             it.copy(
-                statusMessage = "Force sync: validating board and pieces ($count/2)…",
+                statusMessage = "Force sync: initial board read accepted · preparing live analysis…",
                 captureDiagnostics = latestCaptureDiagnostics
             )
         }
@@ -2812,12 +2814,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
             captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
             setLastEvaluatedThumb(extractBoardThumb48(bmp, norm))
             val syncLabel = if (isManualUserSync) {
-                "Board resynced (${if (gameTracker.position.whiteToMove) "White to move" else "Black to move"})"
+                "Board resynced · verifying in background"
             } else {
-                "Automatically synced mid-game"
+                "Board synced · verifying in background"
             }
             publishPositionUpdate(norm, syncLabel)
+            // Start analysis from the first validated screen read. Then force the next
+            // distinct capture through live recognition to verify or correct it in background.
+            needsFollowUpCheck = true
+            Log.i("DuckChessLive", "Initial board published; background verification armed at frame=${latestFrameSequence}")
             runEngineForCurrentPosition()
+            requestCompositorNudge()
         } finally {
             forceSyncConsensus.reset()
             mainHandler.post { restoreOverlaysAfterSync() }

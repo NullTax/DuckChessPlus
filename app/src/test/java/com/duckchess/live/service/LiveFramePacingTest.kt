@@ -163,6 +163,14 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun initialForceSyncAcceptsFirstValidatedFrameAndLeavesFollowUpToLiveVerifier() {
+        val consensus = ForceSyncConsensus(1)
+        assertTrue(consensus.observe(10L, "fen-a", "white"))
+        assertFalse(consensus.observe(10L, "fen-a", "white")) // duplicate capture is not a new frame
+        assertTrue(consensus.observe(11L, "fen-a", "white"))
+    }
+
+    @Test
     fun forceSyncRequiresThreeDistinctMatchingBoardFrames() {
         val consensus = ForceSyncConsensus(3)
         assertFalse(consensus.observe(10L, "fen-a", "white"))
