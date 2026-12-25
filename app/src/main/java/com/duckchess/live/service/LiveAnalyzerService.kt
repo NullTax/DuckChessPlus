@@ -1747,6 +1747,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun clearTrustedBoardPixelCache() {
+        val provisionalBase = provisionalBasePosition
+        if (provisionalBase != null &&
+            gameTracker.position.toFen() != provisionalBase.toFen()
+        ) {
+            gameTracker.reset(provisionalBase, provisionalBaseLastMoveUci)
+            invalidateEngineForNewBoardGeneration()
+        }
         doubtfulFrameConsensus.reset()
         clearRejectedCanonicalFrame()
         trustedCanonicalPixels?.fill(0)
