@@ -1733,7 +1733,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         lastRejectedTrustedBoardFen = trustedCanonicalPosition?.boardFen()
     }
 
-    private fun isSameRejectedCanonicalFrame(canonical: IntArray, mask: Boolean?): Boolean {
+    private fun isSameRejectedCanonicalFrame(canonical: IntArray, mask: BooleanArray?): Boolean {
         if (lastRejectedCanonicalOrientation != vision.orientation ||
             lastRejectedTrustedBoardFen != trustedCanonicalPosition?.boardFen()
         ) return false
