@@ -355,6 +355,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var adaptiveRecognitionUntilMs = 0L
     private var lastFollowUpNudgeMs = 0L
     private var lastCaptureSurfaceReattachMs = 0L
+    private var captureSurfaceRecoveryScheduled = false
     private var lastProcessedLiveFrameSequence = 0L
     private var needsFollowUpCheck = false
     @Volatile private var unclearProtectionActive = false
@@ -2077,11 +2078,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun scheduleFreshCaptureRecovery() {
         val handler = captureHandler ?: return
-        handler.removeCallbacks(captureSurfaceRecoveryRunnable)
-        handler.postDelayed(captureSurfaceRecoveryRunnable, 120L)
+        if (captureSurfaceRecoveryScheduled) return
+        captureSurfaceRecoveryScheduled = handler.postDelayed(captureSurfaceRecoveryRunnable, 120L)
     }
 
     private val captureSurfaceRecoveryRunnable = Runnable {
+        captureSurfaceRecoveryScheduled = false
         val now = System.currentTimeMillis()
         val latestAge = now - latestFrameTimestampMs
         if (!LiveFramePacing.shouldReattachCaptureSurface(
@@ -4372,6 +4374,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     override fun onDestroy() {
+        captureHandler?.removeCallbacks(captureSurfaceRecoveryRunnable)
+        captureSurfaceRecoveryScheduled = false
         cancelAutoPlay(true)
         clearAutoPlayVisualVerification()
         serviceAlive = false
