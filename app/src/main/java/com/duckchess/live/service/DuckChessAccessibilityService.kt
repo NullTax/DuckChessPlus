@@ -101,9 +101,6 @@ class DuckChessAccessibilityService : AccessibilityService() {
             .any { blocked -> pkg.contains(blocked) }
     }
 
-        if (pkg == "com.duckchess.plus" || pkg == "com.chess" || pkg == "org.lichess.mobileapp") return true
-        return listOf("chrome", "firefox", "browser", "opera", "edge", "duckduckgo", "webview").any { blocked -> pkg.contains(blocked) }
-    }
 
     companion object {
         @Volatile private var active: DuckChessAccessibilityService? = null
