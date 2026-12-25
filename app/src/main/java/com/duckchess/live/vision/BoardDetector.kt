@@ -52,15 +52,22 @@ object BoardDetector {
     fun locateBoard(pixels: IntArray, origW: Int, origH: Int): DetectedRegion? {
         if (origW < 160 || origH < 160 || pixels.size < origW * origH) return null
 
-        // The complete multi-scale locator now runs in Rust on supported devices.
-        // A null bridge result means native code is unavailable; an empty array means
-        // Rust ran successfully and found no board, so do not publish a stale Kotlin hit.
+        // Prefer the native multi-scale locator, but treat a native miss or malformed
+        // result as a reason to run the independent Kotlin locator on this same fresh frame.
+        // A fallback hit is never reused from an earlier frame, so this cannot publish stale
+        // geometry; the normal downstream recognition and confirmation gates still apply.
         val rustResult = RustChessCore.locateBoard(pixels, origW, origH)
-        if (rustResult != null) {
-            if (rustResult.size < 4) return null
-            return DetectedRegion(
-                rustResult[0], rustResult[1], rustResult[2], Float.fromBits(rustResult[3])
-            )
+        if (rustResult != null && rustResult.size >= 4) {
+            val left = rustResult[0]
+            val top = rustResult[1]
+            val size = rustResult[2]
+            val confidence = Float.fromBits(rustResult[3])
+            val inBounds = left >= 0 && top >= 0 && size >= 120 &&
+                left.toLong() + size <= origW.toLong() &&
+                top.toLong() + size <= origH.toLong()
+            if (inBounds && confidence.isFinite() && confidence > 0f) {
+                return DetectedRegion(left, top, size, confidence)
+            }
         }
 
         val maxDim = max(origW, origH)
