@@ -592,7 +592,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
         }
 
-        if (!settings.autoPlayEnabled) cancelAutoPlay(true)
+        if (!settings.autoPlayEnabled) {
+            cancelAutoPlay(true)
+            clearAutoPlayVisualVerification()
+        }
         if (!needReanalysis && prev?.showOverlayArrows != settings.showOverlayArrows) {
             captureHandler?.post {
                 stageArrowCaptureMask(GeometricArrowMask.buildMask(
@@ -1767,6 +1770,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
             LiveStateRepository.update { it.copy(statusMessage = "Auto Play · move visually verified") }
             floatingHudView?.render(LiveStateRepository.current)
         }
+    }
+
+    private fun clearAutoPlayVisualVerification() {
+        autoPlayVerificationRunnable?.let { captureHandler?.removeCallbacks(it) }
+        autoPlayVerificationRunnable = null
+        pendingAutoPlayExpectedFen = null
     }
 
     private fun armAutoPlayVisualVerification(expectedFen: String) {
@@ -4282,6 +4291,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     override fun onDestroy() {
         cancelAutoPlay(true)
+        clearAutoPlayVisualVerification()
         serviceAlive = false
         AccessibilityWindowSignals.onWindowChange = null
         captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
