@@ -2173,10 +2173,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val ready = forceSyncConsensus.observe(frameSequence, reading.boardFen, vision.orientation)
         val count = forceSyncConsensus.consecutiveCount
         latestCaptureDiagnostics =
-            "Sync frame $frameSequence · Board ${region.left},${region.top} ${region.size}px · Vision ${(reading.confidence * 100f).toInt()}% · Confirmations $count/3"
+            "Sync frame $frameSequence · Board ${region.left},${region.top} ${region.size}px · Vision ${(reading.confidence * 100f).toInt()}% · Confirmations $count/2"
         LiveStateRepository.update {
             it.copy(
-                statusMessage = "Force sync: validating board and pieces ($count/3)…",
+                statusMessage = "Force sync: validating board and pieces ($count/2)…",
                 captureDiagnostics = latestCaptureDiagnostics
             )
         }
