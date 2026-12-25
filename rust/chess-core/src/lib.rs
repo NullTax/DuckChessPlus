@@ -4,14 +4,1666 @@ use jni::JNIEnv;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-mod duck_fusion;
-mod wireless_adb;
-mod board_finder;
-mod fen;
-mod imaging;
-mod recognizer;
-mod slicer;
+mod duck_fusion {
+use jni::objects::{JBooleanArray, JClass, JFloatArray, JString};
+use jni::sys::{jboolean, jfloat, jstring, JNI_TRUE};
+use jni::JNIEnv;
 
+const VALID_PIECES: &[u8] = b".PNBRQKpnbrqk";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SquareEvidence { Unknown, Agreed(u8) }
+
+fn valid_board(board: &[u8]) -> bool {
+    board.len() == 64 && board.iter().all(|piece| VALID_PIECES.contains(piece))
+}
+
+fn valid_scores(scores: &[f32]) -> bool {
+    scores.len() == 64 && scores.iter().all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+}
+
+/// ChessTal emits confidence arrays in FEN rank order (a8..h1); the app board uses a1..h8.
+fn fen_index_for_board_square(square: usize) -> usize {
+    (7 - square / 8) * 8 + square % 8
+}
+
+fn fuse(
+    trusted: &[u8],
+    primary: &[u8],
+    secondary: Option<(&[u8], &[f32], &[f32], &[bool])>,
+    confidences: &[f32],
+    overall: f32,
+    secondary_score: f32,
+    black_orientation: bool,
+) -> Option<String> {
+    if !valid_board(trusted) || !valid_board(primary) || !valid_scores(confidences) ||
+        !overall.is_finite() || !(0.65..=1.0).contains(&overall) {
+        return None;
+    }
+    if let Some((board, class_confidence, class_margin, masked_squares)) = secondary {
+        if !valid_board(board) || !valid_scores(class_confidence) || !valid_scores(class_margin) ||
+            masked_squares.len() != 64 || !secondary_score.is_finite() || secondary_score < 1.0 {
+            return None;
+        }
+    }
+
+    let mut fused = [SquareEvidence::Unknown; 64];
+    for visual_index in 0..64usize {
+        let row = visual_index / 8;
+        let col = visual_index % 8;
+        let square = if black_orientation { row * 8 + (7 - col) } else { (7 - row) * 8 + col };
+        let primary_piece = primary[square];
+        let changed = primary_piece != trusted[square];
+
+        let evidence = if let Some((second, class_confidence, class_margin, masked_squares)) = secondary {
+            // Overlay arrows/annotations can contaminate the CNN crop. For affected
+            // squares, require very strong direct Vision evidence instead of trusting
+            // a potentially occluded secondary classification.
+            if masked_squares[visual_index] {
+                if changed && confidences[visual_index] < 0.93 {
+                    fused[square] = SquareEvidence::Unknown;
+                    continue;
+                }
+            } else {
+                if second[square] != primary_piece {
+                    fused[square] = SquareEvidence::Unknown;
+                    continue;
+                }
+                if changed {
+                    let fen_index = fen_index_for_board_square(square);
+                    if confidences[visual_index] < 0.62 ||
+                        class_confidence[fen_index] < 0.52 ||
+                        class_margin[fen_index] < 0.08 {
+                        fused[square] = SquareEvidence::Unknown;
+                        continue;
+                    }
+                }
+            }
+            SquareEvidence::Agreed(primary_piece)
+        } else {
+            if changed && confidences[visual_index] < 0.93 {
+                fused[square] = SquareEvidence::Unknown;
+                continue;
+            }
+            SquareEvidence::Agreed(primary_piece)
+        };
+        fused[square] = evidence;
+    }
+
+    let mut output = [b'.'; 64];
+    for (index, evidence) in fused.iter().enumerate() {
+        match evidence {
+            SquareEvidence::Unknown => return None,
+            SquareEvidence::Agreed(piece) => output[index] = *piece,
+        }
+    }
+    String::from_utf8(output.to_vec()).ok()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFuseBoardEvidence(
+    mut env: JNIEnv<'_>, _class: JClass,
+    trusted_board: JString, primary_board: JString, secondary_board: JString,
+    secondary_masked_squares: JBooleanArray,
+    secondary_confidences: JFloatArray, secondary_margins: JFloatArray,
+    square_confidences: JFloatArray, overall_confidence: jfloat,
+    secondary_score: jfloat, black_orientation: jboolean,
+) -> jstring {
+    let trusted: String = match env.get_string(&trusted_board) { Ok(v) => v.into(), Err(_) => return std::ptr::null_mut() };
+    let primary: String = match env.get_string(&primary_board) { Ok(v) => v.into(), Err(_) => return std::ptr::null_mut() };
+    let secondary: String = match env.get_string(&secondary_board) { Ok(v) => v.into(), Err(_) => return std::ptr::null_mut() };
+    if env.get_array_length(&square_confidences).unwrap_or(-1) != 64 { return std::ptr::null_mut(); }
+    let mut confidences = [0.0f32; 64];
+    if env.get_float_array_region(&square_confidences, 0, &mut confidences).is_err() { return std::ptr::null_mut(); }
+
+    let result = if secondary.is_empty() {
+        if env.get_array_length(&secondary_masked_squares).unwrap_or(-1) != 0 ||
+            env.get_array_length(&secondary_confidences).unwrap_or(-1) != 0 ||
+            env.get_array_length(&secondary_margins).unwrap_or(-1) != 0 {
+            return std::ptr::null_mut();
+        }
+        fuse(trusted.as_bytes(), primary.as_bytes(), None, &confidences,
+            overall_confidence, secondary_score, black_orientation == JNI_TRUE)
+    } else {
+        if env.get_array_length(&secondary_masked_squares).unwrap_or(-1) != 64 ||
+            env.get_array_length(&secondary_confidences).unwrap_or(-1) != 64 ||
+            env.get_array_length(&secondary_margins).unwrap_or(-1) != 64 {
+            return std::ptr::null_mut();
+        }
+        let mut masked_raw = [0u8; 64];
+        let mut class_confidence = [0.0f32; 64];
+        let mut class_margin = [0.0f32; 64];
+        if env.get_boolean_array_region(&secondary_masked_squares, 0, &mut masked_raw).is_err() ||
+            env.get_float_array_region(&secondary_confidences, 0, &mut class_confidence).is_err() ||
+            env.get_float_array_region(&secondary_margins, 0, &mut class_margin).is_err() {
+            return std::ptr::null_mut();
+        }
+        let mut masked = [false; 64];
+        for (index, value) in masked_raw.iter().enumerate() {
+            masked[index] = *value != 0;
+        }
+        fuse(trusted.as_bytes(), primary.as_bytes(),
+            Some((secondary.as_bytes(), &class_confidence, &class_margin, &masked)),
+            &confidences, overall_confidence, secondary_score, black_orientation == JNI_TRUE)
+    };
+    env.new_string(result.unwrap_or_default()).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn board() -> Vec<u8> {
+        b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr".to_vec()
+    }
+    fn changed_board() -> Vec<u8> {
+        let mut moved = board(); moved[12] = b'.'; moved[28] = b'P'; moved
+    }
+    fn secondary_scores() -> (Vec<f32>, Vec<f32>, [bool; 64]) {
+        (vec![0.90; 64], vec![0.35; 64], [false; 64])
+    }
+
+    #[test]
+    fn accepts_agreement_with_confident_piece_and_empty_classes() {
+        let trusted = board(); let moved = changed_board();
+        let mut primary = [0.99f32; 64]; primary[52] = 0.90; primary[36] = 0.90;
+        let (mut secondary, margins, masked) = secondary_scores();
+        secondary[52] = 0.88; secondary[36] = 0.91;
+        assert_eq!(fuse(&trusted, &moved, Some((&moved, &secondary, &margins, &masked)),
+            &primary, 0.95, 1.2, false).as_deref(), std::str::from_utf8(&moved).ok());
+    }
+
+    #[test]
+    fn disagreement_including_empty_square_is_unknown() {
+        let trusted = board(); let primary = trusted.clone();
+        let mut secondary = trusted.clone(); secondary[0] = b'.';
+        let confidence = [0.99f32; 64]; let (sec, margin, masked) = secondary_scores();
+        assert!(fuse(&trusted, &primary, Some((&secondary, &sec, &margin, &masked)),
+            &confidence, 0.99, 1.2, false).is_none());
+    }
+
+    #[test]
+    fn rejects_low_primary_confidence_on_changed_square() {
+        let trusted = board(); let moved = changed_board();
+        let mut confidence = [0.99f32; 64]; confidence[52] = 0.61;
+        let (sec, margin, masked) = secondary_scores();
+        assert!(fuse(&trusted, &moved, Some((&moved, &sec, &margin, &masked)),
+            &confidence, 0.99, 1.2, false).is_none());
+    }
+
+    #[test]
+    fn rejects_low_secondary_probability_and_ambiguous_margin() {
+        let trusted = board(); let moved = changed_board();
+        let confidence = [0.99f32; 64]; let (mut sec, mut margin, masked) = secondary_scores();
+        sec[52] = 0.40;
+        assert!(fuse(&trusted, &moved, Some((&moved, &sec, &margin, &masked)),
+            &confidence, 0.99, 1.2, false).is_none());
+        sec[52] = 0.90; margin[36] = 0.02;
+        assert!(fuse(&trusted, &moved, Some((&moved, &sec, &margin, &masked)),
+            &confidence, 0.99, 1.2, false).is_none());
+    }
+
+    #[test]
+    fn primary_only_requires_strong_changed_square_confidence() {
+        let trusted = board(); let moved = changed_board();
+        let mut confidence = [0.99f32; 64]; confidence[52] = 0.90;
+        assert!(fuse(&trusted, &moved, None, &confidence, 0.99, 0.0, false).is_none());
+        confidence[52] = 0.94;
+        assert!(fuse(&trusted, &moved, None, &confidence, 0.99, 0.0, false).is_some());
+    }
+
+    #[test]
+    fn black_orientation_maps_visual_and_fen_confidence_indices() {
+        let trusted = board(); let moved = changed_board();
+        let mut primary = [0.99f32; 64]; primary[11] = 0.90; primary[27] = 0.90;
+        let (mut secondary, margins, masked) = secondary_scores();
+        secondary[52] = 0.88; secondary[36] = 0.91;
+        assert!(fuse(&trusted, &moved, Some((&moved, &secondary, &margins, &masked)),
+            &primary, 0.95, 1.2, true).is_some());
+    }
+
+    #[test]
+    fn capture_transition_checks_the_vacated_and_captured_squares() {
+        let mut trusted = board(); trusted[28] = b'p';
+        let mut moved = trusted.clone(); moved[12] = b'.'; moved[28] = b'P';
+        let mut primary = [0.99f32; 64]; primary[52] = 0.90; primary[36] = 0.90;
+        let (mut secondary, margins, masked) = secondary_scores();
+        secondary[52] = 0.88; secondary[36] = 0.91;
+        assert!(fuse(&trusted, &moved, Some((&moved, &secondary, &margins, &masked)),
+            &primary, 0.95, 1.2, false).is_some());
+    }
+
+    #[test]
+    fn promotion_capture_requires_confident_empty_and_promoted_piece_squares() {
+        let mut trusted = board(); trusted[48] = b'P';
+        let mut moved = trusted.clone(); moved[48] = b'.'; moved[56] = b'Q';
+        let mut primary = [0.99f32; 64]; primary[8] = 0.90; primary[0] = 0.90;
+        let (mut secondary, margins, masked) = secondary_scores();
+        secondary[8] = 0.88; secondary[0] = 0.91;
+        assert!(fuse(&trusted, &moved, Some((&moved, &secondary, &margins, &masked)),
+            &primary, 0.95, 1.2, false).is_some());
+    }
+
+    #[test]
+    fn masked_arrow_square_uses_strict_primary_only_evidence() {
+        let trusted = board(); let moved = changed_board();
+        let mut secondary = moved.clone(); secondary[12] = b'Q';
+        let mut primary = [0.99f32; 64]; primary[52] = 0.94;
+        let (sec_conf, sec_margin, mut masked) = secondary_scores();
+        masked[52] = true;
+        assert!(fuse(&trusted, &moved, Some((&secondary, &sec_conf, &sec_margin, &masked)),
+            &primary, 0.99, 1.2, false).is_some());
+        primary[52] = 0.90;
+        assert!(fuse(&trusted, &moved, Some((&secondary, &sec_conf, &sec_margin, &masked)),
+            &primary, 0.99, 1.2, false).is_none());
+    }
+
+    #[test]
+    fn malformed_board_or_non_finite_confidence_is_rejected() {
+        let trusted = board(); let mut primary = trusted.clone(); primary[0] = b'?';
+        let confidence = [0.99f32; 64];
+        assert!(fuse(&trusted, &primary, None, &confidence, 0.99, 0.0, false).is_none());
+        assert!(fuse(&trusted, &trusted, None, &confidence, f32::NAN, 0.0, false).is_none());
+    }
+}
+}
+mod wireless_adb {
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jbyteArray, jint, jstring};
+use jni::JNIEnv;
+use libadb::keys::{rsa::rand_core::OsRng, AdbKey, KeyName};
+use libadb::pairing;
+use libadb::shell::v2;
+use libadb::transport::tls::MaybeTls;
+use libadb::{Connection, ConnectionConfig, Feature, HostBanner, TlsClientConfig, TlsIdentity, TokioTcp};
+use std::future::Future;
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::runtime::Builder;
+
+fn runtime_block_on<F, T>(future: F) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>>,
+{
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("runtime: {error}"))?;
+    runtime.block_on(future)
+}
+
+fn load_key(mut der: Vec<u8>) -> Result<AdbKey, String> {
+    let mut rng = OsRng;
+    let name = KeyName::new("duckchessplus@android")
+        .map_err(|error| format!("key name: {error}"));
+    let parsed = match name {
+        Ok(name) => AdbKey::from_pkcs8_der(&der, &mut rng, name)
+            .map_err(|error| format!("invalid saved ADB key: {error}")),
+        Err(error) => Err(error),
+    };
+    der.fill(0);
+    parsed
+}
+
+async fn pair_impl(host: String, port: u16, code: String, key_der: Vec<u8>) -> Result<(), String> {
+    let mut rng = OsRng;
+    let name = KeyName::new("duckchessplus@android")
+        .map_err(|error| format!("key name: {error}"))?;
+    let parsed_key = AdbKey::from_pkcs8_der(&key_der, &mut rng, name)
+        .map_err(|error| format!("invalid saved ADB key: {error}"));
+    let mut key_der = key_der;
+    key_der.fill(0);
+    let key = parsed_key?;
+    let identity = TlsIdentity::from_key(&key, &mut rng)
+        .map_err(|error| format!("TLS identity: {error}"))?;
+    let tls = TlsClientConfig::adb(&identity)
+        .map_err(|error| format!("TLS config: {error}"))?;
+    let tcp = TcpStream::connect((host.as_str(), port))
+        .await
+        .map_err(|error| format!("pairing port connection: {error}"))?;
+    let mut tcp = tcp;
+    tcp.set_nodelay(true).map_err(|error| format!("pairing socket: {error}"))?;
+    let mut transport = MaybeTls::plain(TokioTcp::new(tcp));
+    pairing::pair(&mut transport, &tls, &key, &code, &mut rng)
+        .await
+        .map_err(|error| format!("pairing failed: {error:?}"))?;
+    Ok(())
+}
+
+async fn shell_impl(
+    host: String,
+    port: u16,
+    key_der: Vec<u8>,
+    command: String,
+) -> Result<String, String> {
+    let mut key = load_key(key_der)?;
+    let mut rng = OsRng;
+    let identity = TlsIdentity::from_key(&key, &mut rng)
+        .map_err(|error| format!("TLS identity: {error}"))?;
+    let tls = TlsClientConfig::adb(&identity)
+        .map_err(|error| format!("TLS config: {error}"))?;
+    let tcp = TcpStream::connect((host.as_str(), port))
+        .await
+        .map_err(|error| format!("ADB connect: {error}"))?;
+    let mut tcp = tcp;
+    tcp.set_nodelay(true).map_err(|error| format!("ADB socket: {error}"))?;
+    let transport = MaybeTls::plain(TokioTcp::new(tcp));
+    let mut connection = Connection::connect_tls(
+        transport,
+        &mut key,
+        HostBanner::Features(&[Feature::ShellV2]),
+        ConnectionConfig::embedded(),
+        &tls,
+    )
+    .await
+    .map_err(|error| format!("ADB TLS connection: {error:?}"))?;
+    let mut receive_buffer = [0u8; 64 * 1024];
+    let output = v2::exec(&mut connection, &command, &mut receive_buffer)
+        .await
+        .map_err(|error| format!("ADB shell: {error:?}"))?;
+    Ok(format!(
+        "OK\nEXIT={}\nSTDOUT:\n{}\nSTDERR:\n{}",
+        output.exit_code,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbGenerateKey(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+) -> jbyteArray {
+    let mut rng = OsRng;
+    let name = match KeyName::new("duckchessplus@android") {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let key = match AdbKey::generate(&mut rng, name) {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let der = match key.to_pkcs8_der() {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    env.byte_array_from_slice(der.as_bytes())
+        .map_or(std::ptr::null_mut(), |array| array.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbPair(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    host: JString,
+    port: jint,
+    code: JString,
+    key_der: JByteArray,
+) -> jstring {
+    if !(1..=65535).contains(&port) {
+        return std::ptr::null_mut();
+    }
+    let host: String = match env.get_string(&host) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    if host != "127.0.0.1" {
+        return env.new_string("ERR:only local ADB pairing is supported")
+            .map_or(std::ptr::null_mut(), |value| value.into_raw());
+    }
+    let code: String = match env.get_string(&code) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let key_der = match env.convert_byte_array(&key_der) { Ok(value) => value, Err(_) => return std::ptr::null_mut() };
+    if !code.bytes().all(|value| value.is_ascii_digit()) || code.len() != 6 {
+        return env.new_string("ERR:pairing code must be six digits")
+            .map_or(std::ptr::null_mut(), |value| value.into_raw());
+    }
+    let result = runtime_block_on(pair_impl(host, port as u16, code, key_der));
+    let message = match result {
+        Ok(()) => "OK".to_string(),
+        Err(error) => format!("ERR:{error}"),
+    };
+    env.new_string(message).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+async fn start_helper_with_pairing_retry(
+    host: String,
+    port: u16,
+    key_der: Vec<u8>,
+    command: String,
+) -> Result<String, String> {
+    let mut last_error = String::from("ADB helper launch did not complete");
+    for attempt in 0..4u64 {
+        match shell_impl(host.clone(), port, key_der.clone(), command.clone()).await {
+            Ok(output) => return Ok(output),
+            Err(error) => {
+                last_error = error;
+                if attempt < 3 {
+                    tokio::time::sleep(Duration::from_millis(250 * (attempt + 1))).await;
+                }
+            }
+        }
+    }
+    Err(last_error)
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn valid_apk_path(path: &str) -> bool {
+    path.starts_with("/data/app/") && path.ends_with("/base.apk") &&
+        path.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-+~=".contains(&byte))
+}
+
+fn valid_helper_path(path: &str, suffix: &str) -> bool {
+    let Some(name) = path.strip_prefix("/data/local/tmp/duckchessplus_") else {
+        return false;
+    };
+    let Some(stem) = name.strip_suffix(suffix) else {
+        return false;
+    };
+    !stem.is_empty() &&
+        stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn build_helper_command(
+    apk_path: &str,
+    app_pid: i32,
+    status_path: &str,
+    log_path: &str,
+    token: &str,
+) -> Result<String, String> {
+    if !valid_apk_path(apk_path) {
+        return Err("APK path is not an installed application base.apk".into());
+    }
+    if app_pid <= 1 {
+        return Err("invalid application PID".into());
+    }
+    if !valid_helper_path(status_path, ".status") ||
+        !valid_helper_path(log_path, ".log") ||
+        status_path.trim_end_matches(".status") != log_path.trim_end_matches(".log") {
+        return Err("invalid helper status or log path".into());
+    }
+    if token.len() != 43 ||
+        !token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+        return Err("invalid helper authentication token".into());
+    }
+    let apk = shell_quote(apk_path);
+    let status = shell_quote(status_path);
+    let log = shell_quote(log_path);
+    let secret = shell_quote(token);
+    Ok(format!(
+        "old_pids=$(pidof duckchessplus_debug_helper 2>/dev/null); if [ -n \"$old_pids\" ]; then for old_pid in $old_pids; do kill \"$old_pid\" 2>/dev/null; done; i=0; while [ $i -lt 20 ]; do alive=0; for old_pid in $old_pids; do [ -d \"/proc/$old_pid\" ] && alive=1; done; [ \"$alive\" -eq 0 ] && break; sleep 0.1; i=$((i+1)); done; for old_pid in $old_pids; do [ -d \"/proc/$old_pid\" ] && kill -9 \"$old_pid\" 2>/dev/null; done; i=0; while [ $i -lt 10 ]; do alive=0; for old_pid in $old_pids; do [ -d \"/proc/$old_pid\" ] && alive=1; done; [ \"$alive\" -eq 0 ] && break; sleep 0.1; i=$((i+1)); done; for old_pid in $old_pids; do if [ -d \"/proc/$old_pid\" ]; then echo \"ERROR: previous helper did not exit\"; exit 1; fi; done; fi; rm -f {status} {log}; CLASSPATH={apk} nohup app_process /system/bin --nice-name=duckchessplus_debug_helper com.duckchess.live.debug.DetachedHelper {app_pid} {status} {secret} </dev/null >{log} 2>&1 & echo $!; i=0; while [ $i -lt 60 ] && [ ! -s {status} ]; do sleep 0.1; i=$((i+1)); done; if [ -s {status} ]; then cat {status}; else cat {log} 2>/dev/null; fi"
+    ))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbStartDetachedHelper(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    host: JString,
+    port: jint,
+    key_der: JByteArray,
+    apk_path: JString,
+    app_pid: jint,
+    status_path: JString,
+    log_path: JString,
+    token: JString,
+) -> jstring {
+    if !(1..=65535).contains(&port) {
+        return std::ptr::null_mut();
+    }
+    let host: String = match env.get_string(&host) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    if host != "127.0.0.1" {
+        return env.new_string("ERR:only local ADB connections are supported")
+            .map_or(std::ptr::null_mut(), |value| value.into_raw());
+    }
+    let apk_path: String = match env.get_string(&apk_path) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let status_path: String = match env.get_string(&status_path) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let log_path: String = match env.get_string(&log_path) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let token: String = match env.get_string(&token) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let key_der = match env.convert_byte_array(&key_der) { Ok(value) => value, Err(_) => return std::ptr::null_mut() };
+    let command = match build_helper_command(&apk_path, app_pid, &status_path, &log_path, &token) {
+        Ok(value) => value,
+        Err(error) => return env.new_string(format!("ERR:{error}"))
+            .map_or(std::ptr::null_mut(), |value| value.into_raw()),
+    };
+    // The pairing server sends its final response before the key is necessarily
+    // visible to the TLS server. Retry short TLS handshakes during that hand-off.
+    let result = runtime_block_on(start_helper_with_pairing_retry(host, port as u16, key_der, command));
+    let message = match result {
+        Ok(output) => output,
+        Err(error) => format!("ERR:{error}"),
+    };
+    env.new_string(message).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APK: &str = "/data/app/~~ExampleToken==/com.duckchess.plus-AbCdEf/base.apk";
+    const STATUS: &str = "/data/local/tmp/duckchessplus_com_duckchess_plus_Ab12cd34.status";
+    const LOG: &str = "/data/local/tmp/duckchessplus_com_duckchess_plus_Ab12cd34.log";
+    const TOKEN: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+
+    #[test]
+    fn test_token_fixture_has_expected_length() {
+        assert_eq!(TOKEN.len(), 43);
+    }
+
+    #[test]
+    fn builds_only_the_fixed_detached_helper_command() {
+        let command = build_helper_command(APK, 12345, STATUS, LOG, TOKEN).unwrap();
+        assert!(command.contains("app_process /system/bin"));
+        assert!(command.contains("com.duckchess.live.debug.DetachedHelper 12345"));
+        assert!(command.contains("duckchessplus_debug_helper"));
+        assert!(command.contains("old_pids=$(pidof duckchessplus_debug_helper"));
+        assert!(command.contains("kill -9 \"$old_pid\""));
+        assert!(command.find("pidof duckchessplus_debug_helper").unwrap()
+            < command.find("nohup app_process").unwrap());
+        assert!(!command.contains("exec "));
+    }
+
+    #[test]
+    fn rejects_apk_shell_injection() {
+        assert!(build_helper_command(
+            "/data/app/base.apk; id",
+            12345,
+            STATUS,
+            LOG,
+            TOKEN
+        ).is_err());
+    }
+
+    #[test]
+    fn rejects_status_path_traversal_and_mismatched_log_paths() {
+        assert!(build_helper_command(
+            APK,
+            12345,
+            "/data/local/tmp/duckchessplus_../victim.status",
+            LOG,
+            TOKEN
+        ).is_err());
+        assert!(build_helper_command(
+            APK,
+            12345,
+            STATUS,
+            "/data/local/tmp/duckchessplus_other.log",
+            TOKEN
+        ).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_app_pid_and_non_random_token() {
+        assert!(build_helper_command(APK, 1, STATUS, LOG, TOKEN).is_err());
+        assert!(build_helper_command(APK, 12345, STATUS, LOG, "not-a-token").is_err());
+    }
+}
+}
+mod board_finder {
+//! Board location in busy scenes (Level 2) and the alternation metric.
+//!
+//! Port of `board_finder.py`. A board has a unique signature: a large region of two
+//! alternating solid colors. Find those two colors (k-means), build a +1 / -1 / 0 map
+//! and look for the region that responds most strongly to a checkerboard (matched
+//! filter). Then refine the grid by maximizing the alternation itself. All of this runs
+//! on a reduced image (~220 px) for speed.
+
+use crate::imaging::{Image, mean_std, median, resize_area, round_even, to_gray};
+
+/// The 9 horizontal and 9 vertical grid lines, in pixels.
+pub type Grid = ([usize; 9], [usize; 9]);
+
+/// Side (in px) of the reduced image used to locate the board.
+const WORK_PX: f64 = 220.0;
+
+/// Background color of a square: median of the medians of its 4 corners (where a piece rarely reaches).
+fn cell_background(gray: &Image, y1: usize, y2: usize, x1: usize, x2: usize) -> f64 {
+    let ch = ((y2 - y1) / 5).max(1);
+    let cw = ((x2 - x1) / 5).max(1);
+    let corners = [
+        (y1, (y1 + ch).min(y2), x1, (x1 + cw).min(x2)),
+        (y1, (y1 + ch).min(y2), x2.saturating_sub(cw).max(x1), x2),
+        (y2.saturating_sub(ch).max(y1), y2, x1, (x1 + cw).min(x2)),
+        (y2.saturating_sub(ch).max(y1), y2, x2.saturating_sub(cw).max(x1), x2),
+    ];
+    let mut meds = Vec::with_capacity(4);
+    for (ya, yb, xa, xb) in corners {
+        let mut px: Vec<f64> = Vec::with_capacity((yb - ya) * (xb - xa));
+        for y in ya..yb {
+            for x in xa..xb {
+                px.push(f64::from(gray.at(x, y, 0)));
+            }
+        }
+        if !px.is_empty() {
+            meds.push(median(&mut px));
+        }
+    }
+    if meds.is_empty() { 0.0 } else { median(&mut meds) }
+}
+
+/// How much the grid looks like a checkerboard: compares the background colors of even and odd squares.
+///
+/// On a real board one group is light and the other dark → high score. On a wrong grid
+/// (over text or a banner) the two groups look alike → low score.
+pub fn checker_score(gray: &Image, grid: &Grid) -> f64 {
+    let (h_lines, v_lines) = grid;
+    let mut groups: [Vec<f64>; 2] = [Vec::with_capacity(32), Vec::with_capacity(32)];
+    for r in 0..8 {
+        let (y1, y2) = (h_lines[r], h_lines[r + 1]);
+        for f in 0..8 {
+            let (x1, x2) = (v_lines[f], v_lines[f + 1]);
+            if x2 <= x1 || y2 <= y1 || x2 > gray.width || y2 > gray.height {
+                return 0.0;
+            }
+            groups[(r + f) % 2].push(cell_background(gray, y1, y2, x1, x2));
+        }
+    }
+    let (ma, sa) = mean_std(&groups[0]);
+    let (mb, sb) = mean_std(&groups[1]);
+    (ma - mb).abs() / (sa + sb + 1.0)
+}
+
+/// Small deterministic pseudorandom generator (SplitMix64) for k-means++.
+struct SplitMix(u64);
+
+impl SplitMix {
+    fn next_f64(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+fn dist2(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
+}
+
+/// One k-means run with k-means++ seeding: returns (centers, labels, compactness).
+fn kmeans_once(points: &[[f32; 3]], k: usize, rng: &mut SplitMix) -> (Vec<[f32; 3]>, Vec<usize>, f64) {
+    // k-means++ seeding: each new center is drawn with probability proportional to distance².
+    let mut centers = vec![points[(rng.next_f64() * points.len() as f64) as usize % points.len()]];
+    let mut d2: Vec<f32> = points.iter().map(|p| dist2(p, &centers[0])).collect();
+    while centers.len() < k {
+        let total: f64 = d2.iter().map(|&d| f64::from(d)).sum();
+        let mut target = rng.next_f64() * total;
+        let mut chosen = points.len() - 1;
+        for (i, &d) in d2.iter().enumerate() {
+            target -= f64::from(d);
+            if target <= 0.0 {
+                chosen = i;
+                break;
+            }
+        }
+        centers.push(points[chosen]);
+        for (d, p) in d2.iter_mut().zip(points) {
+            *d = d.min(dist2(p, &centers[centers.len() - 1]));
+        }
+    }
+
+    // Lloyd iterations (up to 10, or until the centers move less than 1.0).
+    let mut labels = vec![0usize; points.len()];
+    for _ in 0..10 {
+        for (l, p) in labels.iter_mut().zip(points) {
+            *l = (0..k).min_by(|&a, &b| dist2(p, &centers[a]).total_cmp(&dist2(p, &centers[b]))).unwrap_or(0);
+        }
+        let mut sums = vec![[0.0f64; 3]; k];
+        let mut counts = vec![0usize; k];
+        for (&l, p) in labels.iter().zip(points) {
+            counts[l] += 1;
+            for c in 0..3 {
+                sums[l][c] += f64::from(p[c]);
+            }
+        }
+        let mut max_shift = 0.0f32;
+        for j in 0..k {
+            if counts[j] == 0 {
+                continue;
+            }
+            let n = counts[j] as f64;
+            let new = [(sums[j][0] / n) as f32, (sums[j][1] / n) as f32, (sums[j][2] / n) as f32];
+            max_shift = max_shift.max(dist2(&new, &centers[j]).sqrt());
+            centers[j] = new;
+        }
+        if max_shift < 1.0 {
+            break;
+        }
+    }
+    for (l, p) in labels.iter_mut().zip(points) {
+        *l = (0..k).min_by(|&a, &b| dist2(p, &centers[a]).total_cmp(&dist2(p, &centers[b]))).unwrap_or(0);
+    }
+    let compactness = labels.iter().zip(points).map(|(&l, p)| f64::from(dist2(p, &centers[l]))).sum();
+    (centers, labels, compactness)
+}
+
+/// The 2 most common colors in the image (the board squares), by k-means with 4 clusters.
+fn two_square_colors(img: &Image) -> ([f32; 3], [f32; 3]) {
+    let points: Vec<[f32; 3]> =
+        img.data.as_chunks::<3>().0.iter().map(|p| [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])]).collect();
+    let mut rng = SplitMix(42);
+    // 3 attempts, keeping the lowest compactness (like `attempts=3` in OpenCV).
+    let (centers, labels, _) =
+        (0..3).map(|_| kmeans_once(&points, 4, &mut rng)).min_by(|a, b| a.2.total_cmp(&b.2)).expect("three attempts");
+    let mut counts = [0usize; 4];
+    for l in labels {
+        counts[l] += 1;
+    }
+    let mut order = [0usize, 1, 2, 3];
+    order.sort_by_key(|&i| std::cmp::Reverse(counts[i]));
+    (centers[order[0]], centers[order[1]])
+}
+
+/// Map: +1 (color A) / -1 (color B) / 0 (piece, text, background).
+fn color_class_map(img: &Image, a: &[f32; 3], b: &[f32; 3]) -> Vec<f64> {
+    const THR2: f32 = 30.0 * 30.0;
+    img.data
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| {
+            let px = [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])];
+            if dist2(&px, b) < THR2 {
+                -1.0
+            } else if dist2(&px, a) < THR2 {
+                1.0
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+/// Integral image: `s[(y)*(w+1)+x]` = sum of `m` over the rectangle [0,y) × [0,x).
+fn integral(m: &[f64], w: usize, h: usize) -> Vec<f64> {
+    let mut s = vec![0.0; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut row = 0.0;
+        for x in 0..w {
+            row += m[y * w + x];
+            s[(y + 1) * (w + 1) + x + 1] = s[y * (w + 1) + x + 1] + row;
+        }
+    }
+    s
+}
+
+/// Sum over the rectangle [y0, y1) × [x0, x1) from the integral image (bounds clamped to the image).
+fn box_sum(s: &[f64], w: usize, h: usize, y0: isize, y1: isize, x0: isize, x1: isize) -> f64 {
+    let cy = |v: isize| v.clamp(0, h as isize) as usize;
+    let cx = |v: isize| v.clamp(0, w as isize) as usize;
+    let (y0, y1, x0, x1) = (cy(y0), cy(y1), cx(x0), cx(x1));
+    if y1 <= y0 || x1 <= x0 {
+        return 0.0;
+    }
+    s[y1 * (w + 1) + x1] - s[y0 * (w + 1) + x1] - s[y1 * (w + 1) + x0] + s[y0 * (w + 1) + x0]
+}
+
+/// |convolution| of `m` with the 2s × 2s checkerboard kernel (SciPy's "same" mode).
+///
+/// The kernel is made of 4 blocks of s × s with value ±1, so the convolution is exact
+/// with 4 rectangle sums per pixel, without an FFT.
+fn checker_response(m: &[f64], w: usize, h: usize, s: usize) -> Vec<f64> {
+    let si = integral(m, w, h);
+    let s = s as isize;
+    let mut out = vec![0.0; w * h];
+    for y in 0..h as isize {
+        for x in 0..w as isize {
+            // Blocks "A" = [p, p+s) and "B" = [p-s, p) on each axis; same type → +1, mixed → -1.
+            let aa = box_sum(&si, w, h, y, y + s, x, x + s);
+            let bb = box_sum(&si, w, h, y - s, y, x - s, x);
+            let ab = box_sum(&si, w, h, y, y + s, x - s, x);
+            let ba = box_sum(&si, w, h, y - s, y, x, x + s);
+            out[y as usize * w + x as usize] = (aa + bb - ab - ba).abs();
+        }
+    }
+    out
+}
+
+/// Fast proxy for the alternation: shrinks the candidate region to 8×8 and compares the parities.
+fn fast_cell_score(gray: &Image, ox: f64, oy: f64, s: f64) -> f64 {
+    let (x0, y0) = (ox as isize, oy as isize);
+    let x1 = round_even(ox + 8.0 * s) as isize;
+    let y1 = round_even(oy + 8.0 * s) as isize;
+    if x0 < 0 || y0 < 0 || x1 > gray.width as isize || y1 > gray.height as isize || x1 - x0 < 8 || y1 - y0 < 8 {
+        return -1.0;
+    }
+    let crop = gray.crop(x0 as usize, y0 as usize, x1 as usize, y1 as usize);
+    let cells = resize_area(&crop, 8, 8);
+    let mut groups: [Vec<f64>; 2] = [Vec::with_capacity(32), Vec::with_capacity(32)];
+    for r in 0..8 {
+        for f in 0..8 {
+            groups[(r + f) % 2].push(f64::from(cells.at(f, r, 0)));
+        }
+    }
+    let (ma, sa) = mean_std(&groups[0]);
+    let (mb, sb) = mean_std(&groups[1]);
+    (ma - mb).abs() / (sa + sb + 1.0)
+}
+
+/// Locates the board in a busy scene and returns the grid in image coordinates.
+///
+/// 1. Coarse: checkerboard matched filter over the color map → square size and position.
+/// 2. Fine: maximizes the alternation proxy over origin and square size.
+pub fn locate(img: &Image) -> Option<Grid> {
+    let (h0, w0) = (img.height, img.width);
+    let f = (round_even(h0.max(w0) as f64 / WORK_PX) as usize).max(1);
+    let small = resize_area(img, (w0 / f).max(8), (h0 / f).max(8));
+    let gray = to_gray(&small);
+    let (w, h) = (small.width, small.height);
+
+    // Step 1: coarse location.
+    let (ca, cb) = two_square_colors(&small);
+    let m = color_class_map(&small, &ca, &cb);
+    let mut coarse: Option<(f64, usize, usize, usize)> = None;
+    for s in 3..=(h.min(w) / 8) {
+        let resp = checker_response(&m, w, h, s);
+        let integ = integral(&resp, w, h);
+        let win = 8 * s;
+        let (wy, wx) = (win.min(h), win.min(w));
+        let (step_y, step_x) = ((wy / 10).max(1), (wx / 10).max(1));
+        for y in (0..=h - wy).step_by(step_y) {
+            for x in (0..=w - wx).step_by(step_x) {
+                let total =
+                    integ[(y + wy) * (w + 1) + x + wx] - integ[y * (w + 1) + x + wx] - integ[(y + wy) * (w + 1) + x]
+                        + integ[y * (w + 1) + x];
+                let density = total / (wy * wx) as f64;
+                if coarse.is_none_or(|c| density > c.0) {
+                    coarse = Some((density, s, x, y));
+                }
+            }
+        }
+    }
+    let (_, cell, cx, cy) = coarse?;
+
+    // Step 2: fine adjustment (s from 0.8 to 1.2 times the square, in 0.5 steps, like np.arange).
+    let start = cell as f64 * 0.8;
+    let stop = cell as f64 * 1.2 + 0.5;
+    let steps = ((stop - start) / 0.5).ceil() as usize;
+    let margin = cell;
+    let mut best: Option<(f64, usize, usize, f64)> = None;
+    for k in 0..steps {
+        let s = start + k as f64 * 0.5;
+        for ox in cx.saturating_sub(margin)..=cx + margin {
+            for oy in cy.saturating_sub(margin)..=cy + margin {
+                let v = fast_cell_score(&gray, ox as f64, oy as f64, s);
+                if v > 0.0 && best.is_none_or(|b| v > b.0) {
+                    best = Some((v, ox, oy, s));
+                }
+            }
+        }
+    }
+    let (_, ox, oy, s) = best?;
+
+    let line = |o: usize, i: usize, max: usize| (round_even((o as f64 + i as f64 * s) * f as f64) as usize).min(max);
+    let h_lines = std::array::from_fn(|i| line(oy, i, h0));
+    let v_lines = std::array::from_fn(|i| line(ox, i, w0));
+    Some((h_lines, v_lines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Synthetic 8×8 board with `cell` px squares, offset by `off` px on a gray background.
+    fn synthetic(cell: usize, off: usize, size: usize) -> Image {
+        let mut img = Image::new(size, size, 3);
+        for y in 0..size {
+            for x in 0..size {
+                let v = if y >= off && x >= off && y < off + 8 * cell && x < off + 8 * cell {
+                    if ((y - off) / cell + (x - off) / cell).is_multiple_of(2) { 230 } else { 90 }
+                } else {
+                    160
+                };
+                for c in 0..3 {
+                    img.data[(y * size + x) * 3 + c] = v;
+                }
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn checker_score_separates_board_from_noise() {
+        let img = to_gray(&synthetic(20, 0, 160));
+        let good: Grid = (std::array::from_fn(|i| i * 20), std::array::from_fn(|i| i * 20));
+        let shifted: Grid = (std::array::from_fn(|i| 5 + i * 19), std::array::from_fn(|i| 5 + i * 19));
+        assert!(checker_score(&img, &good) > 10.0);
+        assert!(checker_score(&img, &good) > checker_score(&img, &shifted));
+    }
+
+    #[test]
+    fn locate_finds_an_offset_board() {
+        let img = synthetic(20, 40, 260);
+        let (h, v) = locate(&img).expect("board");
+        for i in 0..9 {
+            assert!((h[i] as isize - (40 + 20 * i) as isize).abs() <= 3, "{h:?}");
+            assert!((v[i] as isize - (40 + 20 * i) as isize).abs() <= 3, "{v:?}");
+        }
+    }
+}
+}
+mod fen {
+//! FEN generation (port of `fen_generator.py`).
+
+/// The FEN fields other than piece placement: side to move, castling, en passant and counters.
+#[derive(Clone, Debug)]
+pub struct FenFields {
+    /// Side to move: `"w"` (White) or `"b"` (Black).
+    pub active_color: String,
+    /// Castling rights (`"KQkq"`, `"Kq"`, `"-"`...).
+    pub castling: String,
+    /// En passant square (`"e3"`) or `"-"`.
+    pub en_passant: String,
+    /// Halfmoves since the last capture or pawn move.
+    pub halfmove: u32,
+    /// Fullmove number.
+    pub fullmove: u32,
+}
+
+impl Default for FenFields {
+    fn default() -> Self {
+        Self { active_color: "w".into(), castling: "-".into(), en_passant: "-".into(), halfmove: 0, fullmove: 1 }
+    }
+}
+
+/// Builds the piece-placement field of the FEN from the 64 squares, a8 to h1.
+///
+/// `None` is an empty square. Example output: `rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR`.
+///
+/// # Panics
+///
+/// If `squares` does not have exactly 64 entries.
+pub fn position(squares: &[Option<char>]) -> String {
+    assert_eq!(squares.len(), 64, "64 squares are required");
+    let mut rows = Vec::with_capacity(8);
+    for rank in squares.chunks(8) {
+        let mut row = String::new();
+        let mut empty = 0;
+        for sq in rank {
+            match sq {
+                None => empty += 1,
+                Some(p) => {
+                    if empty > 0 {
+                        row.push_str(&empty.to_string());
+                        empty = 0;
+                    }
+                    row.push(*p);
+                }
+            }
+        }
+        if empty > 0 {
+            row.push_str(&empty.to_string());
+        }
+        rows.push(row);
+    }
+    rows.join("/")
+}
+
+/// The complete FEN: placement, side to move, castling, en passant and counters.
+pub fn full(squares: &[Option<char>], fields: &FenFields) -> String {
+    format!(
+        "{} {} {} {} {} {}",
+        position(squares),
+        fields.active_color,
+        fields.castling,
+        fields.en_passant,
+        fields.halfmove,
+        fields.fullmove
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_position() {
+        let mut sq = vec![None; 64];
+        for (i, p) in "rnbqkbnr".chars().enumerate() {
+            sq[i] = Some(p);
+            sq[56 + i] = Some(p.to_ascii_uppercase());
+            sq[8 + i] = Some('p');
+            sq[48 + i] = Some('P');
+        }
+        assert_eq!(full(&sq, &FenFields::default()), "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1");
+    }
+}
+}
+mod imaging {
+//! Image primitives: grayscale, cropping and resizing.
+//!
+//! Reproduces, in pure Rust, the OpenCV operations that the Python ChessTal uses:
+//! - `cvtColor(BGR2GRAY)` → [`to_gray`]
+//! - `resize(INTER_AREA)` → [`resize_area`] (area average, for SHRINKING)
+//! - `resize(INTER_LANCZOS4)` → [`resize_lanczos4`] (8-sample window, for ENLARGING)
+//!
+//! The formulas follow OpenCV (same coordinate mapping, same weights and final
+//! rounding to the nearest integer), so that squares reach the CNN as they did in
+//! training.
+
+/// An image with `channels` 8-bit channels, stored row by row (row-major).
+#[derive(Clone, Debug)]
+pub struct Image {
+    /// Width in pixels.
+    pub width: usize,
+    /// Height in pixels.
+    pub height: usize,
+    /// Channels per pixel (1 = gray, 3 = color).
+    pub channels: usize,
+    /// The pixels, `height * width * channels` bytes.
+    pub data: Vec<u8>,
+}
+
+impl Image {
+    /// Creates an image filled with zeros.
+    pub fn new(width: usize, height: usize, channels: usize) -> Self {
+        Self { width, height, channels, data: vec![0; width * height * channels] }
+    }
+
+    /// Converts an image from the `image` crate to 3-channel RGB (alpha is dropped,
+    /// as `cv2.imread` does).
+    pub fn from_dynamic(img: &image::DynamicImage) -> Self {
+        let rgb = img.to_rgb8();
+        let (w, h) = rgb.dimensions();
+        Self { width: w as usize, height: h as usize, channels: 3, data: rgb.into_raw() }
+    }
+
+    /// The value of channel `c` at pixel (x, y).
+    #[inline]
+    pub fn at(&self, x: usize, y: usize, c: usize) -> u8 {
+        self.data[(y * self.width + x) * self.channels + c]
+    }
+
+    /// Crops the rectangle [x1, x2) × [y1, y2). The far bounds are clamped to the image.
+    pub fn crop(&self, x1: usize, y1: usize, x2: usize, y2: usize) -> Self {
+        let x2 = x2.min(self.width);
+        let y2 = y2.min(self.height);
+        let (w, h) = (x2.saturating_sub(x1), y2.saturating_sub(y1));
+        let mut out = Self::new(w, h, self.channels);
+        let row = w * self.channels;
+        for y in 0..h {
+            let src = ((y1 + y) * self.width + x1) * self.channels;
+            out.data[y * row..(y + 1) * row].copy_from_slice(&self.data[src..src + row]);
+        }
+        out
+    }
+}
+
+/// Converts RGB to gray with the OpenCV weights (0.299 R + 0.587 G + 0.114 B).
+pub fn to_gray(img: &Image) -> Image {
+    if img.channels == 1 {
+        return img.clone();
+    }
+    let mut out = Image::new(img.width, img.height, 1);
+    for (dst, px) in out.data.iter_mut().zip(img.data.chunks_exact(img.channels)) {
+        // Same fixed-point arithmetic as OpenCV (14 bits): R*4899 + G*9617 + B*1868.
+        let v = u32::from(px[0]) * 4899 + u32::from(px[1]) * 9617 + u32::from(px[2]) * 1868;
+        *dst = ((v + (1 << 13)) >> 14) as u8;
+    }
+    out
+}
+
+/// Rounds like Python 3 and `cvRound`: half to the nearest even number.
+#[inline]
+pub fn round_even(x: f64) -> f64 {
+    x.round_ties_even()
+}
+
+/// Converts to u8 like OpenCV's `saturate_cast<uchar>`.
+#[inline]
+fn saturate_u8(x: f64) -> u8 {
+    round_even(x).clamp(0.0, 255.0) as u8
+}
+
+/// Weights for one dimension: for each output pixel, the list of (source index, weight).
+type Taps = Vec<Vec<(usize, f64)>>;
+
+/// Applies separable weights: first horizontally, then vertically (like OpenCV).
+fn resample(img: &Image, new_w: usize, new_h: usize, xtaps: &Taps, ytaps: &Taps) -> Image {
+    let c = img.channels;
+    // Horizontal pass: original height × new width, in floating point.
+    let mut tmp = vec![0.0f64; img.height * new_w * c];
+    for y in 0..img.height {
+        let src_row = &img.data[y * img.width * c..(y + 1) * img.width * c];
+        for (x, taps) in xtaps.iter().enumerate() {
+            for ch in 0..c {
+                let mut acc = 0.0;
+                for &(sx, w) in taps {
+                    acc += f64::from(src_row[sx * c + ch]) * w;
+                }
+                tmp[(y * new_w + x) * c + ch] = acc;
+            }
+        }
+    }
+    // Vertical pass, rounding only at the end.
+    let mut out = Image::new(new_w, new_h, c);
+    for (y, taps) in ytaps.iter().enumerate() {
+        for x in 0..new_w {
+            for ch in 0..c {
+                let mut acc = 0.0;
+                for &(sy, w) in taps {
+                    acc += tmp[(sy * new_w + x) * c + ch] * w;
+                }
+                out.data[(y * new_w + x) * c + ch] = saturate_u8(acc);
+            }
+        }
+    }
+    out
+}
+
+/// INTER_AREA weights to shrink `src` pixels to `dst` (each output = average of the covered area).
+fn area_taps(src: usize, dst: usize) -> Taps {
+    let scale = src as f64 / dst as f64;
+    (0..dst)
+        .map(|dx| {
+            let fsx1 = dx as f64 * scale;
+            let fsx2 = fsx1 + scale;
+            let cell = scale.min(src as f64 - fsx1);
+            let sx1 = fsx1.ceil() as usize;
+            let sx2 = (fsx2.floor() as usize).min(src);
+            let mut taps = Vec::new();
+            if sx1 as f64 - fsx1 > 1e-3 {
+                taps.push((sx1 - 1, (sx1 as f64 - fsx1) / cell));
+            }
+            for sx in sx1..sx2 {
+                taps.push((sx, 1.0 / cell));
+            }
+            if fsx2 - sx2 as f64 > 1e-3 && sx2 < src {
+                taps.push((sx2, ((fsx2 - sx2 as f64).min(1.0)).min(cell) / cell));
+            }
+            taps
+        })
+        .collect()
+}
+
+/// Resizes by area average (INTER_AREA). Use it only to SHRINK an image.
+pub fn resize_area(img: &Image, new_w: usize, new_h: usize) -> Image {
+    let xt = area_taps(img.width, new_w);
+    let yt = area_taps(img.height, new_h);
+    resample(img, new_w, new_h, &xt, &yt)
+}
+
+/// `sinc(t) * sinc(t / 4)`: the Lanczos kernel with a = 4.
+fn lanczos4(t: f64) -> f64 {
+    if t.abs() < 1e-12 {
+        return 1.0;
+    }
+    let pt = std::f64::consts::PI * t;
+    (pt.sin() / pt) * ((pt / 4.0).sin() / (pt / 4.0))
+}
+
+/// INTER_LANCZOS4 weights: 8 samples around the point, without widening the window.
+fn lanczos4_taps(src: usize, dst: usize) -> Taps {
+    let scale = src as f64 / dst as f64;
+    (0..dst)
+        .map(|dx| {
+            let fx = (dx as f64 + 0.5) * scale - 0.5;
+            let sx = fx.floor();
+            let frac = fx - sx;
+            if frac < f64::from(f32::EPSILON) {
+                // Lands exactly on a source pixel: copy it.
+                let i = (sx as isize).clamp(0, src as isize - 1) as usize;
+                return vec![(i, 1.0)];
+            }
+            let mut taps: Vec<(usize, f64)> = (0..8)
+                .map(|i| {
+                    let idx = (sx as isize - 3 + i).clamp(0, src as isize - 1) as usize;
+                    (idx, lanczos4(frac + 3.0 - i as f64))
+                })
+                .collect();
+            let sum: f64 = taps.iter().map(|t| t.1).sum();
+            for t in &mut taps {
+                t.1 /= sum;
+            }
+            taps
+        })
+        .collect()
+}
+
+/// Resizes with 8-sample Lanczos (INTER_LANCZOS4). Best for ENLARGING.
+pub fn resize_lanczos4(img: &Image, new_w: usize, new_h: usize) -> Image {
+    let xt = lanczos4_taps(img.width, new_w);
+    let yt = lanczos4_taps(img.height, new_h);
+    resample(img, new_w, new_h, &xt, &yt)
+}
+
+/// Median like `numpy.median` (average of the middle two when the count is even).
+pub fn median(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    values.sort_by(f64::total_cmp);
+    let n = values.len();
+    if n % 2 == 1 { values[n / 2] } else { (values[n / 2 - 1] + values[n / 2]) / 2.0 }
+}
+
+/// Mean and population standard deviation (like `numpy.mean` / `numpy.std`).
+pub fn mean_std(values: &[f64]) -> (f64, f64) {
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let var = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
+    (mean, var.sqrt())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_halving_is_the_mean_of_each_block() {
+        let mut img = Image::new(4, 2, 1);
+        img.data = vec![0, 10, 20, 30, 40, 50, 60, 70];
+        let out = resize_area(&img, 2, 1);
+        assert_eq!(out.data, vec![25, 45]);
+    }
+
+    #[test]
+    fn gray_matches_opencv_weights() {
+        let img = Image { width: 1, height: 1, channels: 3, data: vec![255, 0, 0] };
+        assert_eq!(to_gray(&img).data, vec![76]);
+    }
+
+    #[test]
+    fn lanczos_keeps_a_flat_image_flat() {
+        let img = Image { width: 3, height: 3, channels: 1, data: vec![100; 9] };
+        let out = resize_lanczos4(&img, 7, 7);
+        assert!(out.data.iter().all(|&v| v == 100));
+    }
+
+    #[test]
+    fn median_even_averages_the_middle() {
+        assert_eq!(median(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
+    }
+}
+}
+mod recognizer {
+//! Piece recognizer: the ChessTal CNN running on tract (a pure-Rust ONNX engine).
+//!
+//! The model (`models/modelo_cnn.onnx`) and the class list are embedded in the
+//! executable, so there is no extra file to ship.
+
+use tract_onnx::prelude::*;
+
+use crate::imaging::{Image, resize_area, resize_lanczos4};
+
+/// ONNX model exported by `train/export_onnx.py` in the Python ChessTal.
+static MODEL_BYTES: &[u8] = include_bytes!("../models/modelo_cnn.onnx");
+/// Class names, in the order of the model outputs.
+static CLASSES_JSON: &str = include_str!("../models/classes_cnn.json");
+
+/// Side (px) of the square image the CNN takes.
+pub const IMG_SIZE: usize = 64;
+
+/// Fixed size of each batch the model takes. The `Reshape` in the exported model does not
+/// accept a symbolic batch size in tract, so incomplete batches are padded with zeros.
+/// Small batches can run in parallel, one per core: the 64 squares of a board become
+/// 8 batches of 8.
+pub const BATCH: usize = 8;
+
+type Plan = Arc<TypedRunnableModel>;
+
+/// An error while loading or running the model.
+#[derive(Debug)]
+pub struct RecognizerError(pub String);
+
+impl std::fmt::Display for RecognizerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "recognizer: {}", self.0)
+    }
+}
+
+impl std::error::Error for RecognizerError {}
+
+impl From<TractError> for RecognizerError {
+    fn from(e: TractError) -> Self {
+        Self(format!("{e:#}"))
+    }
+}
+
+/// The CNN, loaded and ready to classify squares. Load it once and reuse it.
+pub struct PieceRecognizer {
+    plan: Plan,
+    classes: Vec<String>,
+    threads: usize,
+}
+
+/// Converts a class name (dataset folder) to its FEN character (`None` = empty square).
+pub fn class_to_fen(class: &str) -> Option<char> {
+    let mut it = class.chars();
+    let (color, piece) = (it.next()?, it.next()?);
+    if it.next().is_some() || !matches!(color, 'w' | 'b') || !"pnbrqk".contains(piece) {
+        return None; // "empty" and any unexpected name become an empty square
+    }
+    Some(if color == 'w' { piece.to_ascii_uppercase() } else { piece })
+}
+
+impl PieceRecognizer {
+    /// Loads the embedded model, using every processor core for inference.
+    pub fn new() -> Result<Self, RecognizerError> {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        Self::with_threads(threads)
+    }
+
+    /// Loads the embedded model with `threads` cores for inference (1 = no parallelism).
+    ///
+    /// Threads are created per call (scoped), with no global pool, so they do not interfere
+    /// with rayon or any other threads of the caller.
+    pub fn with_threads(threads: usize) -> Result<Self, RecognizerError> {
+        let threads = threads.max(1);
+        let classes: Vec<String> =
+            serde_json::from_str(CLASSES_JSON).map_err(|e| RecognizerError(format!("classes_cnn.json: {e}")))?;
+        let model = tract_onnx::onnx().model_for_read(&mut std::io::Cursor::new(MODEL_BYTES))?;
+        // Fixed batch of 64×64 grayscale squares.
+        let plan = model
+            .with_input_fact(0, f32::fact([BATCH, IMG_SIZE, IMG_SIZE, 1]).into())?
+            .into_optimized()?
+            .into_runnable()?;
+        Ok(Self { plan, classes, threads })
+    }
+
+    /// The model classes, in output order.
+    pub fn classes(&self) -> &[String] {
+        &self.classes
+    }
+
+    /// Prepares a grayscale square: 64×64 (area when shrinking, Lanczos when enlarging), values from 0 to 1.
+    pub fn preprocess(square: &Image, out: &mut Vec<f32>) {
+        let resized = if square.width == 0 || square.height == 0 {
+            Image::new(IMG_SIZE, IMG_SIZE, 1)
+        } else if square.width >= IMG_SIZE && square.height >= IMG_SIZE {
+            resize_area(square, IMG_SIZE, IMG_SIZE)
+        } else {
+            resize_lanczos4(square, IMG_SIZE, IMG_SIZE)
+        };
+        out.extend(resized.data.iter().map(|&v| f32::from(v) / 255.0));
+    }
+
+    /// Classifies squares and preserves the CNN's per-square top-class probability and margin.
+    pub fn classify_indices_with_confidence(
+        &self, squares: &[Image]
+    ) -> Result<Vec<(usize, f32, f32)>, RecognizerError> {
+        if squares.is_empty() { return Ok(Vec::new()); }
+        let chunks: Vec<&[Image]> = squares.chunks(BATCH).collect();
+        if self.threads == 1 || chunks.len() == 1 {
+            let mut result = Vec::with_capacity(squares.len());
+            for chunk in chunks {
+                result.extend(self.run_batch_with_confidence(chunk)?);
+            }
+            return Ok(result);
+        }
+        let per_thread = chunks.len().div_ceil(self.threads);
+        let parts: Vec<Result<Vec<(usize, f32, f32)>, RecognizerError>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = chunks.chunks(per_thread).map(|group| {
+                scope.spawn(move || {
+                    let mut out = Vec::new();
+                    for chunk in group { out.extend(self.run_batch_with_confidence(chunk)?); }
+                    Ok(out)
+                })
+            }).collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| {
+                Err(RecognizerError("inference thread panicked".into()))
+            })).collect()
+        });
+        let mut result = Vec::with_capacity(squares.len());
+        for part in parts { result.extend(part?); }
+        Ok(result)
+    }
+
+    /// Compatibility API for callers that only need class indices.
+    pub fn classify_indices(&self, squares: &[Image]) -> Result<Vec<usize>, RecognizerError> {
+        Ok(self.classify_indices_with_confidence(squares)?.into_iter()
+            .map(|(index, _, _)| index).collect())
+    }
+
+    /// Runs one fixed batch and returns (class index, top probability, top-two margin).
+    fn run_batch_with_confidence(
+        &self, squares: &[Image]
+    ) -> Result<Vec<(usize, f32, f32)>, RecognizerError> {
+        let mut data = Vec::with_capacity(BATCH * IMG_SIZE * IMG_SIZE);
+        for sq in squares { Self::preprocess(sq, &mut data); }
+        data.resize(BATCH * IMG_SIZE * IMG_SIZE, 0.0);
+        let input = Tensor::from_shape(&[BATCH, IMG_SIZE, IMG_SIZE, 1], &data)?;
+        let out = self.plan.run(tvec!(input.into_tvalue()))?;
+        let probs = out[0].to_plain_array_view::<f32>()?;
+        let mut result = Vec::with_capacity(squares.len());
+        for row in probs.outer_iter().take(squares.len()) {
+            let (mut best_index, mut best, mut second) = (0usize, f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for (index, score) in row.iter().copied().enumerate() {
+                if !score.is_finite() { continue; }
+                if score > best {
+                    second = best;
+                    best = score;
+                    best_index = index;
+                } else if score > second {
+                    second = score;
+                }
+            }
+            if !best.is_finite() || !second.is_finite() {
+                return Err(RecognizerError("CNN returned fewer than two finite class scores".into()));
+            }
+            result.push((best_index, best.clamp(0.0, 1.0), (best - second).clamp(0.0, 1.0)));
+        }
+        Ok(result)
+    }
+
+    /// Classifies squares and returns the class name of each one (e.g. `"wq"`, `"empty"`).
+    pub fn classify_names(&self, squares: &[Image]) -> Result<Vec<&str>, RecognizerError> {
+        Ok(self.classify_indices(squares)?.into_iter().map(|i| self.classes[i].as_str()).collect())
+    }
+
+    /// Classifies the 64 squares (a8..h1), retaining CNN confidence and class margin.
+    pub fn classify_board_with_confidence(
+        &self, squares: &[Image]
+    ) -> Result<Vec<(Option<char>, f32, f32)>, RecognizerError> {
+        Ok(self.classify_indices_with_confidence(squares)?.into_iter()
+            .map(|(index, confidence, margin)| {
+                let class = self.classes.get(index).map(String::as_str).unwrap_or("empty");
+                (class_to_fen(class), confidence, margin)
+            }).collect())
+    }
+
+    /// Compatibility API for callers that only need FEN square classes.
+    pub fn classify_board(&self, squares: &[Image]) -> Result<Vec<Option<char>>, RecognizerError> {
+        Ok(self.classify_board_with_confidence(squares)?.into_iter()
+            .map(|(piece, _, _)| piece).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn class_names_map_to_fen() {
+        assert_eq!(class_to_fen("wq"), Some('Q'));
+        assert_eq!(class_to_fen("bn"), Some('n'));
+        assert_eq!(class_to_fen("empty"), None);
+    }
+
+    #[test]
+    fn model_loads_and_classifies_a_blank_square_as_empty() {
+        let rec = PieceRecognizer::new().expect("embedded model");
+        assert_eq!(rec.classes().len(), 13);
+        let blank = Image { width: 64, height: 64, channels: 1, data: vec![235; 64 * 64] };
+        assert_eq!(rec.classify_names(&[blank.clone()]).unwrap(), vec!["empty"]);
+        let classified = rec.classify_board_with_confidence(&[blank]).unwrap();
+        assert_eq!(classified[0].0, None);
+        assert!(classified[0].1.is_finite() && (0.0..=1.0).contains(&classified[0].1));
+        assert!(classified[0].2.is_finite() && (0.0..=1.0).contains(&classified[0].2));
+    }
+}
+}
+mod slicer {
+//! Detection of the 8×8 grid and cropping of the 64 squares (port of `slicer.py`).
+//!
+//! Two-level strategy:
+//! - **Level 1** (fast): fits a "comb" of 9 equidistant lines to the color-gradient
+//!   profile, assuming that the board fills almost the whole frame.
+//! - **Level 2** (fallback): if the color alternation ([`checker_score`]) shows that
+//!   Level 1 got it wrong, as is typical of screenshots with banners and text, [`locate`]
+//!   searches the scene for the board. Its result is used only if the score improves.
+
+use crate::board_finder::{Grid, checker_score, locate};
+use crate::imaging::{Image, resize_lanczos4, round_even, to_gray};
+
+/// Above this alternation score, Level 1 is trusted and Level 2 is not tried.
+const TRUST_SCORE: f64 = 1.0;
+
+/// Boards smaller than this (on the longest side) are enlarged with Lanczos before cropping.
+const MIN_BOARD_PX: usize = 640;
+
+/// Largest border fraction that Level 1 accepts on each side.
+const BORDER_FRAC: f64 = 0.08;
+
+/// Which level found the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// Gradient fit (cropped board).
+    Gradient,
+    /// Scene search (screenshot with a banner, text etc.).
+    SceneSearch,
+}
+
+/// The sliced board: the working image, the grid and the 64 grayscale squares.
+#[derive(Clone, Debug)]
+pub struct SlicedBoard {
+    /// The image (already enlarged, if it was small) on which the grid was measured.
+    pub image: Image,
+    /// The 9 horizontal and 9 vertical lines.
+    pub grid: Grid,
+    /// The level that found the grid.
+    pub level: Level,
+    /// Alternation score of the chosen grid.
+    pub score: f64,
+    /// The 64 grayscale squares, a8 to h1 (row by row, top to bottom).
+    pub squares: Vec<Image>,
+}
+
+/// 1D profile of color changes: `horizontal = true` measures horizontal lines (size h-1).
+fn color_gradient(gray: &Image, horizontal: bool) -> Vec<f64> {
+    let (w, h) = (gray.width, gray.height);
+    let mut profile = if horizontal { vec![0.0; h.saturating_sub(1)] } else { vec![0.0; w.saturating_sub(1)] };
+    for y in 0..h {
+        for x in 0..w {
+            let v = f64::from(gray.at(x, y, 0));
+            if horizontal && y + 1 < h {
+                profile[y] += (f64::from(gray.at(x, y + 1, 0)) - v).abs();
+            } else if !horizontal && x + 1 < w {
+                profile[x] += (f64::from(gray.at(x + 1, y, 0)) - v).abs();
+            }
+        }
+    }
+    let max = profile.iter().copied().fold(0.0, f64::max);
+    if max > 0.0 {
+        profile.iter_mut().for_each(|p| *p /= max);
+    }
+    profile
+}
+
+/// Fits 9 equidistant lines to the profile peaks, searching for the edges (a, b).
+fn fit_grid_lines(profile: &[f64], dim: usize) -> Option<[usize; 9]> {
+    let len = profile.len();
+    if len < 16 {
+        return None;
+    }
+    let margin = (round_even(BORDER_FRAC * dim as f64) as usize).max(1);
+    let mut best: Option<(f64, [usize; 9])> = None;
+    for a in 0..=margin {
+        for b in dim.saturating_sub(margin)..=dim {
+            let s = (b as f64 - a as f64) / 8.0;
+            if s < 2.0 {
+                continue;
+            }
+            let pos: [isize; 9] = std::array::from_fn(|i| round_even(a as f64 + i as f64 * s) as isize);
+            let score: f64 = pos.iter().filter(|&&p| p >= 0 && (p as usize) < len).map(|&p| profile[p as usize]).sum();
+            if best.is_none_or(|b| score > b.0) {
+                best = Some((score, pos.map(|p| p.clamp(0, dim as isize) as usize)));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Uniform division into 8 parts (fallback when the fit fails).
+fn uniform(dim: usize) -> [usize; 9] {
+    std::array::from_fn(|i| round_even(i as f64 * dim as f64 / 8.0) as usize)
+}
+
+/// The Level 1 grid.
+fn grid_by_gradient(gray: &Image) -> Grid {
+    let h = fit_grid_lines(&color_gradient(gray, true), gray.height).unwrap_or_else(|| uniform(gray.height));
+    let v = fit_grid_lines(&color_gradient(gray, false), gray.width).unwrap_or_else(|| uniform(gray.width));
+    (h, v)
+}
+
+/// Chooses the grid with the two-level strategy.
+pub fn detect_grid(img: &Image, gray: &Image) -> (Grid, Level, f64) {
+    let grid = grid_by_gradient(gray);
+    let score = checker_score(gray, &grid);
+    if score >= TRUST_SCORE {
+        return (grid, Level::Gradient, score);
+    }
+    if let Some(refined) = locate(img) {
+        let score2 = checker_score(gray, &refined);
+        if score2 > score {
+            return (refined, Level::SceneSearch, score2);
+        }
+    }
+    (grid, Level::Gradient, score)
+}
+
+/// Enlarges (Lanczos) images whose longest side is below [`MIN_BOARD_PX`].
+fn upscale_if_small(img: &Image) -> Image {
+    let longest = img.width.max(img.height);
+    if longest >= MIN_BOARD_PX {
+        return img.clone();
+    }
+    let scale = MIN_BOARD_PX as f64 / longest as f64;
+    let w = round_even(img.width as f64 * scale) as usize;
+    let h = round_even(img.height as f64 * scale) as usize;
+    resize_lanczos4(img, w, h)
+}
+
+/// Finds the grid and crops the 64 squares of an RGB image.
+pub fn slice_board(img: &Image) -> SlicedBoard {
+    let image = upscale_if_small(img);
+    let gray = to_gray(&image);
+    let (grid, level, score) = detect_grid(&image, &gray);
+    let (h, v) = &grid;
+    let mut squares = Vec::with_capacity(64);
+    for r in 0..8 {
+        for f in 0..8 {
+            squares.push(gray.crop(v[f], h[r], v[f + 1], h[r + 1]));
+        }
+    }
+    SlicedBoard { image, grid, level, score, squares }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gradient_fit_finds_a_full_frame_board() {
+        // An 8×8 board with 80 px squares filling the whole frame (640 px).
+        let mut img = Image::new(640, 640, 3);
+        for y in 0..640 {
+            for x in 0..640 {
+                let v = if (y / 80 + x / 80) % 2 == 0 { 220 } else { 70 };
+                for c in 0..3 {
+                    img.data[(y * 640 + x) * 3 + c] = v;
+                }
+            }
+        }
+        let board = slice_board(&img);
+        assert_eq!(board.level, Level::Gradient);
+        assert_eq!(board.squares.len(), 64);
+        // The equidistant comb (same algorithm as in Python) finds the dividers within ±2 px.
+        for i in 1..8 {
+            assert!((board.grid.0[i] as isize - (80 * i) as isize).abs() <= 2, "{:?}", board.grid);
+        }
+    }
+}
+}
 mod chesstal {
     pub use crate::board_finder::Grid;
     pub use crate::fen::FenFields;
