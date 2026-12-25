@@ -2784,9 +2784,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
                                 if (!serviceAlive ||
                                     requestEpoch != verificationEpoch.get() ||
                                     requestId != chessTalVerificationSequence.get() ||
-                                    pendingSync ||
-                                    !gameTracker.position.board.contentEquals(expectedBoard)
+                                    pendingSync
                                 ) return@post
+                                if (!gameTracker.position.board.contentEquals(expectedBoard)) {
+                                    // The proposal may not have been committed yet, or a newer
+                                    // board may already own state. Never apply this stale result.
+                                    if (lastScheduledChessTalSignature == signature) {
+                                        lastScheduledChessTalSignature = null
+                                    }
+                                    return@post
+                                }
 
                                 when {
                                     confirmed -> Log.d(
