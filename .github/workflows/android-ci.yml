@@ -65,13 +65,13 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4.0.4
         with:
-          packages: platform-tools
+          accept-android-sdk-licenses: false
 
       - name: Install Rust and Android targets
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "ndk;27.2.12479018"
+          android sdk install platform-tools ndk/27.2.12479018
           NDK_PATH="$ANDROID_HOME/ndk/27.2.12479018"
           {
             echo "ANDROID_NDK_HOME=$NDK_PATH"
