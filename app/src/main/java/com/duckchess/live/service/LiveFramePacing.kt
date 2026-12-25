@@ -65,6 +65,24 @@ internal object LiveFramePacing {
 
     fun isRedrawDue(nowMs: Long, lastRecognitionMs: Long, lastRedrawMs: Long): Boolean =
         nowMs - lastRecognitionMs >= STALLED_REDRAW_MS && nowMs - lastRedrawMs >= STALLED_REDRAW_MS
+
+    fun shouldReattachCaptureSurface(
+        serviceAlive: Boolean,
+        hasValidBoardSync: Boolean,
+        pendingSync: Boolean,
+        screenInteractive: Boolean,
+        mainActivityVisible: Boolean,
+        latestFrameSequence: Long,
+        latestFrameAgeMs: Long,
+        nowMs: Long,
+        lastReattachMs: Long,
+        minimumFrameAgeMs: Long = 120L,
+        cooldownMs: Long = 500L
+    ): Boolean =
+        serviceAlive && hasValidBoardSync && !pendingSync &&
+            screenInteractive && !mainActivityVisible &&
+            latestFrameSequence > 0L && latestFrameAgeMs >= minimumFrameAgeMs &&
+            (lastReattachMs <= 0L || nowMs - lastReattachMs >= cooldownMs)
 }
 
 internal object LiveOverlayMaskPolicy {
