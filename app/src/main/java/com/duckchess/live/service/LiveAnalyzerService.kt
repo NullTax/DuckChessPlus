@@ -339,6 +339,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var lastLiveRecognitionMs = 0L
     private var adaptiveRecognitionUntilMs = 0L
     private var lastFollowUpNudgeMs = 0L
+    private var lastCaptureSurfaceReattachMs = 0L
     private var lastProcessedLiveFrameSequence = 0L
     private var needsFollowUpCheck = false
     @Volatile private var unclearProtectionActive = false
@@ -1823,6 +1824,41 @@ class LiveAnalyzerService : Service(), SettingsListener {
      * Unclear Protection uses Rust-owned state and an eight-second hard verification window.
      * A timeout pauses re-arming until a clear trusted frame is observed; the user setting stays on.
      */
+
+    private fun scheduleFreshCaptureRecovery() {
+        val handler = captureHandler ?: return
+        handler.removeCallbacks(captureSurfaceRecoveryRunnable)
+        handler.postDelayed(captureSurfaceRecoveryRunnable, 120L)
+    }
+
+    private val captureSurfaceRecoveryRunnable = Runnable {
+        val now = System.currentTimeMillis()
+        val latestAge = now - latestFrameTimestampMs
+        if (!serviceAlive || !hasValidBoardSync || pendingSync ||
+            !isScreenUnlockedAndInteractive() || LiveStateRepository.isMainActivityVisible ||
+            latestFrameSequence <= 0L || latestAge < 120L ||
+            now - lastCaptureSurfaceReattachMs < 500L
+        ) return@Runnable
+
+        val display = virtualDisplay ?: return@Runnable
+        val reader = imageReader ?: return@Runnable
+        val surface = reader.surface
+        if (!surface.isValid || reader !== imageReader) return@Runnable
+
+        // Reattach only the existing valid ImageReader surface. Do not tear down the
+        // MediaProjection, VirtualDisplay, or ImageReader, and debounce recovery attempts.
+        lastCaptureSurfaceReattachMs = now
+        try {
+            display.setSurface(surface)
+            Log.i(
+                "DuckChessLive",
+                "Capture recovery: reattached existing surface after ${latestAge}ms without a fresh frame"
+            )
+        } catch (error: Throwable) {
+            Log.w("DuckChessLive", "Capture surface reattach failed", error)
+        }
+    }
+
     private fun noteUnresolvedLiveObservation(nowMs: Long, reason: String): Boolean {
         // Unclear Protection is a board-recovery mode, never a generic screen-recovery mode.
         if (boardOcclusionSinceMs > 0L) return false
@@ -1873,7 +1909,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 }
             }
         }
-        if (liveReconciliationWatchdog.noteUnresolved(nowMs)) requestCompositorNudge()
+        if (liveReconciliationWatchdog.noteUnresolved(nowMs)) {
+            requestCompositorNudge()
+            scheduleFreshCaptureRecovery()
+        }
         if (!liveReconciliationWatchdog.shouldEscalate(nowMs)) return false
         val ageMs = liveReconciliationWatchdog.unresolvedAgeMs(nowMs)
         liveReconciliationWatchdog.reset()
