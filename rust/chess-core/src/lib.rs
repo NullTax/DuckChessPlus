@@ -2792,7 +2792,34 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateB
         if env.get_int_array_region(&pixels, 0, &mut raw[..expected]).is_err() {
             return std::ptr::null_mut();
         }
-        locate_board_rust(&raw[..expected], w, h)
+
+        // Predictive tracking: validate the previous geometry against this fresh frame
+        // before paying for a full multi-scale search. A failed validation always falls
+        // through to full detection; cached coordinates are never returned unchecked.
+        static TRACKED_BOARD: OnceLock<Mutex<Option<(usize, usize, usize, usize, usize, f32)>>> =
+            OnceLock::new();
+        let cache = TRACKED_BOARD.get_or_init(|| Mutex::new(None));
+        let mut tracked = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_w, cached_h, left, top, size, confidence)) = *tracked {
+            if cached_w == w && cached_h == h
+                && verify_cached_region_rust(&raw[..expected], w, h, left, top, size)
+            {
+                Some((left, top, size, confidence))
+            } else {
+                *tracked = None;
+                let found = locate_board_rust(&raw[..expected], w, h);
+                if let Some((x, y, side, score)) = found {
+                    *tracked = Some((w, h, x, y, side, score));
+                }
+                found
+            }
+        } else {
+            let found = locate_board_rust(&raw[..expected], w, h);
+            if let Some((x, y, side, score)) = found {
+                *tracked = Some((w, h, x, y, side, score));
+            }
+            found
+        }
     };
     let values:Vec<jint>=match result {
         Some((x,y,size,confidence))=>vec![x as jint,y as jint,size as jint,confidence.to_bits() as i32],
@@ -6625,3 +6652,76 @@ mod orientation_evidence_tests {
         ), Some(0.0));
     }
 }
+
+
+/// Build a per-square recovery mask. A set bit means that square needs fresh,
+/// localized recognition; high-confidence squares are deliberately left untouched.
+fn square_recovery_mask_rust(confidences: &[f32], margins: &[f32], masked: &[u8]) -> Option<u64> {
+    if confidences.len() != 64 || margins.len() != 64 || masked.len() != 64 {
+        return None;
+    }
+    let mut mask = 0u64;
+    for index in 0..64 {
+        let confidence = confidences[index];
+        let margin = margins[index];
+        if !confidence.is_finite() || !margin.is_finite() || !(0.0..=1.0).contains(&confidence)
+            || !(0.0..=1.0).contains(&margin) {
+            return None;
+        }
+        // Overlay-obscured squares and ambiguous classifications are always candidates.
+        if masked[index] != 0 || confidence < 0.72 || margin < 0.18 {
+            mask |= 1u64 << index;
+        }
+    }
+    Some(mask)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSquareRecoveryMask(
+    mut env: JNIEnv<'_>, _class: JClass,
+    confidences: JFloatArray, margins: JFloatArray, masked: JBooleanArray,
+) -> jlong {
+    if env.get_array_length(&confidences).unwrap_or(-1) != 64
+        || env.get_array_length(&margins).unwrap_or(-1) != 64
+        || env.get_array_length(&masked).unwrap_or(-1) != 64 {
+        return 0;
+    }
+    let mut confidence_values = [0.0f32; 64];
+    let mut margin_values = [0.0f32; 64];
+    let mut masked_values = [0u8; 64];
+    if env.get_float_array_region(&confidences, 0, &mut confidence_values).is_err()
+        || env.get_float_array_region(&margins, 0, &mut margin_values).is_err()
+        || env.get_boolean_array_region(&masked, 0, &mut masked_values).is_err() {
+        return 0;
+    }
+    square_recovery_mask_rust(&confidence_values, &margin_values, &masked_values)
+        .map(|value| value as jlong)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod square_recovery_mask_tests {
+    use super::*;
+
+    #[test]
+    fn only_ambiguous_or_masked_squares_are_selected() {
+        let mut confidence = [0.95f32; 64];
+        let margin = [0.40f32; 64];
+        let mut masked = [0u8; 64];
+        confidence[7] = 0.5;
+        masked[19] = 1;
+        assert_eq!(
+            square_recovery_mask_rust(&confidence, &margin, &masked),
+            Some((1u64 << 7) | (1u64 << 19))
+        );
+    }
+
+    #[test]
+    fn rejects_non_finite_confidence() {
+        let confidence = [0.95f32; 64];
+        let mut margin = [0.4f32; 64];
+        margin[3] = f32::NAN;
+        assert_eq!(square_recovery_mask_rust(&confidence, &margin, &[0u8; 64]), None);
+    }
+}
+
