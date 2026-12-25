@@ -9,6 +9,40 @@ import org.junit.Test
 
 class LiveFramePacingTest {
     @Test
+    fun forceSyncAlwaysProcessesCaptureCallbacksEvenDuringHudDragOrIdleGates() {
+        assertFalse(LiveFramePacing.shouldSkipCaptureCallback(
+            forceSyncPending = true,
+            hudDragging = true,
+            deepIdle = true,
+            boardOcclusionProbePending = true
+        ))
+        assertTrue(LiveFramePacing.shouldSkipCaptureCallback(
+            forceSyncPending = false,
+            hudDragging = true,
+            deepIdle = false,
+            boardOcclusionProbePending = false
+        ))
+        assertTrue(LiveFramePacing.shouldSkipCaptureCallback(
+            forceSyncPending = false,
+            hudDragging = false,
+            deepIdle = true,
+            boardOcclusionProbePending = false
+        ))
+        assertTrue(LiveFramePacing.shouldSkipCaptureCallback(
+            forceSyncPending = false,
+            hudDragging = false,
+            deepIdle = false,
+            boardOcclusionProbePending = true
+        ))
+        assertFalse(LiveFramePacing.shouldSkipCaptureCallback(
+            forceSyncPending = false,
+            hudDragging = false,
+            deepIdle = false,
+            boardOcclusionProbePending = false
+        ))
+    }
+
+    @Test
     fun deepIdleDecodesOnlyAtTheProbeIntervalAndImmediatelyWhenSyncIsPending() {
         assertTrue(LiveFramePacing.shouldDecodeFrame(false, false, 1_000L, 0L))
         assertFalse(LiveFramePacing.shouldDecodeFrame(false, false, 1_999L, 1_000L))

@@ -32,6 +32,14 @@ internal object LiveFramePacing {
         occlusionSinceMs > 0L && nowMs >= occlusionSinceMs &&
             nowMs - occlusionSinceMs >= BOARD_OCCLUSION_GRACE_MS
 
+    fun shouldSkipCaptureCallback(
+        forceSyncPending: Boolean,
+        hudDragging: Boolean,
+        deepIdle: Boolean,
+        boardOcclusionProbePending: Boolean
+    ): Boolean = !forceSyncPending &&
+        (hudDragging || deepIdle || boardOcclusionProbePending)
+
     fun shouldDecodeFrame(
         hasValidBoardSync: Boolean,
         pendingSync: Boolean,

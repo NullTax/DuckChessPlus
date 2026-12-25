@@ -11,7 +11,6 @@ import com.duckchess.live.model.NormalizedRect
 
 /** Window awareness and opt-in two-tap execution. Vision/Rust remain responsible for capture and verification. */
 class DuckChessAccessibilityService : AccessibilityService() {
-    @Volatile private var foregroundPackage: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
@@ -23,7 +22,6 @@ class DuckChessAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         when (event?.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                event.packageName?.toString()?.let { foregroundPackage = it }
                 AccessibilityWindowSignals.recordWindowChange()
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> AccessibilityWindowSignals.recordWindowChange()
@@ -41,17 +39,80 @@ class DuckChessAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun executeTwoTapMove(uci: String, board: NormalizedRect, orientation: String,
-        screenWidth: Int, screenHeight: Int, callback: (Boolean, String) -> Unit) {
-        val pkg = foregroundPackage.orEmpty().lowercase()
-        if (pkg.isBlank() || isBlockedTarget(pkg)) {
-            callback(false, "Auto Play blocked for this foreground app"); return
+    private data class ForegroundWindowSnapshot(
+        val packageName: String?,
+        val visibleText: String
+    )
+
+    private fun readActiveWindowSnapshot(): ForegroundWindowSnapshot {
+        val root = rootInActiveWindow ?: return ForegroundWindowSnapshot(null, "")
+        val text = StringBuilder(512)
+        fun collect(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 12 || text.length >= 12_000) return
+            node.text?.toString()?.let { text.append(' ').append(it) }
+            node.contentDescription?.toString()?.let { text.append(' ').append(it) }
+            for (index in 0 until minOf(node.childCount, 80)) {
+                collect(node.getChild(index), depth + 1)
+            }
+        }
+        collect(root, 0)
+        return ForegroundWindowSnapshot(root.packageName?.toString(), text.toString())
+    }
+
+    private fun executeTwoTapMove(
+        uci: String,
+        board: NormalizedRect,
+        orientation: String,
+        screenWidth: Int,
+        screenHeight: Int,
+        expectedGeneration: Long,
+        currentGeneration: () -> Long,
+        callback: (Boolean, String) -> Unit
+    ) {
+        if (currentGeneration() != expectedGeneration) {
+            callback(false, "Board changed before Auto Play could tap"); return
+        }
+        val initialWindow = readActiveWindowSnapshot()
+        val initialDecision = AutoPlayTargetPolicy.evaluate(
+            initialWindow.packageName, initialWindow.visibleText
+        )
+        if (!initialDecision.allowed) {
+            callback(false, "Auto Play blocked · ${AutoPlayTargetPolicy.describeBlocked(initialDecision)}")
+            return
         }
         val points = BoardTapGeometry.mapMove(uci, board, orientation, screenWidth, screenHeight)
         if (points == null) { callback(false, "Invalid move or board coordinates"); return }
+
+        // A board generation is checked immediately before each gesture.
+        if (currentGeneration() != expectedGeneration) {
+            callback(false, "Board changed before source tap"); return
+        }
         dispatchTap(points.first.x, points.first.y) { first ->
             if (!first) { callback(false, "Source tap was not dispatched"); return@dispatchTap }
             mainHandler.postDelayed({
+                if (currentGeneration() != expectedGeneration) {
+                    callback(false, "Board changed after source tap · destination tap cancelled")
+                    return@postDelayed
+                }
+                val destinationWindow = readActiveWindowSnapshot()
+                val destinationDecision = AutoPlayTargetPolicy.evaluate(
+                    destinationWindow.packageName, destinationWindow.visibleText
+                )
+                if (!destinationDecision.allowed ||
+                    destinationWindow.packageName != initialWindow.packageName
+                ) {
+                    val reason = if (!destinationDecision.allowed) {
+                        AutoPlayTargetPolicy.describeBlocked(destinationDecision)
+                    } else {
+                        "Foreground app changed between move taps"
+                    }
+                    callback(false, "Auto Play stopped · $reason")
+                    return@postDelayed
+                }
+                if (currentGeneration() != expectedGeneration) {
+                    callback(false, "Board changed before destination tap")
+                    return@postDelayed
+                }
                 dispatchTap(points.second.x, points.second.y) { second ->
                     callback(second, if (second) "Both move taps dispatched" else "Destination tap was not dispatched")
                 }
@@ -70,44 +131,26 @@ class DuckChessAccessibilityService : AccessibilityService() {
         if (!accepted) callback(false)
     }
 
-    private fun isExplicitBotGameContext(): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val text = StringBuilder(512)
-        fun collect(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 12 || text.length >= 12_000) return
-            node.text?.toString()?.let { text.append(' ').append(it.lowercase()) }
-            node.contentDescription?.toString()?.let { text.append(' ').append(it.lowercase()) }
-            for (index in 0 until minOf(node.childCount, 80)) {
-                collect(node.getChild(index), depth + 1)
-            }
-        }
-        collect(root, 0)
-        val visibleText = text.toString()
-        // Fail closed: a generic "Computer" menu item is not enough. The active
-        // accessibility tree must identify the opponent as a computer/bot.
-        return visibleText.contains("computer opponent") ||
-            visibleText.contains("bot opponent") ||
-            Regex("""opponent.{0,32}(computer|bot)|(computer|bot).{0,32}opponent""")
-                .containsMatchIn(visibleText) ||
-            Regex("""playing.{0,16}(against|vs\.?|versus).{0,12}(computer|bot)""")
-                .containsMatchIn(visibleText)
-    }
-
-    private fun isBlockedTarget(pkg: String): Boolean {
-        if (pkg == "com.duckchess.plus") return true
-        val supportedChessApp = pkg == "com.chess" || pkg == "org.lichess.mobileapp"
-        if (!supportedChessApp || !isExplicitBotGameContext()) return true
-        return listOf("chrome", "firefox", "browser", "opera", "edge", "duckduckgo", "webview")
-            .any { blocked -> pkg.contains(blocked) }
-    }
-
 
     companion object {
         @Volatile private var active: DuckChessAccessibilityService? = null
-        fun dispatchMove(uci: String, board: NormalizedRect, orientation: String,
-            screenWidth: Int, screenHeight: Int, callback: (Boolean, String) -> Unit): Boolean {
+        fun dispatchMove(
+            uci: String,
+            board: NormalizedRect,
+            orientation: String,
+            screenWidth: Int,
+            screenHeight: Int,
+            expectedGeneration: Long,
+            currentGeneration: () -> Long,
+            callback: (Boolean, String) -> Unit
+        ): Boolean {
             val service = active ?: return false
-            service.mainHandler.post { service.executeTwoTapMove(uci, board, orientation, screenWidth, screenHeight, callback) }
+            service.mainHandler.post {
+                service.executeTwoTapMove(
+                    uci, board, orientation, screenWidth, screenHeight,
+                    expectedGeneration, currentGeneration, callback
+                )
+            }
             return true
         }
         fun isConnected(): Boolean = active != null

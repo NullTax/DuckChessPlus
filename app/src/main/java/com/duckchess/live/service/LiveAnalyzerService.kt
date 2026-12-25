@@ -141,6 +141,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         ) {
             try {
                 if (serviceAlive && captureHandler === handler && reader === imageReader) {
+                    val forceSyncFrame = pendingSync
                     val now = System.currentTimeMillis()
                     val draggingHud = hudDragActive || now < hudDragQuietUntilMs
                     val windowChangePending =
@@ -150,7 +151,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         now - lastIdleProbeAtMs < LiveFramePacing.IDLE_PROBE_INTERVAL_MS
                     val occlusionProbePending = boardOcclusionSinceMs > 0L &&
                         LiveFramePacing.shouldSkipBoardOcclusionCallback(now, lastBoardOcclusionProbeAtMs)
-                    if (draggingHud || deepIdle || occlusionProbePending) {
+                    if (LiveFramePacing.shouldSkipCaptureCallback(
+                            forceSyncPending = forceSyncFrame,
+                            hudDragging = draggingHud,
+                            deepIdle = deepIdle,
+                            boardOcclusionProbePending = occlusionProbePending
+                        )
+                    ) {
                         // Drain the newest ImageReader buffer without waking bitmap decoding,
                         // board vision, or overlay reconciliation for frames we intentionally skip.
                         try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
@@ -3672,11 +3679,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 val maskedPixels = activeMask?.count { it } ?: 0
                 val maskPercent = if (activeMask == null || activeMask.isEmpty()) 0 else
                     (maskedPixels * 100 / activeMask.size).coerceIn(0, 100)
+                val captureToPublishMs = if (frameTimestampNs > 0L) {
+                    ((System.nanoTime() - frameTimestampNs).coerceAtLeast(0L) / 1_000_000L)
+                } else -1L
                 latestCaptureDiagnostics =
-                    "Capture ${frameAgeMs}ms · Copy ${latestFrameCopyElapsedMs}ms · Vision ${recognitionElapsedMs}ms · Mask ${maskPercent}% · Skipped $skippedFramesBeforeRecognition"
+                    "Capture ${frameAgeMs}ms · Copy ${latestFrameCopyElapsedMs}ms · Vision ${recognitionElapsedMs}ms · Publish ${captureToPublishMs}ms · Mask ${maskPercent}% · Skipped $skippedFramesBeforeRecognition"
                 Log.i(
                     "DuckChessLive",
-                    "Committed board update: frame=$frameSequence skipped=$skippedFramesBeforeRecognition frameAgeMs=$frameAgeMs copyMs=$latestFrameCopyElapsedMs recognitionMs=$recognitionElapsedMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
+                    "Committed board update: frame=$frameSequence skipped=$skippedFramesBeforeRecognition frameAgeMs=$frameAgeMs copyMs=$latestFrameCopyElapsedMs recognitionMs=$recognitionElapsedMs captureToPublishMs=$captureToPublishMs motionTracks=${rec.motionTracks.size} legalCorrection=${rec.legalCorrectionApplied}"
                 )
                 publishPositionUpdate(norm, "Detected ${res.lastMoveSan ?: res.lastMoveUci ?: ""}")
                 runEngineForCurrentPosition()
@@ -4139,7 +4149,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 currentSuggestions.firstOrNull()?.move == move && norm != null && vision.orientation == orientation
             if (!trusted || norm == null || expectedAfterFen == null) return@Runnable
             dispatchedAutoPlaySignature = signature
-            val accepted = DuckChessAccessibilityService.dispatchMove(move, norm, orientation, realScreenW, realScreenH) { ok, detail ->
+            val expectedGeneration = engineReqGen.get()
+            val accepted = DuckChessAccessibilityService.dispatchMove(
+                move, norm, orientation, realScreenW, realScreenH,
+                expectedGeneration, { engineReqGen.get() }
+            ) { ok, detail ->
                 if (ok) {
                     armAutoPlayVisualVerification(expectedAfterFen)
                 } else if (dispatchedAutoPlaySignature == signature) {
