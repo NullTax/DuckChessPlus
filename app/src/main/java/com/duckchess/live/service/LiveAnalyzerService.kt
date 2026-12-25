@@ -82,6 +82,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private lateinit var vision: DuckVisionEngine
     private val gameTracker = GameStateTracker()
     @Volatile private var lastCaptureErrorLogAtMs = 0L
+    @Volatile private var lastFusionDiagnosticAtMs = 0L
     @Volatile private var latestCaptureDiagnostics: String = ""
 
     private var windowManager: WindowManager? = null
@@ -2017,7 +2018,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             ChessPosition.fromFen("${it.fen} w - - 0 1")
         }
         if (requireSecondary && secondaryPosition == null) return null
-        return RustChessCore.fuseBoardEvidence(
+        val fused = RustChessCore.fuseBoardEvidence(
             trustedBoard = trustedBoard,
             primaryBoard = primaryBoard,
             secondaryBoard = secondaryPosition?.board,
@@ -2029,10 +2030,39 @@ class LiveAnalyzerService : Service(), SettingsListener {
             secondaryScore = secondaryScan?.score ?: 0f,
             blackOrientation = orientation == "black"
         )?.takeIf { it.contentEquals(primaryBoard) }
+
+        // Keep the conservative fusion rules intact, but make rejection diagnosable.
+        // This is rate-limited because the same gate also runs on ordinary live frames.
+        if (fused == null) {
+            val now = System.currentTimeMillis()
+            if (now - lastFusionDiagnosticAtMs >= 2_000L) {
+                lastFusionDiagnosticAtMs = now
+                var lowPrimary = 0
+                var minPrimary = 1f
+                for (confidence in squareConfidences) {
+                    if (!confidence.isFinite() || confidence < 0.93f) lowPrimary++
+                    if (confidence.isFinite()) minPrimary = min(minPrimary, confidence)
+                }
+                val disagreementCount = secondaryPosition?.board?.indices
+                    ?.count { secondaryPosition.board[it] != primaryBoard[it] } ?: -1
+                val lowSecondary = secondaryScan?.squareConfidences?.count { it < 0.52f } ?: -1
+                val lowMargin = secondaryScan?.squareMargins?.count { it < 0.08f } ?: -1
+                Log.w(
+                    "DuckChessLive",
+                    "DuckFusion rejected board: overall=$overallConfidence minPrimary=$minPrimary lowPrimarySquares=$lowPrimary secondaryScore=${secondaryScan?.score ?: -1f} secondaryDisagreements=$disagreementCount lowSecondary=$lowSecondary lowMargin=$lowMargin orientation=$orientation"
+                )
+            }
+        }
+        return fused
     }
 
     private fun collectForceSyncSample(bmp: Bitmap, frameSequence: Long): Boolean {
-        if (frameSequence <= 0L) return false
+        if (frameSequence <= 0L) {
+            LiveStateRepository.update {
+                it.copy(statusMessage = "Force sync: waiting for a fresh capture frame")
+            }
+            return false
+        }
 
         val now = System.currentTimeMillis()
         if (forceSyncStartedAtMs <= 0L || now - forceSyncStartedAtMs > 5_000L) {
@@ -2042,7 +2072,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         if (isFrameBlackedOut(bmp)) {
             forceSyncConsensus.reset()
-            LiveStateRepository.update { it.copy(statusMessage = "Force sync: screen capture is blocked") }
+            latestCaptureDiagnostics = "Sync frame $frameSequence · Capture blocked"
+            LiveStateRepository.update {
+                it.copy(
+                    statusMessage = "Force sync: screen capture is blocked",
+                    captureDiagnostics = latestCaptureDiagnostics
+                )
+            }
             return false
         }
 
@@ -2050,7 +2086,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val region = BoardDetector.locateBoard(pixels, bmp.width, bmp.height)
         if (region == null || region.size < 80) {
             forceSyncConsensus.reset()
-            LiveStateRepository.update { it.copy(statusMessage = "Force sync: finding the complete chessboard…") }
+            latestCaptureDiagnostics = "Sync frame $frameSequence · Board locator found no region"
+            LiveStateRepository.update {
+                it.copy(
+                    statusMessage = "Force sync: locating the complete chessboard · frame $frameSequence",
+                    captureDiagnostics = latestCaptureDiagnostics
+                )
+            }
             return false
         }
 
@@ -2068,14 +2110,31 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 invalidateStaleBoardAnalysis()
             }
             forceSyncConsensus.reset()
-            LiveStateRepository.update { it.copy(statusMessage = "Force sync: checking piece recognition…") }
+            val stage = when {
+                parsed == null -> "piece recognizer returned an invalid board"
+                !parsed.isPlausiblePieceCounts() -> "piece counts failed plausibility checks"
+                else -> "DuckFusion rejected uncertain or disagreeing squares"
+            }
+            latestCaptureDiagnostics =
+                "Sync frame $frameSequence · Board ${region.left},${region.top} ${region.size}px · Vision ${(reading.confidence * 100f).toInt()}% · ${stage}"
+            LiveStateRepository.update {
+                it.copy(
+                    statusMessage = "Force sync: $stage · retrying fresh frames",
+                    captureDiagnostics = latestCaptureDiagnostics
+                )
+            }
             return false
         }
 
         val ready = forceSyncConsensus.observe(frameSequence, reading.boardFen, vision.orientation)
         val count = forceSyncConsensus.consecutiveCount
+        latestCaptureDiagnostics =
+            "Sync frame $frameSequence · Board ${region.left},${region.top} ${region.size}px · Vision ${(reading.confidence * 100f).toInt()}% · Confirmations $count/3"
         LiveStateRepository.update {
-            it.copy(statusMessage = "Force sync: validating board and pieces ($count/3)…")
+            it.copy(
+                statusMessage = "Force sync: validating board and pieces ($count/3)…",
+                captureDiagnostics = latestCaptureDiagnostics
+            )
         }
         return ready
     }
