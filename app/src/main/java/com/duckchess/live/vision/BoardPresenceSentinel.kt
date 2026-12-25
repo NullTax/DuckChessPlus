@@ -52,8 +52,10 @@ internal object BoardPresenceSentinel {
                         (0xff shl 24) or (first shl 16) or (second shl 8) or third
                 }
             }
-            RustChessCore.mightContainBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
-                ?: containsAlternatingBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
+            // Treat native and Kotlin probes as independent positive hints. A native
+            // negative must not suppress the compatibility detector's candidate result.
+            RustChessCore.mightContainBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE) == true ||
+                containsAlternatingBoardPattern(samplePixels, SAMPLE_SIZE, SAMPLE_SIZE)
         } catch (_: IllegalStateException) {
             // A projection may be torn down while Android is dispatching a buffer callback.
             false
