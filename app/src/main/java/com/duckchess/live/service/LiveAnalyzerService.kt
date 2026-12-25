@@ -2999,6 +2999,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         "Provisional board confirmed: generation=${pendingProvisionalToken.generation} sourceFrame=${pendingProvisionalToken.sourceFrameSequence} verificationFrame=$frameSequence"
                     )
                     rememberTrustedBoardPixels(canonical, activeMask, trackedPosition)
+                    needsFollowUpCheck = false
+                    liveReconciliationWatchdog.reset()
+                    RustChessCore.rejectLiveObservationCandidate()
                 }
             } else if (isCleanOnePlyCandidate(trackedPosition)) {
                 val chained = gameTracker.reconcilePiecePlacement(
@@ -3028,6 +3031,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     provisionalBasePosition = null
                     provisionalBaseLastMoveUci = null
                     provisionalFrameToken = null
+                    needsFollowUpCheck = true
+                    RustChessCore.rejectLiveObservationCandidate()
                 }
             } else {
                 // A doubtful or non-legal continuation cannot inherit provisional state.
@@ -3039,6 +3044,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 provisionalBasePosition = null
                 provisionalBaseLastMoveUci = null
                 provisionalFrameToken = null
+                needsFollowUpCheck = true
+                RustChessCore.rejectLiveObservationCandidate()
             }
         } else if (isCleanOnePlyCandidate(trackedPosition)) {
             val confirmedBase = trackedPosition.copy()
@@ -3439,7 +3446,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 pendingConfirmFen = null
                 holdingPieceSinceMs = 0L
                 premoveQueuedSinceMs = 0L
-                needsFollowUpCheck = false
+                needsFollowUpCheck = provisionalFrameToken != null
                 overlayBaselineRefreshAtMs = 0L
                 overlayBaselineRefreshSawMotion = false
                 arrowsTemporarilySuppressed = false
