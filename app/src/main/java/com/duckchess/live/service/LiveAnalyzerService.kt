@@ -1853,8 +1853,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
     ): DuckVisionEngine.RecognitionOutput {
         val baseline = trustedCanonicalPixels ?: return reading
         val trusted = trustedCanonicalPosition ?: return reading
-        if (trustedCanonicalOrientation != vision.orientation ||
-            baseline.size != canonical.size ||
+        if (trustedCanonicalOrientation != vision.orientation) {
+            clearTrustedBoardPixelCache()
+            return reading
+        }
+        if (baseline.size != canonical.size ||
             canonical.size != DuckVisionEngine.BOARD_SIZE * DuckVisionEngine.BOARD_SIZE
         ) return reading
 
