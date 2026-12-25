@@ -93,9 +93,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var screenDpi = 420
     private var captureWidth = 720
     private var captureHeight = 1280
-    private var activeEngineBoardGeneration = 0L
-    private var activeEngineRequest = 0L
-    private var activeEngineFen = ""
     private var activeAutoPlaySignature: String? = null
 
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -215,6 +212,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (settings.requiresEngineReanalysis(old)) {
             captureHandler?.post {
                 if (currentFen.isNotBlank() && currentBoardGeneration > 0L) {
+                    NativeLivePipeline.invalidateEngine(sessionId)
+                    stockfish.stopCurrentSearch()
                     runEngineForCurrentPosition(currentFen, currentBoardGeneration)
                 }
             }
@@ -517,9 +516,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
             manualSyncPending = false
             if (changed || previousGeneration != result.generation) {
                 activeAutoPlaySignature = null
-                activeEngineBoardGeneration = 0L
-                activeEngineRequest = 0L
-                activeEngineFen = ""
                 NativeLivePipeline.invalidateEngine(sessionId)
                 if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
             }
@@ -550,9 +546,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     )
                 }
                 mainHandler.post { boardOverlayView?.setBoardNormRect(rect) }
-                if (activeEngineBoardGeneration != result.generation || activeEngineFen != result.fen) {
-                    runEngineForCurrentPosition(result.fen, result.generation)
-                }
+                // Rust's EngineCoordinator deduplicates identical board generations/FENs.
+                // Calling on every accepted frame cannot restart a live unchanged search.
+                runEngineForCurrentPosition(result.fen, result.generation)
             }
         } else {
             if (rect != null) {
@@ -596,10 +592,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val playerTurn = profile.isPlayerTurn
         val request = NativeLivePipeline.beginEngineSearch(sessionId, boardGeneration, fen)
         if (request <= 0L) return
-        activeEngineBoardGeneration = boardGeneration
-        activeEngineFen = fen
-        activeEngineRequest = request
-
         stockfish.analyzeAsync(
             pos = position,
             movetimeMs = profile.movetimeMs,

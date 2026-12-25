@@ -300,6 +300,17 @@ pub mod live {
                 self.current = Some(request.clone());
                 request
             }
+
+            /// Returns None when this exact position already owns the active search.
+            /// The Android Stockfish adapter can therefore be called on every accepted
+            /// board frame without restarting an unchanged search.
+            pub fn begin_if_changed(&mut self, board_generation: u64, fen: &str) -> Option<EngineRequest> {
+                if self.current.as_ref().is_some_and(|current|
+                    current.board_generation == board_generation && current.fen == fen) {
+                    return None;
+                }
+                Some(self.begin(board_generation, fen))
+            }
         
             pub fn accepts(&self, request_generation: u64, board_generation: u64, fen: &str,
                 current_board_generation: u64, current_fen: &str) -> bool {
@@ -612,7 +623,8 @@ pub mod live {
             let current = &pipeline.state.snapshot;
             if current.board_generation != board_generation as u64 ||
                 current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) { return 0; }
-            pipeline.engine.begin(board_generation as u64, &fen).request_generation as jlong
+            pipeline.engine.begin_if_changed(board_generation as u64, &fen)
+                .map(|request| request.request_generation as jlong).unwrap_or(0)
         }
         
         #[no_mangle]
