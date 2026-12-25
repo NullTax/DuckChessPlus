@@ -234,6 +234,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var autoPlayRunnable: Runnable? = null
     @Volatile private var pendingAutoPlaySignature: String? = null
     @Volatile private var dispatchedAutoPlaySignature: String? = null
+    @Volatile private var pendingAutoPlayExpectedFen: String? = null
+    private var autoPlayVerificationRunnable: Runnable? = null
 
     @Volatile
     private var staleBoardAnalysisInvalidated = false
@@ -1754,6 +1756,38 @@ class LiveAnalyzerService : Service(), SettingsListener {
         provisionalFrameToken = null
     }
 
+    private fun confirmAutoPlayFromTrustedBoard(position: ChessPosition) {
+        val expected = pendingAutoPlayExpectedFen ?: return
+        if (position.toFen() != expected) return
+        autoPlayVerificationRunnable?.let { captureHandler?.removeCallbacks(it) }
+        autoPlayVerificationRunnable = null
+        pendingAutoPlayExpectedFen = null
+        dispatchedAutoPlaySignature = null
+        mainHandler.post {
+            LiveStateRepository.update { it.copy(statusMessage = "Auto Play · move visually verified") }
+            floatingHudView?.render(LiveStateRepository.current)
+        }
+    }
+
+    private fun armAutoPlayVisualVerification(expectedFen: String) {
+        autoPlayVerificationRunnable?.let { captureHandler?.removeCallbacks(it) }
+        pendingAutoPlayExpectedFen = expectedFen
+        val task = Runnable {
+            if (pendingAutoPlayExpectedFen != expectedFen) return@Runnable
+            pendingAutoPlayExpectedFen = null
+            autoPlayVerificationRunnable = null
+            dispatchedAutoPlaySignature = null
+            mainHandler.post {
+                LiveStateRepository.update {
+                    it.copy(statusMessage = "Auto Play · move was not visually confirmed")
+                }
+                floatingHudView?.render(LiveStateRepository.current)
+            }
+        }
+        autoPlayVerificationRunnable = task
+        captureHandler?.postDelayed(task, 2_500L)
+    }
+
     private fun rememberTrustedBoardPixels(
         canonical: IntArray,
         arrowMask: BooleanArray?,
@@ -1766,6 +1800,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         trustedCanonicalOrientation = vision.orientation
         trustedCanonicalPosition = position.copy()
         clearRejectedCanonicalFrame()
+        confirmAutoPlayFromTrustedBoard(position)
         provisionalFrameGuard.invalidate()
         provisionalBasePosition = null
         provisionalBaseLastMoveUci = null
@@ -3898,6 +3933,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun scheduleAutoPlay(expectedFen: String, move: String?, orientation: String) {
+        val sourcePosition = gameTracker.position
+        val moveObject = move?.let { sourcePosition.parseUciMove(it) }
+        val expectedAfterFen = moveObject?.let { sourcePosition.applyMove(it).toFen() }
         if (!settingsStore.settings.autoPlayEnabled || move.isNullOrBlank() || move.length != 4 ||
             !DuckChessAccessibilityService.isConnected()) {
             cancelAutoPlay(false); return
@@ -3916,10 +3954,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 !needsFollowUpCheck && !missedVisualChangeLatched && !unclearProtectionActive &&
                 !arrowsTemporarilySuppressed && gameTracker.position.toFen() == expectedFen &&
                 currentSuggestions.firstOrNull()?.move == move && norm != null && vision.orientation == orientation
-            if (!trusted || norm == null) return@Runnable
+            if (!trusted || norm == null || expectedAfterFen == null) return@Runnable
             dispatchedAutoPlaySignature = signature
             val accepted = DuckChessAccessibilityService.dispatchMove(move, norm, orientation, realScreenW, realScreenH) { ok, detail ->
-                if (!ok && dispatchedAutoPlaySignature == signature) dispatchedAutoPlaySignature = null
+                if (ok) {
+                    armAutoPlayVisualVerification(expectedAfterFen)
+                } else if (dispatchedAutoPlaySignature == signature) {
+                    dispatchedAutoPlaySignature = null
+                }
                 LiveStateRepository.update { it.copy(statusMessage = if (ok) "Auto Play · $move tapped · Vision verifying" else "Auto Play stopped · $detail") }
                 mainHandler.post { floatingHudView?.render(LiveStateRepository.current) }
             }
