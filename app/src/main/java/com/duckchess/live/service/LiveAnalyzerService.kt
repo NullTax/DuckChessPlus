@@ -3131,6 +3131,34 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // fresh frames. The recognizer above has classified all 64 squares for this frame.
         val stableObservedPosition = observedPosition ?: return
 
+        // Shadow the proposed changed-square fast lane against the existing recognizer.
+        // This is diagnostic only: the current trusted/fusion path still owns publication.
+        val trustedPixelSnapshot = trustedCanonicalPixels
+        val trustedPositionSnapshot = trustedCanonicalPosition
+        if (trustedPixelSnapshot != null && trustedPositionSnapshot != null &&
+            !trustedPositionSnapshot.board.contentEquals(stableObservedPosition.board)
+        ) {
+            val matcherStartedNs = System.nanoTime()
+            val changedSquares = ChangedSquareMoveMatcher.detectChangedSquares(
+                previousPixels = trustedPixelSnapshot,
+                currentPixels = canonical,
+                previousArrowMask = trustedCanonicalArrowMask,
+                currentArrowMask = activeMask,
+                orientation = vision.orientation
+            )
+            val shadow = ChangedSquareMoveMatcher.propose(
+                trustedPosition = trustedPositionSnapshot,
+                observedBoard = stableObservedPosition.board,
+                pixelChangedSquares = changedSquares,
+                maxPlies = 2
+            )
+            val matcherElapsedMs = (System.nanoTime() - matcherStartedNs) / 1_000_000L
+            Log.d(
+                "DuckChessLive",
+                "Changed-square shadow: frame=$frameSequence changedPixels=${changedSquares.size} pieceSquares=${shadow.observedChangedSquares.size} candidates=${shadow.candidatePaths.size} proposal=${shadow.proposedMoves} elapsedMs=$matcherElapsedMs"
+            )
+        }
+
         // DuckFusion compares Vision 4.0 and the embedded ChessTal-RS scan from this
         // same captured board. A disagreement or unconfirmed changed square is UNKNOWN:
         // retain the prior trusted board and do not send this observation to Stockfish.
