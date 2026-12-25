@@ -1834,10 +1834,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private val captureSurfaceRecoveryRunnable = Runnable {
         val now = System.currentTimeMillis()
         val latestAge = now - latestFrameTimestampMs
-        if (!serviceAlive || !hasValidBoardSync || pendingSync ||
-            !isScreenUnlockedAndInteractive() || LiveStateRepository.isMainActivityVisible ||
-            latestFrameSequence <= 0L || latestAge < 120L ||
-            now - lastCaptureSurfaceReattachMs < 500L
+        if (!LiveFramePacing.shouldReattachCaptureSurface(
+                serviceAlive = serviceAlive,
+                hasValidBoardSync = hasValidBoardSync,
+                pendingSync = pendingSync,
+                screenInteractive = isScreenUnlockedAndInteractive(),
+                mainActivityVisible = LiveStateRepository.isMainActivityVisible,
+                latestFrameSequence = latestFrameSequence,
+                latestFrameAgeMs = latestAge,
+                nowMs = now,
+                lastReattachMs = lastCaptureSurfaceReattachMs
+            )
         ) return@Runnable
 
         val display = virtualDisplay ?: return@Runnable
