@@ -1874,6 +1874,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val mergedBoard = ChessPosition.fromFen("${reading.boardFen} w - - 0 1")?.board ?: return reading
         val labels = reading.labels.copyOf()
         val confidences = reading.squareConfidences.copyOf()
+        val hypotheses = if (reading.squareHypotheses.size == 64) {
+            reading.squareHypotheses.copyOf()
+        } else {
+            Array(64) { emptyList<DuckVisionEngine.PieceHypothesis>() }
+        }
+        val classDistances = reading.classDistances.copyOf()
+        val classOrder = ".PNBRQKpnbrqk"
         var reusedSquares = 0
 
         for (visualIndex in 0 until 64) {
@@ -1900,6 +1907,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
             mergedBoard[square] = trustedPiece
             labels[visualIndex] = trustedPiece
             confidences[visualIndex] = 1f
+            hypotheses[visualIndex] = listOf(
+                DuckVisionEngine.PieceHypothesis(trustedPiece, 0f, 1f)
+            )
+            if (classDistances.size == 64 * classOrder.length) {
+                val offset = square * classOrder.length
+                classDistances.fill(Float.MAX_VALUE, offset, offset + classOrder.length)
+                val classIndex = classOrder.indexOf(trustedPiece)
+                if (classIndex >= 0) classDistances[offset + classIndex] = 0f
+            }
             reusedSquares++
         }
 
@@ -1912,7 +1928,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             whiteBitboard = merged.whiteBitboard,
             blackBitboard = merged.blackBitboard,
             occupiedBitboard = merged.occupiedBitboard,
-            squareConfidences = confidences
+            squareConfidences = confidences,
+            squareHypotheses = hypotheses,
+            classDistances = classDistances
         )
     }
 
