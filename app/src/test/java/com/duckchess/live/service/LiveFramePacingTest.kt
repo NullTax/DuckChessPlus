@@ -180,6 +180,35 @@ class LiveFramePacingTest {
     }
 
     @Test
+    fun provisionalFastPathAcceptsOnlyCleanHighConfidenceOnePlyReads() {
+        fun clean(
+            confidence: Float = 0.95f,
+            changed: Int = 2,
+            minimum: Float = 0.93f,
+            uncertain: Int = 0,
+            unclear: Boolean = false,
+            corrected: Boolean = false
+        ) = LiveFramePacing.isCleanOnePlyScreenRead(
+            overallConfidence = confidence,
+            changedSquareCount = changed,
+            minimumChangedSquareConfidence = minimum,
+            uncertainChangedSquares = uncertain,
+            unclearProtectionEnabled = unclear,
+            legalCorrectionApplied = corrected
+        )
+
+        assertTrue(clean())
+        assertFalse(clean(confidence = 0.939f))
+        assertFalse(clean(changed = 1))
+        assertFalse(clean(changed = 5))
+        assertFalse(clean(minimum = 0.919f))
+        assertFalse(clean(uncertain = 1))
+        assertFalse(clean(unclear = true))
+        assertFalse(clean(corrected = true))
+        assertFalse(clean(confidence = Float.NaN))
+    }
+
+    @Test
     fun captureSurfaceRecoveryRequiresStallAndHonorsSafetyGatesAndCooldown() {
         fun eligible(
             alive: Boolean = true,
