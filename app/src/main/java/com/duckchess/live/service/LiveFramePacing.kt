@@ -66,6 +66,21 @@ internal object LiveFramePacing {
     fun isRedrawDue(nowMs: Long, lastRecognitionMs: Long, lastRedrawMs: Long): Boolean =
         nowMs - lastRecognitionMs >= STALLED_REDRAW_MS && nowMs - lastRedrawMs >= STALLED_REDRAW_MS
 
+    fun isCleanOnePlyScreenRead(
+        overallConfidence: Float,
+        changedSquareCount: Int,
+        minimumChangedSquareConfidence: Float,
+        uncertainChangedSquares: Int,
+        unclearProtectionEnabled: Boolean,
+        legalCorrectionApplied: Boolean
+    ): Boolean =
+        !unclearProtectionEnabled && !legalCorrectionApplied &&
+            overallConfidence.isFinite() && overallConfidence >= 0.94f &&
+            changedSquareCount in 2..4 &&
+            minimumChangedSquareConfidence.isFinite() &&
+            minimumChangedSquareConfidence >= 0.92f &&
+            uncertainChangedSquares == 0
+
     fun shouldReattachCaptureSurface(
         serviceAlive: Boolean,
         hasValidBoardSync: Boolean,
