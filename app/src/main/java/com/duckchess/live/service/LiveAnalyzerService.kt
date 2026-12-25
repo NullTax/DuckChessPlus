@@ -3125,7 +3125,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
 
         clearRejectedCanonicalFrame()
-        val unclearStatus = if (lastAppliedSettings?.unclearProtectionEnabled == true) {
+        val unclearStatus = if (fastPathResult != null) {
+            RustChessCore.UNCLEAR_IDLE
+        } else if (lastAppliedSettings?.unclearProtectionEnabled == true) {
             RustChessCore.observeUnclearProtection(
                 frameSequence = frameSequence,
                 nowElapsedMs = System.nanoTime() / 1_000_000L,
