@@ -86,7 +86,7 @@ class ChangedSquareMoveMatcherTest {
         val before = IntArray(128 * 128)
         val after = before.copyOf()
         // Visual e2 and e4 for white orientation.
-        for (y in 96 + 2 until 112 - 2) for (x in 16 + 2 until 32 - 2) {
+        for (y in 96 + 2 until 112 - 2) for (x in 64 + 2 until 80 - 2) {
             after[y * 128 + x] = 0xFFFFFFFF.toInt()
         }
         val changed = ChangedSquareMoveMatcher.detectChangedSquares(
