@@ -3020,17 +3020,24 @@ class LiveAnalyzerService : Service(), SettingsListener {
         // remains separately retained until a newer capture confirms this provisional chain.
         var fastPathResult: GameStateTracker.ReconciliationResult? = null
         fun isCleanOnePlyCandidate(from: ChessPosition): Boolean {
-            if (unclearProtectionActive || lastAppliedSettings?.unclearProtectionEnabled == true ||
-                rec.legalCorrectionApplied || rec.confidence < 0.94f || uncertainChangedSquares > 0
-            ) return false
-            val changed = (0 until 64).filter { square -> from.pieceAt(square) != stableObservedPosition.pieceAt(square) }
-            if (changed.size !in 2..4) return false
-            return changed.all { square ->
+            val changed = (0 until 64).filter { square ->
+                from.pieceAt(square) != stableObservedPosition.pieceAt(square)
+            }
+            val minimumChangedConfidence = changed.minOfOrNull { square ->
                 val visual = (0 until 64).firstOrNull {
                     ChessPosition.visualIndexToSquare(it, vision.orientation) == square
-                } ?: return@all false
-                rec.squareConfidences.getOrNull(visual)?.let { it >= 0.92f } == true
-            }
+                } ?: return@minOfOrNull 0f
+                rec.squareConfidences.getOrNull(visual) ?: 0f
+            } ?: 0f
+            return LiveFramePacing.isCleanOnePlyScreenRead(
+                overallConfidence = rec.confidence,
+                changedSquareCount = changed.size,
+                minimumChangedSquareConfidence = minimumChangedConfidence,
+                uncertainChangedSquares = uncertainChangedSquares,
+                unclearProtectionEnabled = unclearProtectionActive ||
+                    lastAppliedSettings?.unclearProtectionEnabled == true,
+                legalCorrectionApplied = rec.legalCorrectionApplied
+            )
         }
 
         val pendingProvisionalBase = provisionalBasePosition
