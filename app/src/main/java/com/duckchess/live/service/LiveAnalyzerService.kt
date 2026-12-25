@@ -102,6 +102,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val frameSequence: Long
     )
 
+    // Immutable input for the secondary observer. It never owns or mutates live state.
+    private data class SecondaryChessTalVerificationRequest(
+        val requestId: Long,
+        val epoch: Long,
+        val canonicalPixels: IntArray,
+        val primaryBoard: CharArray,
+        val trustedBoard: CharArray,
+        val squareConfidences: FloatArray,
+        val overallConfidence: Float,
+        val orientation: String,
+        val arrowMask: BooleanArray?,
+        val frameSequence: Long
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var settingsStore: SettingsStore
     private lateinit var stockfish: StockfishUciEngine
@@ -142,6 +156,16 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private val changedSquareShadowInFlight = AtomicBoolean(false)
     private val pendingChangedSquareShadow = AtomicReference<ChangedSquareShadowRequest?>(null)
     private var lastAppliedVerificationFrameSequence = 0L
+
+    // ChessTal's Rust recognizer is mutex-protected. Its live-service caller is isolated
+    // on a low-priority worker so capture never waits for that mutex or inference.
+    @Volatile private var chessTalVerificationThread: HandlerThread? = null
+    @Volatile private var chessTalVerificationHandler: Handler? = null
+    private val chessTalVerificationSequence = AtomicLong(0L)
+    private val pendingChessTalVerification =
+        AtomicReference<SecondaryChessTalVerificationRequest?>(null)
+    private val chessTalVerificationInFlight = AtomicBoolean(false)
+    private var lastScheduledChessTalSignature: String? = null
 
     @Volatile
     private var captureHandler: Handler? = null
@@ -880,6 +904,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val verifier = HandlerThread("duckchess-verification").apply { start() }
         verificationThread = verifier
         verificationHandler = Handler(verifier.looper)
+        val chessTalVerifier = HandlerThread(
+            "duckchess-chesstal-verification",
+            android.os.Process.THREAD_PRIORITY_BACKGROUND
+        ).apply { start() }
+        chessTalVerificationThread = chessTalVerifier
+        chessTalVerificationHandler = Handler(chessTalVerifier.looper)
+        lastScheduledChessTalSignature = null
         lastAppliedVerificationFrameSequence = 0L
 
         // Android 14+ (API 34+) REQUIRES registerCallback BEFORE createVirtualDisplay
@@ -1182,6 +1213,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
         pendingChangedSquareShadow.getAndSet(null)?.let(::clearChangedSquareShadowRequest)
         changedSquareShadowInFlight.set(false)
         thread?.quitSafely()
+
+        chessTalVerificationSequence.incrementAndGet()
+        chessTalVerificationHandler?.removeCallbacksAndMessages(null)
+        chessTalVerificationHandler = null
+        chessTalVerificationThread?.quitSafely()
+        chessTalVerificationThread = null
+        chessTalVerificationInFlight.set(false)
+        pendingChessTalVerification.getAndSet(null)?.let(::clearSecondaryChessTalRequest)
+        lastScheduledChessTalSignature = null
     }
 
     private fun markBoardPresenceConfirmed(nowMs: Long = System.currentTimeMillis()) {
@@ -2592,34 +2632,29 @@ class LiveAnalyzerService : Service(), SettingsListener {
         squareConfidences: FloatArray,
         overallConfidence: Float,
         trustedBoard: CharArray,
-        requireSecondary: Boolean = false,
         orientation: String = vision.orientation,
         arrowMask: BooleanArray? = currentArrowMask
     ): CharArray? {
-        if (primaryBoard.size != 64 || squareConfidences.size != 64) return null
-        val secondaryScan = RustChessCore.chessTalScan(
-            canonical, DuckVisionEngine.BOARD_SIZE, DuckVisionEngine.BOARD_SIZE,
-            orientation == "black"
-        )
-        val secondaryPosition = secondaryScan?.takeIf { it.score >= 1.0f }?.let {
-            ChessPosition.fromFen("${it.fen} w - - 0 1")
-        }
-        if (requireSecondary && secondaryPosition == null) return null
+        if (canonical.size != DuckVisionEngine.BOARD_SIZE * DuckVisionEngine.BOARD_SIZE ||
+            primaryBoard.size != 64 || squareConfidences.size != 64
+        ) return null
+
+        // The live gate is primary-only and cheap. Without the secondary model, Rust
+        // retains its strict >=0.93 confidence requirement on every changed square.
+        // ChessTal is scheduled below as an independent observer; publication never waits.
         val fused = RustChessCore.fuseBoardEvidence(
             trustedBoard = trustedBoard,
             primaryBoard = primaryBoard,
-            secondaryBoard = secondaryPosition?.board,
-            secondarySquareConfidences = secondaryScan?.squareConfidences,
-            secondarySquareMargins = secondaryScan?.squareMargins,
-            secondaryMaskedSquares = arrowMaskToSquareMask(arrowMask),
+            secondaryBoard = null,
+            secondarySquareConfidences = null,
+            secondarySquareMargins = null,
+            secondaryMaskedSquares = null,
             squareConfidences = squareConfidences,
             overallConfidence = overallConfidence,
-            secondaryScore = secondaryScan?.score ?: 0f,
+            secondaryScore = 0f,
             blackOrientation = orientation == "black"
         )?.takeIf { it.contentEquals(primaryBoard) }
 
-        // Keep the conservative fusion rules intact, but make rejection diagnosable.
-        // This is rate-limited because the same gate also runs on ordinary live frames.
         if (fused == null) {
             val now = System.currentTimeMillis()
             if (now - lastFusionDiagnosticAtMs >= 2_000L) {
@@ -2630,19 +2665,174 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     if (!confidence.isFinite() || confidence < 0.93f) lowPrimary++
                     if (confidence.isFinite()) minPrimary = min(minPrimary, confidence)
                 }
-                val secondaryBoard = secondaryPosition?.board
-                val disagreementCount = if (secondaryBoard == null) -1 else {
-                    secondaryBoard.indices.count { secondaryBoard[it] != primaryBoard[it] }
-                }
-                val lowSecondary = secondaryScan?.squareConfidences?.count { it < 0.52f } ?: -1
-                val lowMargin = secondaryScan?.squareMargins?.count { it < 0.08f } ?: -1
                 Log.w(
                     "DuckChessLive",
-                    "DuckFusion rejected board: overall=$overallConfidence minPrimary=$minPrimary lowPrimarySquares=$lowPrimary secondaryScore=${secondaryScan?.score ?: -1f} secondaryDisagreements=$disagreementCount lowSecondary=$lowSecondary lowMargin=$lowMargin orientation=$orientation"
+                    "Primary live evidence rejected: overall=$overallConfidence minPrimary=$minPrimary lowPrimarySquares=$lowPrimary orientation=$orientation"
                 )
             }
+            return null
         }
+
+        scheduleSecondaryChessTalVerification(
+            canonical = canonical,
+            primaryBoard = primaryBoard,
+            trustedBoard = trustedBoard,
+            squareConfidences = squareConfidences,
+            overallConfidence = overallConfidence,
+            orientation = orientation,
+            arrowMask = arrowMask,
+            frameSequence = latestFrameSequence
+        )
         return fused
+    }
+
+    private fun clearSecondaryChessTalRequest(request: SecondaryChessTalVerificationRequest) {
+        request.canonicalPixels.fill(0)
+        request.primaryBoard.fill('.')
+        request.trustedBoard.fill('.')
+        request.squareConfidences.fill(0f)
+        request.arrowMask?.fill(false)
+    }
+
+    private fun scheduleSecondaryChessTalVerification(
+        canonical: IntArray,
+        primaryBoard: CharArray,
+        trustedBoard: CharArray,
+        squareConfidences: FloatArray,
+        overallConfidence: Float,
+        orientation: String,
+        arrowMask: BooleanArray?,
+        frameSequence: Long
+    ) {
+        val worker = chessTalVerificationHandler ?: return
+        if (!serviceAlive || frameSequence <= 0L) return
+        val signature = "$orientation:${primaryBoard.concatToString()}"
+        if (lastScheduledChessTalSignature == signature) return
+        lastScheduledChessTalSignature = signature
+
+        val requestId = chessTalVerificationSequence.incrementAndGet()
+        val request = SecondaryChessTalVerificationRequest(
+            requestId = requestId,
+            epoch = verificationEpoch.get(),
+            canonicalPixels = canonical.copyOf(),
+            primaryBoard = primaryBoard.copyOf(),
+            trustedBoard = trustedBoard.copyOf(),
+            squareConfidences = squareConfidences.copyOf(),
+            overallConfidence = overallConfidence,
+            orientation = orientation,
+            arrowMask = arrowMask?.copyOf(),
+            frameSequence = frameSequence
+        )
+        pendingChessTalVerification.getAndSet(request)?.let(::clearSecondaryChessTalRequest)
+        scheduleSecondaryChessTalVerificationDrain(worker)
+    }
+
+    private fun scheduleSecondaryChessTalVerificationDrain(worker: Handler) {
+        if (!chessTalVerificationInFlight.compareAndSet(false, true)) return
+        val posted = worker.post {
+            try {
+                while (serviceAlive) {
+                    val request = pendingChessTalVerification.getAndSet(null) ?: break
+                    if (request.requestId != chessTalVerificationSequence.get() ||
+                        request.epoch != verificationEpoch.get()
+                    ) {
+                        clearSecondaryChessTalRequest(request)
+                        continue
+                    }
+
+                    val startedNs = System.nanoTime()
+                    val scan = RustChessCore.chessTalScan(
+                        request.canonicalPixels,
+                        DuckVisionEngine.BOARD_SIZE,
+                        DuckVisionEngine.BOARD_SIZE,
+                        request.orientation == "black"
+                    )
+                    val secondaryPosition = scan?.takeIf { it.score >= 1.0f }?.let {
+                        ChessPosition.fromFen("${it.fen} w - - 0 1")
+                    }
+                    val secondaryDisagrees = secondaryPosition != null &&
+                        !secondaryPosition.board.contentEquals(request.primaryBoard)
+                    val fused = if (secondaryPosition != null) {
+                        RustChessCore.fuseBoardEvidence(
+                            trustedBoard = request.trustedBoard,
+                            primaryBoard = request.primaryBoard,
+                            secondaryBoard = secondaryPosition.board,
+                            secondarySquareConfidences = scan?.squareConfidences,
+                            secondarySquareMargins = scan?.squareMargins,
+                            secondaryMaskedSquares = arrowMaskToSquareMask(request.arrowMask),
+                            squareConfidences = request.squareConfidences,
+                            overallConfidence = request.overallConfidence,
+                            secondaryScore = scan?.score ?: 0f,
+                            blackOrientation = request.orientation == "black"
+                        )?.takeIf { it.contentEquals(request.primaryBoard) }
+                    } else null
+                    val confirmed = fused != null
+                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                    val expectedBoard = request.primaryBoard.copyOf()
+                    val requestId = request.requestId
+                    val requestEpoch = request.epoch
+                    val requestFrame = request.frameSequence
+                    val signature = "${request.orientation}:${request.primaryBoard.concatToString()}"
+                    clearSecondaryChessTalRequest(request)
+
+                    val target = captureHandler
+                    if (target == null) {
+                        expectedBoard.fill('.')
+                    } else {
+                        target.post {
+                            try {
+                                if (!serviceAlive ||
+                                    requestEpoch != verificationEpoch.get() ||
+                                    requestId != chessTalVerificationSequence.get() ||
+                                    pendingSync ||
+                                    !gameTracker.position.board.contentEquals(expectedBoard)
+                                ) return@post
+
+                                when {
+                                    confirmed -> Log.d(
+                                        "DuckChessLive",
+                                        "Background ChessTal verification confirmed frame=$requestFrame elapsedMs=$elapsedMs"
+                                    )
+                                    secondaryDisagrees -> {
+                                        Log.w(
+                                            "DuckChessLive",
+                                            "Background ChessTal disagreement at frame=$requestFrame; invalidating analysis and requesting fresh recognition"
+                                        )
+                                        lastScheduledChessTalSignature = null
+                                        invalidateStaleBoardAnalysis()
+                                        noteUnresolvedLiveObservation(
+                                            System.currentTimeMillis(),
+                                            "background ChessTal verification disagreed with the published board"
+                                        )
+                                        triggerCleanSync(130L)
+                                    }
+                                    else -> {
+                                        Log.i(
+                                            "DuckChessLive",
+                                            "Background ChessTal verification inconclusive at frame=$requestFrame elapsedMs=$elapsedMs"
+                                        )
+                                        if (lastScheduledChessTalSignature == signature) {
+                                            lastScheduledChessTalSignature = null
+                                        }
+                                    }
+                                }
+                            } finally {
+                                expectedBoard.fill('.')
+                            }
+                        }
+                    }
+                }
+            } finally {
+                chessTalVerificationInFlight.set(false)
+                if (pendingChessTalVerification.get() != null && serviceAlive) {
+                    chessTalVerificationHandler?.let { scheduleSecondaryChessTalVerificationDrain(it) }
+                }
+            }
+        }
+        if (!posted) {
+            chessTalVerificationInFlight.set(false)
+            pendingChessTalVerification.getAndSet(null)?.let(::clearSecondaryChessTalRequest)
+        }
     }
 
     private fun collectForceSyncSample(bmp: Bitmap, frameSequence: Long): Boolean {
@@ -2906,7 +3096,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     fuseRecognitionBoard(
                         canonical, visionPosition.board, openingVision.squareConfidences,
                         minOf(opening.confidence, openingVision.confidence), fusionTrusted,
-                        requireSecondary = true, orientation = opening.orientation
+                        orientation = opening.orientation
                     )
                 } else null
                 if (pos != null && fused != null && fused.contentEquals(pos.board)) {
@@ -3707,8 +3897,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     fuseRecognitionBoard(
                         canonical, openingPosition.board, openingVision.squareConfidences,
                         minOf(possibleNewGame.confidence, openingVision.confidence),
-                        trackedPosition.board, requireSecondary = true,
-                        orientation = possibleNewGame.orientation, arrowMask = activeMask
+                        trackedPosition.board, orientation = possibleNewGame.orientation, arrowMask = activeMask
                     )
                 } else null
                 if (newPos != null && fusedOpening != null && fusedOpening.contentEquals(newPos.board)) {
