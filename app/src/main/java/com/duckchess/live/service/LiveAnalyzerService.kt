@@ -89,6 +89,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val boardFen: String,
         val whiteToMove: Boolean
     )
+
+    private data class BackgroundDuckFusionRequest(
+        val requestId: Long,
+        val epoch: Long,
+        val canonical: IntArray,
+        val primaryBoard: CharArray,
+        val squareConfidences: FloatArray,
+        val overallConfidence: Float,
+        val trustedBoard: CharArray,
+        val secondaryMaskedSquares: BooleanArray,
+        val orientation: String,
+        val frameSequence: Long,
+        val boardFen: String
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var settingsStore: SettingsStore
     private lateinit var stockfish: StockfishUciEngine
@@ -125,7 +139,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private val verificationEpoch = AtomicLong(0L)
     private val verificationInFlight = AtomicBoolean(false)
     private val pendingBoardVerification = AtomicReference<BackgroundBoardVerificationRequest?>(null)
+    private val duckFusionRequestSequence = AtomicLong(0L)
+    private val duckFusionVerificationInFlight = AtomicBoolean(false)
+    private val pendingDuckFusionVerification = AtomicReference<BackgroundDuckFusionRequest?>(null)
     private var lastAppliedVerificationFrameSequence = 0L
+    private var lastAppliedDuckFusionFrameSequence = 0L
 
     @Volatile
     private var captureHandler: Handler? = null
@@ -1072,6 +1090,107 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
     }
 
+    /**
+     * Runs DuckFusion as an independent observer on immutable copies. Its callback is
+     * accepted only while the same board placement is still authoritative; it never
+     * writes a board or rolls state back itself.
+     */
+    private fun scheduleBackgroundDuckFusionVerification(
+        canonical: IntArray,
+        primaryBoard: CharArray,
+        squareConfidences: FloatArray,
+        overallConfidence: Float,
+        trustedBoard: CharArray,
+        arrowMask: BooleanArray?,
+        orientation: String,
+        frameSequence: Long,
+        boardFen: String
+    ) {
+        val worker = verificationHandler ?: return
+        if (!serviceAlive || frameSequence <= 0L) return
+        val request = BackgroundDuckFusionRequest(
+            requestId = duckFusionRequestSequence.incrementAndGet(),
+            epoch = verificationEpoch.get(),
+            canonical = canonical.copyOf(),
+            primaryBoard = primaryBoard.copyOf(),
+            squareConfidences = squareConfidences.copyOf(),
+            overallConfidence = overallConfidence,
+            trustedBoard = trustedBoard.copyOf(),
+            secondaryMaskedSquares = arrowMaskToSquareMask(arrowMask),
+            orientation = orientation,
+            frameSequence = frameSequence,
+            boardFen = boardFen
+        )
+        pendingDuckFusionVerification.getAndSet(request)?.canonical?.fill(0)
+        scheduleDuckFusionVerificationDrain(worker)
+    }
+
+    private fun scheduleDuckFusionVerificationDrain(worker: Handler) {
+        if (!duckFusionVerificationInFlight.compareAndSet(false, true)) return
+        val posted = worker.post {
+            try {
+                while (serviceAlive) {
+                    val job = pendingDuckFusionVerification.getAndSet(null) ?: break
+                    if (job.requestId != duckFusionRequestSequence.get() ||
+                        job.epoch != verificationEpoch.get()
+                    ) {
+                        job.canonical.fill(0)
+                        continue
+                    }
+                    val secondary = RustChessCore.chessTalScan(
+                        job.canonical,
+                        DuckVisionEngine.BOARD_SIZE,
+                        DuckVisionEngine.BOARD_SIZE,
+                        job.orientation == "black"
+                    )
+                    val secondaryPosition = secondary?.takeIf { it.score >= 1.0f }?.let {
+                        ChessPosition.fromFen("${it.fen} w - - 0 1")
+                    }
+                    val fused = RustChessCore.fuseBoardEvidence(
+                        trustedBoard = job.trustedBoard,
+                        primaryBoard = job.primaryBoard,
+                        secondaryBoard = secondaryPosition?.board,
+                        secondarySquareConfidences = secondary?.squareConfidences,
+                        secondarySquareMargins = secondary?.squareMargins,
+                        secondaryMaskedSquares = job.secondaryMaskedSquares,
+                        squareConfidences = job.squareConfidences,
+                        overallConfidence = job.overallConfidence,
+                        secondaryScore = secondary?.score ?: 0f,
+                        blackOrientation = job.orientation == "black"
+                    )?.takeIf { it.contentEquals(job.primaryBoard) }
+                    job.canonical.fill(0)
+                    captureHandler?.post {
+                        if (!serviceAlive ||
+                            job.epoch != verificationEpoch.get() ||
+                            job.requestId != duckFusionRequestSequence.get() ||
+                            job.frameSequence < lastAppliedDuckFusionFrameSequence ||
+                            pendingSync ||
+                            gameTracker.position.boardFen() != job.boardFen
+                        ) return@post
+                        lastAppliedDuckFusionFrameSequence = job.frameSequence
+                        if (fused == null) {
+                            Log.w("DuckChessLive", "Background DuckFusion disagreed at frame=${job.frameSequence}")
+                            cancelAutoPlay(false)
+                            invalidateStaleBoardAnalysis()
+                            triggerCleanSync(130L)
+                        } else {
+                            Log.d("DuckChessLive", "Background DuckFusion confirmed frame=${job.frameSequence}")
+                        }
+                    }
+                }
+            } finally {
+                duckFusionVerificationInFlight.set(false)
+                if (pendingDuckFusionVerification.get() != null && serviceAlive) {
+                    verificationHandler?.let { scheduleDuckFusionVerificationDrain(it) }
+                }
+            }
+        }
+        if (!posted) {
+            duckFusionVerificationInFlight.set(false)
+            pendingDuckFusionVerification.getAndSet(null)?.canonical?.fill(0)
+        }
+    }
+
     private fun stopBackgroundVerificationThread() {
         verificationEpoch.incrementAndGet()
         verificationRequestSequence.incrementAndGet()
@@ -1082,6 +1201,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
         handler?.removeCallbacksAndMessages(null)
         verificationInFlight.set(false)
         pendingBoardVerification.getAndSet(null)?.pixels?.fill(0)
+        duckFusionRequestSequence.incrementAndGet()
+        pendingDuckFusionVerification.getAndSet(null)?.canonical?.fill(0)
+        duckFusionVerificationInFlight.set(false)
         thread?.quitSafely()
     }
 
@@ -3209,6 +3331,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
 
+
+        if (!stableObservedPosition.board.contentEquals(trackedPosition.board)) {
+            scheduleBackgroundDuckFusionVerification(
+                canonical = canonical,
+                primaryBoard = stableObservedPosition.board,
+                squareConfidences = rec.squareConfidences,
+                overallConfidence = rec.confidence,
+                trustedBoard = trustedCanonicalPosition?.board ?: trackedPosition.board,
+                arrowMask = activeMask,
+                orientation = vision.orientation,
+                frameSequence = frameSequence,
+                boardFen = stableObservedPosition.boardFen()
+            )
+        }
 
         // Clean one-ply screen reads may update immediately. The prior confirmed position
         // remains separately retained until a newer capture confirms this provisional chain.
