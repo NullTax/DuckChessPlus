@@ -2826,11 +2826,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val activeMask = if (arrowsTemporarilySuppressed) null else currentArrowMask
         // The last trusted arrows remain visible during verification. Exclude their stable
         // geometry from both ordinary and deep recognition.
-        val rawRecognition = if (unclearProtectionActive) {
+        val directRecognition = if (unclearProtectionActive) {
             vision.recognizeBestOrientation(canonical, arrowMask = activeMask, preferredOrientation = null)
         } else {
             vision.recognize(canonical, activeMask)
         }
+        val rawRecognition = preserveTrustedUnchangedSquares(canonical, directRecognition, activeMask)
         val recognitionElapsedMs = (System.nanoTime() - processingStartedNs) / 1_000_000L
         val trackedPosition = gameTracker.position
         val currentBoardForConfidence = trackedPosition.board
