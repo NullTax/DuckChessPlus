@@ -3387,7 +3387,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 recordBlackFrameObservation(false)
                 setLastEvaluatedThumb(curThumb)
                 staticSinceMs = nowMs
-                if (rec.boardFen == gameTracker.position.boardFen()) {
+                if (provisionalFrameToken == null && rec.boardFen == gameTracker.position.boardFen()) {
                     vision.learnFromConfirmed(canonical, rec.boardFen, rec.squareConfidences, activeMask)
                 }
                 if (provisionalFrameToken == null) {
