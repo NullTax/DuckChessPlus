@@ -1040,6 +1040,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun scrubCaptureMemory(releaseArrays: Boolean = false) {
+        clearTrustedBoardPixelCache()
         releaseLatestFrameBitmap()
         latestFrameTimestampMs = 0L
         latestFrameSequence = 0L
@@ -1665,6 +1666,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun resetLiveTrackingCache(clearEvaluatedThumb: Boolean = true) {
+        clearTrustedBoardPixelCache()
         // prevFrameThumb and lastEvaluatedThumb frequently alias the SAME IntArray (both assigned from curThumb).
         // Only zero an array when no surviving reference still needs it as the change-detection baseline.
         val prevThumb = prevFrameThumb
@@ -2499,6 +2501,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (pos != null && fused != null && fused.contentEquals(pos.board)) {
                     vision.calibrate(canonical, pos.boardFen(), opening.orientation, arrowMask = currentArrowMask)
                     gameTracker.reset(pos, opening.movesUci.lastOrNull())
+                    rememberTrustedBoardPixels(canonical, currentArrowMask, gameTracker.position)
                     hasValidBoardSync = true
                     captureHandler?.removeCallbacks(releaseIdleStockfishRunnable)
                     setLastEvaluatedThumb(extractBoardThumb48(bmp, norm))
@@ -3193,6 +3196,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (newPos != null && fusedOpening != null && fusedOpening.contentEquals(newPos.board)) {
                     vision.calibrate(canonical, newPos.boardFen(), possibleNewGame.orientation, arrowMask = activeMask)
                     gameTracker.reset(newPos, possibleNewGame.movesUci.lastOrNull())
+                    rememberTrustedBoardPixels(canonical, activeMask, gameTracker.position)
                     pendingConfirmFen = null
                     holdingPieceSinceMs = 0L
                     premoveQueuedSinceMs = 0L
@@ -3292,6 +3296,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (rec.boardFen == gameTracker.position.boardFen()) {
                     vision.learnFromConfirmed(canonical, rec.boardFen, rec.squareConfidences, activeMask)
                 }
+                rememberTrustedBoardPixels(canonical, activeMask, gameTracker.position)
                 val frameAgeMs = if (frameTimestampNs > 0L) {
                     ((System.nanoTime() - frameTimestampNs).coerceAtLeast(0L) / 1_000_000L)
                 } else -1L
