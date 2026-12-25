@@ -102,7 +102,7 @@ fn fuse(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFuseBoardEvidence(
-    env: JNIEnv<'_>, _class: JClass,
+    mut env: JNIEnv<'_>, _class: JClass,
     trusted_board: JString, primary_board: JString, secondary_board: JString,
     secondary_masked_squares: JBooleanArray,
     secondary_confidences: JFloatArray, secondary_margins: JFloatArray,
@@ -392,7 +392,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbGene
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbPair(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass,
     host: JString,
     port: jint,
@@ -495,7 +495,7 @@ fn build_helper_command(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAdbStartDetachedHelper(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass,
     host: JString,
     port: jint,
@@ -3350,7 +3350,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetOv
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAcceptOverlayRevision(
-    env: JNIEnv<'_>, _class: JClass, generation: jlong, frame_sequence: jlong,
+    mut env: JNIEnv<'_>, _class: JClass, generation: jlong, frame_sequence: jlong,
     position_key: JString, black_orientation: jboolean,
 ) -> jboolean {
     if generation <= 0 || frame_sequence <= 0 { return JNI_FALSE; }
@@ -3393,7 +3393,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeStartUn
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeObserveUnclearProtection(
-    env: JNIEnv<'_>, _class: JClass, frame_sequence: jlong, now_elapsed_ms: jlong,
+    mut env: JNIEnv<'_>, _class: JClass, frame_sequence: jlong, now_elapsed_ms: jlong,
     trusted_board: JString, observed_board: JString, black_orientation: jboolean,
     confidence: jfloat, square_confidences: JFloatArray,
 ) -> jint {
@@ -3443,7 +3443,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetUn
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeConfirmLiveObservation(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass,
     frame_sequence: jlong,
     capture_timestamp_ns: jlong,
@@ -3714,7 +3714,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRejectL
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCanAcceptLiveTransition(
-    env: JNIEnv<'_>, _class: JClass, current_board: JString, observed_board: JString,
+    mut env: JNIEnv<'_>, _class: JClass, current_board: JString, observed_board: JString,
 ) -> jboolean {
     let current: String = match env.get_string(&current_board) { Ok(v) => v.into(), Err(_) => return JNI_FALSE };
     let observed: String = match env.get_string(&observed_board) { Ok(v) => v.into(), Err(_) => return JNI_FALSE };
@@ -3723,7 +3723,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCanAcce
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsPlausiblePosition(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass,
     board: JString,
 ) -> jboolean {
@@ -3736,7 +3736,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsPlaus
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeMatchesMoveGeometry(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass,
     board: JString,
     piece: jchar,
@@ -3800,7 +3800,7 @@ fn attack_map(board: &[u8], by_white: bool) -> u64 {
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAttackMap(
-    env: JNIEnv<'_>, _class: JClass, board: JString, by_white: jboolean,
+    mut env: JNIEnv<'_>, _class: JClass, board: JString, by_white: jboolean,
 ) -> jlong {
     let board: String = match env.get_string(&board) { Ok(value) => value.into(), Err(_) => return 0 };
     attack_map(board.as_bytes(), by_white == JNI_TRUE) as jlong
@@ -3939,7 +3939,7 @@ fn repair_material_overflow(board: &[u8], costs: &[f32]) -> Option<[u8; 64]> {
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAnalyzePosition(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass,
     board: JString,
 ) -> jlongArray {
@@ -3970,7 +3970,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAnalyze
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairMaterialOverflow(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass,
     board: JString,
     costs: JFloatArray,
@@ -5092,7 +5092,7 @@ fn select_legal_visual_position(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSelectLegalVisualPosition(
-    env: JNIEnv<'_>, _class: JClass,
+    mut env: JNIEnv<'_>, _class: JClass,
     current_board: JString, white_to_move: jboolean, castling: jint, ep_square: jint,
     observed_board: JString, white_mask: jlong, black_mask: jlong,
     class_costs: JFloatArray, motion_hints: JIntArray, max_plies: jint,
@@ -5945,7 +5945,7 @@ fn classify_piece_signatures_rust(
 }
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdatePieceMotionTracks(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass,
     session_id: jlong,
     current_signatures: JObjectArray,
@@ -7866,7 +7866,7 @@ fn repair_legal_visual_board_rust(
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairLegalVisualBoard(
-    env: JNIEnv<'_>, _class: JClass,
+    mut env: JNIEnv<'_>, _class: JClass,
     board: JString, costs: JFloatArray, fill_labs: JFloatArray,
     occupied_bb: jlong, white_bb: jlong, black_bb: jlong, black_orientation: jboolean,
 ) -> jlongArray {
