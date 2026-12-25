@@ -151,6 +151,51 @@ class ChessPosition private constructor(
     }
 
     /**
+     * Live bootstrap accepts a narrowly bounded one-to-two-piece recognition wobble.
+     * The normal validator above remains strict for established positions. This fallback
+     * still requires exactly one king per side, separated kings, no pawns on back ranks,
+     * and caps the material excess so a noisy first frame cannot become an arbitrary board.
+     */
+    fun isPlausibleForLiveBootstrap(): Boolean {
+        var wk = 0
+        var bk = 0
+        var wkSq = -1
+        var bkSq = -1
+        var wp = 0
+        var bp = 0
+        var wTotal = 0
+        var bTotal = 0
+        for (sq in 0 until 64) {
+            when (val piece = rawBoard[sq]) {
+                '.' -> Unit
+                'K' -> { wk++; wkSq = sq; wTotal++ }
+                'k' -> { bk++; bkSq = sq; bTotal++ }
+                'P' -> {
+                    val rank = sq shr 3
+                    if (rank == 0 || rank == 7) return false
+                    wp++; wTotal++
+                }
+                'p' -> {
+                    val rank = sq shr 3
+                    if (rank == 0 || rank == 7) return false
+                    bp++; bTotal++
+                }
+                in "NBRQ" -> wTotal++
+                in "nbrq" -> bTotal++
+                else -> return false
+            }
+        }
+        if (wk != 1 || bk != 1 || wp > 9 || bp > 9 || wTotal > 18 || bTotal > 18) return false
+        if (wp + promotedOfficerExcess(rawBoard, white = true) > 9) return false
+        if (bp + promotedOfficerExcess(rawBoard, white = false) > 9) return false
+        val kingDistance = maxOf(
+            abs((wkSq shr 3) - (bkSq shr 3)),
+            abs((wkSq and 7) - (bkSq and 7))
+        )
+        return kingDistance >= 2
+    }
+
+    /**
      * Returns a copy whose castlingMask includes any home-square King+Rook rights
      * physically present on the board (so castling seen on a real chess app is always legal
      * even after a mid-game resync).
