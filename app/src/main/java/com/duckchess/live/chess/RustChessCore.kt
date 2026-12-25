@@ -378,6 +378,24 @@ object RustChessCore {
     }
 
 
+    /**
+     * Rust selects only squares whose confidence/margin is weak or whose pixels were
+     * obscured by the overlay. Bit zero maps to visual square zero (a8 in FEN order).
+     */
+    fun squareRecoveryMask(
+        confidences: FloatArray,
+        margins: FloatArray,
+        maskedSquares: BooleanArray
+    ): Long? {
+        if (!available || confidences.size != 64 || margins.size != 64 ||
+            maskedSquares.size != 64) return null
+        return try {
+            nativeSquareRecoveryMask(confidences, margins, maskedSquares)
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun locateBoard(argb: IntArray, width: Int, height: Int): IntArray? {
         if (!available || width < 160 || height < 160 || argb.size < width * height) return null
         return try {
@@ -1177,6 +1195,9 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeVerifyCachedRegion(argb: IntArray, width: Int, height: Int, left: Int, top: Int, size: Int): Boolean
+
+    @JvmStatic
+    private external fun nativeSquareRecoveryMask(confidences: FloatArray, margins: FloatArray, maskedSquares: BooleanArray): Long
 
     @JvmStatic
     private external fun nativeLocateBoard(argb: IntArray, width: Int, height: Int): IntArray
