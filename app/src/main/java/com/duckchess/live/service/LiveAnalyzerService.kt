@@ -1798,9 +1798,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 showEvalBar = settingsStore.settings.showOverlayEvalBar,
                 arrowOpacityPercent = settingsStore.settings.arrowOpacityPercent
             )
-            LiveStateRepository.update {
-                it.copy(analysis = null, statusMessage = "Board changed · verifying recognition")
-            }
+            // Do not publish a generic status from this delayed main-thread callback.
+            // The capture worker immediately publishes the precise locator/recognition/fusion
+            // stage; overwriting it here can leave the HUD stuck on "verifying recognition".
+            LiveStateRepository.update { it.copy(analysis = null) }
             floatingHudView?.render(LiveStateRepository.current)
         }
     }
