@@ -177,22 +177,27 @@ pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_native
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeValidateTap(
     mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
-    expected_generation: jlong, fen: JString<'_>, move_uci: JString<'_>
+    expected_generation: jlong, fen: JString<'_>, move_uci: JString<'_>,
+    package_name: JString<'_>, visible_text: JString<'_>
 ) -> jboolean {
-    let (Some(fen), Some(move_uci)) = (read_string(&mut env, &fen), read_string(&mut env, &move_uci))
-        else { return JNI_FALSE; };
+    let (Some(fen), Some(move_uci), Some(package_name), Some(visible_text)) = (
+        read_string(&mut env, &fen), read_string(&mut env, &move_uci),
+        read_string(&mut env, &package_name), read_string(&mut env, &visible_text)
+    ) else { return JNI_FALSE; };
     let Some(s) = session(session_id) else { return JNI_FALSE; };
     let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
-    let current = &pipeline.state.snapshot;
-    let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
-    if position.fen() != fen || current.board_generation != expected_generation as u64 ||
-        !position.legal_uci().iter().any(|m| m == &move_uci) {
+    let generation = pipeline.state.snapshot.board_generation;
+    let Some(position) = pipeline.state.snapshot.position.as_ref() else { return JNI_FALSE; };
+    let position = position.clone();
+    if !bot_target_allowed(&package_name, &visible_text) ||
+        !pipeline.auto_play.validate_each_tap(
+            &position, generation, expected_generation as u64, &fen, &move_uci
+        ) {
         pipeline.auto_play.cancel();
         return JNI_FALSE;
     }
     JNI_TRUE
 }
-
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeTapPoints(
     mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,

@@ -6,12 +6,15 @@ import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import com.duckchess.live.debug.WirelessDebuggingPairingCoordinator
 import com.duckchess.live.model.NormalizedRect
 
-/** Window awareness and opt-in two-tap execution. Vision/Rust remain responsible for capture and verification. */
+/** Android-only window observation and gesture dispatch. Move policy and geometry live in Rust. */
 class DuckChessAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    data class ForegroundSnapshot(val packageName: String, val visibleText: String)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -21,99 +24,104 @@ class DuckChessAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         when (event?.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                AccessibilityWindowSignals.recordWindowChange()
-            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> AccessibilityWindowSignals.recordWindowChange()
         }
         WirelessDebuggingPairingCoordinator.inspectSettingsPairingScreen(this, event?.packageName?.toString())
     }
 
     override fun onInterrupt() = Unit
+
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         if (active === this) active = null
         return super.onUnbind(intent)
     }
+
     override fun onDestroy() {
         if (active === this) active = null
         super.onDestroy()
     }
 
-    private data class ForegroundWindowSnapshot(
-        val packageName: String?,
-        val visibleText: String
-    )
-
-    private fun readActiveWindowSnapshot(): ForegroundWindowSnapshot {
-        val root = rootInActiveWindow ?: return ForegroundWindowSnapshot(null, "")
+    private fun readActiveWindowSnapshot(): ForegroundSnapshot? {
+        val root = rootInActiveWindow ?: return null
+        val packageName = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return null
         val text = StringBuilder(512)
-        fun collect(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+        fun collect(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 12 || text.length >= 12_000) return
             node.text?.toString()?.let { text.append(' ').append(it) }
             node.contentDescription?.toString()?.let { text.append(' ').append(it) }
-            for (index in 0 until minOf(node.childCount, 80)) {
-                collect(node.getChild(index), depth + 1)
-            }
+            for (i in 0 until minOf(node.childCount, 80)) collect(node.getChild(i), depth + 1)
         }
         collect(root, 0)
-        return ForegroundWindowSnapshot(root.packageName?.toString(), text.toString())
+        return ForegroundSnapshot(packageName, text.toString())
     }
 
-    private fun executeTwoTapMove(
+    private fun executeMove(
+        sessionId: Long,
         uci: String,
         board: NormalizedRect,
         orientation: String,
         screenWidth: Int,
         screenHeight: Int,
         expectedGeneration: Long,
+        expectedFen: String,
         currentGeneration: () -> Long,
         callback: (Boolean, String) -> Unit
     ) {
+        fun fail(reason: String) { callback(false, reason) }
         if (currentGeneration() != expectedGeneration) {
-            callback(false, "Board changed before Auto Play could tap"); return
-        }
-        val initialWindow = readActiveWindowSnapshot()
-        val initialDecision = AutoPlayTargetPolicy.evaluate(
-            initialWindow.packageName, initialWindow.visibleText
-        )
-        if (!initialDecision.allowed) {
-            callback(false, "Auto Play blocked · ${AutoPlayTargetPolicy.describeBlocked(initialDecision)}")
+            fail("Board changed before Auto Play could tap")
             return
         }
-        val points = BoardTapGeometry.mapMove(uci, board, orientation, screenWidth, screenHeight)
-        if (points == null) { callback(false, "Invalid move or board coordinates"); return }
-
-        // A board generation is checked immediately before each gesture.
-        if (currentGeneration() != expectedGeneration) {
-            callback(false, "Board changed before source tap"); return
+        val firstWindow = readActiveWindowSnapshot()
+        if (firstWindow == null) {
+            fail("No active foreground window")
+            return
         }
-        dispatchTap(points.first.x, points.first.y) { first ->
-            if (!first) { callback(false, "Source tap was not dispatched"); return@dispatchTap }
+        if (!NativeLivePipeline.validateAutoPlay(
+                sessionId, expectedGeneration, expectedFen, uci,
+                firstWindow.packageName, firstWindow.visibleText
+            )) {
+            fail("Auto Play blocked · Unsupported target, bot not detected, or move is stale")
+            return
+        }
+        val left = board.left * screenWidth
+        val top = board.top * screenHeight
+        val size = minOf(board.width() * screenWidth, board.height() * screenHeight)
+        val points = NativeLivePipeline.tapPoints(
+            sessionId, expectedGeneration, expectedFen, uci,
+            left, top, size, screenWidth, screenHeight, orientation == "black"
+        )
+        if (points == null) {
+            fail("Rust rejected move geometry or board generation")
+            return
+        }
+
+        fun validateCurrentWindow(): Boolean {
+            if (currentGeneration() != expectedGeneration) return false
+            val current = readActiveWindowSnapshot() ?: return false
+            if (current.packageName != firstWindow.packageName) return false
+            return NativeLivePipeline.validateTap(
+                sessionId, expectedGeneration, expectedFen, uci,
+                current.packageName, current.visibleText
+            )
+        }
+
+        if (!validateCurrentWindow()) {
+            fail("Board or foreground bot target changed before source tap")
+            return
+        }
+        dispatchTap(points[0], points[1]) { first ->
+            if (!first) {
+                fail("Source tap was not dispatched")
+                return@dispatchTap
+            }
             mainHandler.postDelayed({
-                if (currentGeneration() != expectedGeneration) {
-                    callback(false, "Board changed after source tap · destination tap cancelled")
+                if (!validateCurrentWindow()) {
+                    fail("Board or foreground target changed · destination tap cancelled")
                     return@postDelayed
                 }
-                val destinationWindow = readActiveWindowSnapshot()
-                val destinationDecision = AutoPlayTargetPolicy.evaluate(
-                    destinationWindow.packageName, destinationWindow.visibleText
-                )
-                if (!destinationDecision.allowed ||
-                    destinationWindow.packageName != initialWindow.packageName
-                ) {
-                    val reason = if (!destinationDecision.allowed) {
-                        AutoPlayTargetPolicy.describeBlocked(destinationDecision)
-                    } else {
-                        "Foreground app changed between move taps"
-                    }
-                    callback(false, "Auto Play stopped · $reason")
-                    return@postDelayed
-                }
-                if (currentGeneration() != expectedGeneration) {
-                    callback(false, "Board changed before destination tap")
-                    return@postDelayed
-                }
-                dispatchTap(points.second.x, points.second.y) { second ->
+                dispatchTap(points[2], points[3]) { second ->
                     callback(second, if (second) "Both move taps dispatched" else "Destination tap was not dispatched")
                 }
             }, 110L)
@@ -131,28 +139,34 @@ class DuckChessAccessibilityService : AccessibilityService() {
         if (!accepted) callback(false)
     }
 
-
     companion object {
         @Volatile private var active: DuckChessAccessibilityService? = null
+
+        fun activeWindowForAutoPlay(): Pair<String, String>? =
+            active?.readActiveWindowSnapshot()?.let { it.packageName to it.visibleText }
+
         fun dispatchMove(
+            sessionId: Long,
             uci: String,
             board: NormalizedRect,
             orientation: String,
             screenWidth: Int,
             screenHeight: Int,
             expectedGeneration: Long,
+            expectedFen: String,
             currentGeneration: () -> Long,
             callback: (Boolean, String) -> Unit
         ): Boolean {
             val service = active ?: return false
             service.mainHandler.post {
-                service.executeTwoTapMove(
-                    uci, board, orientation, screenWidth, screenHeight,
-                    expectedGeneration, currentGeneration, callback
+                service.executeMove(
+                    sessionId, uci, board, orientation, screenWidth, screenHeight,
+                    expectedGeneration, expectedFen, currentGeneration, callback
                 )
             }
             return true
         }
+
         fun isConnected(): Boolean = active != null
     }
 }
