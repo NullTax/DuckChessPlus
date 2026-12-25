@@ -11,6 +11,7 @@ import com.duckchess.live.model.MoveSuggestion
 import com.duckchess.live.vision.BoardDetector
 import com.duckchess.live.vision.DuckVisionEngine
 import com.duckchess.live.vision.GeometricArrowMask
+import com.duckchess.live.service.ChangedSquareMoveMatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -108,6 +109,51 @@ class VisionPipelineTest {
             'q' -> max(abs(y - 0.50f) - 0.30f, dx - 0.25f)
             else -> max(abs(y - 0.50f) - 0.32f, dx - 0.22f)
         }
+    }
+
+    @Test
+    fun changedSquareShadowMatchesScreenTransitionsIncludingSpecialAndRapidMoves() {
+        val vision = DuckVisionEngine(null)
+        val start = ChessPosition.start()
+        val initialFrame = renderPhoneScreenshot(start, orientation = "white", boardTop = 320)
+        val initialCanonical = vision.cropAndCanonicalize(initialFrame, 540, 1200, 0, 320, 540)
+        assertTrue(vision.calibrate(initialCanonical, start.boardFen(), "white"))
+
+        fun verifyTransition(before: ChessPosition, moves: List<String>) {
+            var after = before
+            for (move in moves) after = requireNotNull(after.applyUci(move))
+            val beforeFrame = renderPhoneScreenshot(before, orientation = "white", boardTop = 320)
+            val afterFrame = renderPhoneScreenshot(after, orientation = "white", boardTop = 320)
+            val beforeCanonical = vision.cropAndCanonicalize(beforeFrame, 540, 1200, 0, 320, 540)
+            val afterCanonical = vision.cropAndCanonicalize(afterFrame, 540, 1200, 0, 320, 540)
+            val changedSquares = ChangedSquareMoveMatcher.detectChangedSquares(
+                beforeCanonical, afterCanonical, null, null, "white"
+            )
+            val recognition = vision.recognize(afterCanonical)
+            assertEquals("Recognizer must read the complete post-move board", after.boardFen(), recognition.boardFen)
+            val proposal = ChangedSquareMoveMatcher.propose(
+                before, recognition.boardFen.let { ChessPosition.fromFen("$it w - - 0 1")!!.board },
+                changedSquares, maxPlies = 2
+            )
+            assertTrue("Expected a unique proposal for $moves, got ${proposal.candidatePaths}", proposal.isUnique)
+            assertEquals(moves, proposal.proposedMoves)
+            assertTrue("Every changed piece square must have pixel evidence", changedSquares.containsAll(proposal.observedChangedSquares))
+        }
+
+        verifyTransition(start, listOf("e2e4"))
+        verifyTransition(start, listOf("e2e4", "e7e5"))
+        verifyTransition(
+            requireNotNull(ChessPosition.fromFen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")),
+            listOf("e1g1")
+        )
+        verifyTransition(
+            requireNotNull(ChessPosition.fromFen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1")),
+            listOf("e5d6")
+        )
+        verifyTransition(
+            requireNotNull(ChessPosition.fromFen("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")),
+            listOf("a7a8q")
+        )
     }
 
     @Test
