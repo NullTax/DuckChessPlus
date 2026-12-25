@@ -2115,7 +2115,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             forceSyncConsensus.reset()
             val stage = when {
                 parsed == null -> "piece recognizer returned an invalid board"
-                !parsed.isPlausiblePieceCounts() -> "piece counts failed plausibility checks"
+                !parsed.isPlausibleForLiveBootstrap() -> "piece counts failed plausibility checks"
                 else -> "DuckFusion rejected uncertain or disagreeing squares"
             }
             latestCaptureDiagnostics =
@@ -2311,7 +2311,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val fusedBoard = recognizedPosition?.let {
                 fuseRecognitionBoard(canonical, it.board, rec.squareConfidences, rec.confidence, fusionTrusted)
             }
-            if (recognizedPosition == null || !recognizedPosition.isPlausiblePieceCounts() || fusedBoard == null) {
+            if (recognizedPosition == null || !recognizedPosition.isPlausibleForLiveBootstrap() || fusedBoard == null) {
                 if (recognizedPosition != null && !recognizedPosition.board.contentEquals(fusionTrusted)) {
                     invalidateStaleBoardAnalysis()
                 }
