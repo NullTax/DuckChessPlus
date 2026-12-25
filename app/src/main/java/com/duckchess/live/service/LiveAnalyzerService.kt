@@ -177,9 +177,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile
     private var pendingManualSync = false
 
-    // A manual Sync is a force-reconciliation request: require three consecutive,
-    // independently captured and identical board readings before changing game state.
-    private val forceSyncConsensus = ForceSyncConsensus(requiredFrames = 3)
+    // Live bootstrap uses two distinct matching fresh frames for responsive startup.
+    // Per-square DuckFusion confidence checks remain in force before consensus.
+    private val forceSyncConsensus = ForceSyncConsensus(requiredFrames = 2)
     private var forceSyncStartedAtMs = 0L
 
     @Volatile
@@ -2108,7 +2108,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val fused = parsed?.let {
             fuseRecognitionBoard(canonical, it.board, reading.squareConfidences, reading.confidence, fusionTrusted)
         }
-        if (parsed == null || !parsed.isPlausiblePieceCounts() || fused == null) {
+        if (parsed == null || !parsed.isPlausibleForLiveBootstrap() || fused == null) {
             if (parsed != null && !parsed.board.contentEquals(fusionTrusted)) {
                 invalidateStaleBoardAnalysis()
             }
