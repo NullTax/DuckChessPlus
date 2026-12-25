@@ -15,6 +15,7 @@ pub struct StateSnapshot {
     pub capture_generation: u64,
     pub board_generation: u64,
     pub latest_frame_sequence: u64,
+    pub latest_timestamp_ms: u64,
     pub last_accepted_frame_sequence: u64,
     pub position: Option<Position>,
     pub orientation: String,
@@ -62,6 +63,7 @@ impl StateOwner {
     pub fn begin_frame(&mut self, sequence: u64, timestamp_ms: u64, force_sync: bool) -> Option<FrameTicket> {
         if sequence == 0 || sequence <= self.snapshot.latest_frame_sequence { return None; }
         self.snapshot.latest_frame_sequence = sequence;
+        self.snapshot.latest_timestamp_ms = timestamp_ms;
         self.snapshot.capture_generation = self.snapshot.capture_generation.wrapping_add(1).max(1);
         if force_sync { self.snapshot.sync_pending = true; }
         Some(FrameTicket {

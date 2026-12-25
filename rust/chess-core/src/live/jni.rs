@@ -63,10 +63,41 @@ pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_native
     if env.get_int_array_region(&pixels, 0, &mut argb).is_err() { return std::ptr::null_mut(); }
 
     let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+    let force = force_sync == JNI_TRUE;
     let ticket = {
         let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
-        pipeline.state.begin_frame(frame_sequence as u64, timestamp_ms as u64,
-            force_sync == JNI_TRUE || pipeline.scheduler.force_sync)
+        let forced = force || pipeline.scheduler.force_sync;
+        let disputed = pipeline.state.snapshot.disputed_since_ms > 0;
+        let ticket = pipeline.state.begin_frame(frame_sequence as u64, timestamp_ms as u64, forced);
+        if let Some(ticket) = ticket {
+            // Stable full-screen thumbnails are skipped natively. During dispute, retry
+            // recognition periodically even on identical pixels, and never gate Force Sync.
+            let retry_dispute = disputed && frame_sequence % 3 == 0;
+            let analyze = pipeline.frame_gate.should_analyze(
+                &argb, width as usize, height as usize, forced || retry_dispute
+            );
+            if !analyze {
+                pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
+                return json_string(&mut env, json!({
+                    "status":"UNCHANGED",
+                    "generation":pipeline.state.snapshot.board_generation,
+                    "frameSequence":frame_sequence,
+                    "fen":pipeline.state.snapshot.position.as_ref().map(Position::fen).unwrap_or_default(),
+                    "boardFen":pipeline.state.snapshot.position.as_ref().map(Position::placement).unwrap_or_default(),
+                    "orientation":pipeline.state.snapshot.orientation,
+                    "left":pipeline.state.snapshot.board_left,
+                    "top":pipeline.state.snapshot.board_top,
+                    "size":pipeline.state.snapshot.board_size,
+                    "confidence":pipeline.state.snapshot.confidence,
+                    "changedSquares":[],
+                    "moves":[],
+                    "requestSync":false,
+                    "requestNudge":false,
+                    "diagnostics":format!("native frame gate · skipped={} frame={}",pipeline.frame_gate.skipped_frames,frame_sequence)
+                }));
+            }
+        }
+        ticket
     };
     let Some(ticket) = ticket else {
         return json_string(&mut env, json!({
@@ -81,11 +112,13 @@ pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_native
     let observation = super::vision::scan_frame(&argb, width as usize, height as usize);
     let decision = {
         let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+        pipeline.observe_verification(frame_sequence as u64, observation.as_ref());
         let decision = pipeline.state.apply_observation(ticket, observation);
         pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
         if decision.status == "ACCEPTED_SYNC" || decision.status == "ACCEPTED_MOVE" {
             pipeline.invalidate_after_board_change();
             pipeline.watchdog.reset();
+            pipeline.queue_verification(frame_sequence as u64);
         }
         if decision.request_sync {
             pipeline.scheduler.request_force_sync();
@@ -264,10 +297,11 @@ pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_native
     let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
     let state = &pipeline.state.snapshot;
     let text = format!(
-        "captureGen={} boardGen={} latestFrame={} acceptedFrame={} scans={} rejected={} disputedAgeMs={} syncPending={}",
+        "captureGen={} boardGen={} latestFrame={} acceptedFrame={} scans={} rejected={} skipped={} verified={} verifierDisagreements={} disputedAgeMs={} syncPending={}",
         state.capture_generation, state.board_generation, state.latest_frame_sequence,
         state.last_accepted_frame_sequence, state.recognition_frames, state.rejected_frames,
-        pipeline.watchdog.unresolved_age_ms(state.latest_frame_sequence),
+        pipeline.frame_gate.skipped_frames, pipeline.verified_frames, pipeline.verification_disagreements,
+        pipeline.watchdog.unresolved_age_ms(state.latest_timestamp_ms),
         state.sync_pending
     );
     env.new_string(text).map_or(std::ptr::null_mut(), |v| v.into_raw())

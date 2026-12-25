@@ -64,8 +64,6 @@ import com.duckchess.live.config.SettingsListener
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.engine.StockfishUciEngine
 import com.duckchess.live.model.AnalysisSnapshot
-import com.duckchess.live.model.EvalScore
-import com.duckchess.live.model.EvalType
 import com.duckchess.live.model.LiveSettings
 import com.duckchess.live.model.LiveStateRepository
 import com.duckchess.live.model.MoveSuggestion
@@ -124,7 +122,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private var uiCaptureCanvas: Canvas? = null
     private var transferPixels: IntArray = IntArray(0)
     private var workerPixels: IntArray = IntArray(0)
-    private val uiThumbScratch48: IntArray = IntArray(48 * 48)
     private var capW = 0
     private var capH = 0
 
@@ -155,14 +152,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private var mainFrameLoadFailed = false
     private var webViewDestroyed = false
 
-    private data class SettledBaseline(
-        val thumb: IntArray,
-        val norm: NormalizedRect?
-    )
-
-    @Volatile
-    private var settledBaseline: SettledBaseline? = null
-
     @Volatile
     private var activityResumed = false
 
@@ -190,29 +179,10 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     @Volatile
     private var currentSuggestions: List<MoveSuggestion> = emptyList()
 
-    @Volatile
-    private var staleBoardAnalysisInvalidated = false
-
-    @Volatile
-    private var prevFrameThumb: IntArray? = null
-
-    @Volatile
-    private var lastEvaluatedThumb: IntArray? = null
-
-    @Volatile
-    private var lastFailedProbeThumb: IntArray? = null
-    private var pendingConfirmFen: String? = null
-    private var holdingPieceSinceMs = 0L
-    private var premoveQueuedSinceMs = 0L
-    private var liveFrameVerifyCounter = 0
 
     @Volatile
     private var needsFollowUpCheck = false
 
-    private var consecutiveRejectedFrames = 0
-    private var staticSinceMs = 0L
-    private var lastAutoProbeMs = 0L
-    private var lastHeartbeatMs = 0L
 
     private val themeClearListener: () -> Unit = {
         LiveStateRepository.update { it.copy(learnedThemeCount = 0) }
@@ -221,26 +191,16 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private val captureTickRunnable = object : Runnable {
         override fun run() {
             if (!activityResumed) return
-            var nextDelay = 90L
+            val nextDelay = when {
+                modalOccludedActive && !pendingSync && !pendingScrollRelocate -> 750L
+                pendingSync || pendingManualSync || pendingScrollRelocate || needsFollowUpCheck -> 90L
+                else -> 165L
+            }
             try {
-                val now = System.currentTimeMillis()
-                nextDelay = when {
-                    modalOccludedActive && !pendingSync && !pendingScrollRelocate -> 750L
-                    hasValidBoardSync && !pendingSync && !pendingScrollRelocate && currentPosition.isGameOver() -> 380L
-                    !hasValidBoardSync && !pendingSync && settledBaseline != null -> 380L
-                    hasValidBoardSync &&
-                        !pendingSync &&
-                        !pendingScrollRelocate &&
-                        !needsFollowUpCheck &&
-                        (now - staticSinceMs) > 2000L -> 165L
-                    else -> 90L
-                }
                 captureAndDispatchFrame()
             } catch (_: Throwable) {
             } finally {
-                if (activityResumed) {
-                    mainHandler.postDelayed(this, nextDelay)
-                }
+                if (activityResumed) mainHandler.postDelayed(this, nextDelay)
             }
         }
     }
@@ -984,7 +944,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     refreshTopSitePills(url)
                 }
                 if (!isReload) {
-                    settledBaseline = null
                     pendingSync = true
                 }
             }
@@ -1025,8 +984,8 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                         }
                     }
                 }
-                settledBaseline = null
-                pendingSync = true
+                    pendingSync = true
+                NativeLivePipeline.forceSync(nativeSessionId, false)
             }
 
             override fun onReceivedError(
@@ -1182,7 +1141,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     }
 
     private fun requestManualSync() {
-        settledBaseline = null
         pendingManualSync = true
         pendingSync = true
         pendingScrollRelocate = true
@@ -1195,14 +1153,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     }
 
     private fun resetLiveTrackingCache(clearEvaluatedThumb: Boolean = true) {
-        prevFrameThumb = null
-        if (clearEvaluatedThumb) {
-            lastEvaluatedThumb = null
-            settledBaseline = null
-        }
         needsFollowUpCheck = false
-        consecutiveRejectedFrames = 0
-        pendingConfirmFen = null
+        pendingScrollRelocate = false
+        if (clearEvaluatedThumb) NativeLivePipeline.forceSync(nativeSessionId, false)
         mainHandler.post { boardOverlayView.setArrowsSuppressed(false) }
     }
 
@@ -1313,46 +1266,18 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private fun scrubInAppCaptureMemory(releaseBitmap: Boolean = false) {
         captureScrubGen.incrementAndGet()
-        val bmp = uiCaptureBitmap
+        val bitmap = uiCaptureBitmap
         if (captureMemoryDirty || releaseBitmap) {
-            if (bmp != null && !bmp.isRecycled) {
-                bmp.eraseColor(0)
-            }
-            if (transferPixels.isNotEmpty()) {
-                transferPixels.fill(0)
-            }
-            if (workerPixels.isNotEmpty()) {
-                workerPixels.fill(0)
-            }
-            uiThumbScratch48.fill(0)
-            prevFrameThumb?.fill(0)
-            prevFrameThumb = null
-            lastEvaluatedThumb?.fill(0)
-            lastEvaluatedThumb = null
-            lastFailedProbeThumb?.fill(0)
-            lastFailedProbeThumb = null
-            settledBaseline?.thumb?.fill(0)
-            settledBaseline = null
+            if (bitmap != null && !bitmap.isRecycled) bitmap.eraseColor(0)
+            if (transferPixels.isNotEmpty()) transferPixels.fill(0)
+            if (workerPixels.isNotEmpty()) workerPixels.fill(0)
             captureMemoryDirty = false
-
             analysisHandler?.post {
-                if (workerPixels.isNotEmpty()) {
-                    workerPixels.fill(0)
-                }
-                prevFrameThumb?.fill(0)
-                prevFrameThumb = null
-                lastEvaluatedThumb?.fill(0)
-                lastEvaluatedThumb = null
-                lastFailedProbeThumb?.fill(0)
-                lastFailedProbeThumb = null
-                settledBaseline?.thumb?.fill(0)
-                settledBaseline = null
+                if (workerPixels.isNotEmpty()) workerPixels.fill(0)
             }
         }
         if (releaseBitmap) {
-            if (bmp != null && !bmp.isRecycled) {
-                bmp.recycle()
-            }
+            if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
             uiCaptureBitmap = null
             uiCaptureCanvas = null
             transferPixels = IntArray(0)
@@ -1364,94 +1289,73 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private fun captureAndDispatchFrame() {
         if (!activityResumed || webViewDestroyed || analysisBusy.get()) return
-        // Privacy guard: permanent FLAG_SECURE is already active on Window; pause capture & scrub RAM on auth/password state
         if (isSensitiveAuthState(chessWebView.url)) {
             scrubInAppCaptureMemory(releaseBitmap = false)
             return
         }
-        val vw = chessWebView.width
-        val vh = chessWebView.height
-        if (vw < 160 || vh < 160) return
+        val viewWidth = chessWebView.width
+        val viewHeight = chessWebView.height
+        if (viewWidth < 160 || viewHeight < 160) return
 
-        val targetW = min(512, max(384, vw / 2))
-        val targetH = ((targetW.toFloat() * vh) / vw).roundToInt().coerceAtLeast(240)
-
-        var bmp = uiCaptureBitmap
+        val targetWidth = min(512, max(384, viewWidth / 2))
+        val targetHeight = ((targetWidth.toFloat() * viewHeight) / viewWidth).roundToInt().coerceAtLeast(240)
+        var bitmap = uiCaptureBitmap
         var canvas = uiCaptureCanvas
-        if (bmp == null || bmp.isRecycled || bmp.width != targetW || bmp.height != targetH || canvas == null) {
-            bmp?.let {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width != targetWidth ||
+            bitmap.height != targetHeight || canvas == null
+        ) {
+            bitmap?.let {
                 if (!it.isRecycled) {
-                    try { it.eraseColor(0) } catch (_: Throwable) {}
+                    try { it.eraseColor(0) } catch (_: Throwable) { }
                     it.recycle()
                 }
             }
-            bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            canvas = Canvas(bmp)
-            uiCaptureBitmap = bmp
+            bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+            canvas = Canvas(bitmap)
+            uiCaptureBitmap = bitmap
             uiCaptureCanvas = canvas
-            transferPixels = IntArray(targetW * targetH)
-            workerPixels = IntArray(targetW * targetH)
-            settledBaseline = null
-            capW = targetW
-            capH = targetH
+            transferPixels = IntArray(targetWidth * targetHeight)
+            workerPixels = IntArray(targetWidth * targetHeight)
+            capW = targetWidth
+            capH = targetHeight
         }
 
         captureMemoryDirty = true
         canvas.drawColor(Color.BLACK)
         canvas.save()
-        canvas.scale(targetW.toFloat() / vw.toFloat(), targetH.toFloat() / vh.toFloat())
+        canvas.scale(targetWidth.toFloat() / viewWidth, targetHeight.toFloat() / viewHeight)
         canvas.translate(-chessWebView.scrollX.toFloat(), -chessWebView.scrollY.toFloat())
         chessWebView.draw(canvas)
         canvas.restore()
 
-        val frameW = capW
-        val frameH = capH
-        val frameLen = frameW * frameH
-        val buf = transferPixels
-        if (buf.size < frameLen) return
-        bmp.getPixels(buf, 0, frameW, 0, 0, frameW, frameH)
+        val frameWidth = capW
+        val frameHeight = capH
+        val frameLength = frameWidth * frameHeight
+        val source = transferPixels
+        if (source.size < frameLength) return
+        bitmap.getPixels(source, 0, frameWidth, 0, 0, frameWidth, frameHeight)
 
-        // Check 48x48 thumb diff BEFORE copying full pixels — eliminates 9–13 MB/s heap churn!
-        val now = System.currentTimeMillis()
-        val baseline = settledBaseline
-        val isGameOver = hasValidBoardSync && currentPosition.isGameOver()
-        val heartbeatDue = hasValidBoardSync &&
-            currentSuggestions.isEmpty() &&
-            !modalOccludedActive &&
-            !isGameOver &&
-            (now - lastHeartbeatMs) >= 650L
-
-        if (baseline != null &&
-            !pendingSync &&
-            !pendingScrollRelocate &&
-            !needsFollowUpCheck &&
-            !heartbeatDue
-        ) {
-            val sampled = extractThumb48Into(buf, frameW, frameH, baseline.norm, uiThumbScratch48)
-            if (sampled && maxSquareDiff48(baseline.thumb, uiThumbScratch48) <= 2.1f) {
-                return
-            }
+        // Pixel copying is Android-specific. Native Rust owns 48x48 frame-difference
+        // gating, recognition scheduling and all subsequent computational decisions.
+        val worker = workerPixels
+        if (worker.size < frameLength) {
+            workerPixels = IntArray(frameLength)
         }
-
-        var workerBuf = workerPixels
-        if (workerBuf.size < frameLen) {
-            workerBuf = IntArray(frameLen)
-            workerPixels = workerBuf
-        }
-        val dispatchScrubGen = captureScrubGen.get()
-        System.arraycopy(buf, 0, workerBuf, 0, frameLen)
+        val workerBuffer = workerPixels
+        val scrubGeneration = captureScrubGen.get()
+        System.arraycopy(source, 0, workerBuffer, 0, frameLength)
         if (!analysisBusy.compareAndSet(false, true)) return
 
         analysisHandler?.post {
             try {
-                if (dispatchScrubGen == captureScrubGen.get() && !isPasswordInputFocused) {
-                    processCapturedPixels(workerBuf, frameW, frameH)
+                if (scrubGeneration == captureScrubGen.get() && !isPasswordInputFocused) {
+                    processCapturedPixels(workerBuffer, frameWidth, frameHeight)
                 }
             } catch (_: Throwable) {
             } finally {
                 analysisBusy.set(false)
             }
-        }
+        } ?: run { analysisBusy.set(false) }
     }
 
     private fun processCapturedPixels(pixels: IntArray, w: Int, h: Int) {
@@ -1505,16 +1409,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             pendingSync = false
             pendingManualSync = false
             pendingScrollRelocate = false
-            pendingConfirmFen = null
             needsFollowUpCheck = false
-            consecutiveRejectedFrames = 0
-            staticSinceMs = System.currentTimeMillis()
-            lastHeartbeatMs = staticSinceMs
-            val thumb = extractThumb48(pixels, w, h, norm)
-            if (thumb != null) {
-                lastEvaluatedThumb = thumb
-                settledBaseline = SettledBaseline(thumb, norm)
-            }
             val message = when {
                 changed && result.moves.size == 1 -> "Đã nhận nước đi " + result.moves.first()
                 changed && result.moves.size == 2 -> "Đã đồng bộ hai nước đi · " + result.moves.joinToString(" ")
@@ -1574,52 +1469,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
     }
 
-    private fun extractThumb48(pixels: IntArray, w: Int, h: Int, norm: NormalizedRect?): IntArray? {
-        val result = IntArray(48 * 48)
-        return if (extractThumb48Into(pixels, w, h, norm, result)) result else null
-    }
-
-    private fun extractThumb48Into(
-        pixels: IntArray, w: Int, h: Int, norm: NormalizedRect?, output: IntArray
-    ): Boolean {
-        if (w <= 0 || h <= 0 || pixels.size.toLong() != w.toLong() * h || output.size < 48 * 48) return false
-        val left = if (norm == null) 0 else (norm.left * w).toInt().coerceIn(0, w - 1)
-        val top = if (norm == null) 0 else (norm.top * h).toInt().coerceIn(0, h - 1)
-        val right = if (norm == null) w else (norm.right * w).toInt().coerceIn(left + 1, w)
-        val bottom = if (norm == null) h else (norm.bottom * h).toInt().coerceIn(top + 1, h)
-        val regionW = right - left
-        val regionH = bottom - top
-        for (y in 0 until 48) {
-            val sy = (top + (y + 0.5f) * regionH / 48f).toInt().coerceIn(top, bottom - 1)
-            for (x in 0 until 48) {
-                val sx = (left + (x + 0.5f) * regionW / 48f).toInt().coerceIn(left, right - 1)
-                output[y * 48 + x] = pixels[sy * w + sx]
-            }
-        }
-        return true
-    }
-
-    private fun maxSquareDiff48(a: IntArray, b: IntArray): Float {
-        if (a.size != 2304 || b.size != 2304) return Float.POSITIVE_INFINITY
-        var maxMean = 0f
-        for (blockY in 0 until 8) for (blockX in 0 until 8) {
-            var sum = 0f
-            for (y in 0 until 6) for (x in 0 until 6) {
-                val index = (blockY * 6 + y) * 48 + blockX * 6 + x
-                val ca = a[index]
-                val cb = b[index]
-                val dr = ((ca shr 16) and 255) - ((cb shr 16) and 255)
-                val dg = ((ca shr 8) and 255) - ((cb shr 8) and 255)
-                val db = (ca and 255) - (cb and 255)
-                sum += (dr * dr + dg * dg + db * db) / 3f
-            }
-            maxMean = max(maxMean, sum / 36f)
-        }
-        return kotlin.math.sqrt(maxMean)
-    }
-
     private fun publishPositionUpdate(norm: NormalizedRect, statusMsg: String) {
-        staleBoardAnalysisInvalidated = false
         val position = currentPosition
         mainHandler.post {
             boardOverlayView.setBoardNormRect(norm)
