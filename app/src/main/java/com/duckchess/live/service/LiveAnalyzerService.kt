@@ -1771,7 +1771,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun confirmAutoPlayFromTrustedBoard(position: ChessPosition) {
         val expected = pendingAutoPlayExpectedFen ?: return
-        if (position.toFen() != expected) return
+        val expectedPosition = ChessPosition.fromFen(expected) ?: return
+        val moveWasObserved = position.toFen() == expected ||
+            expectedPosition.legalMoves().any { expectedPosition.applyMove(it).toFen() == position.toFen() }
+        if (!moveWasObserved) return
         autoPlayVerificationRunnable?.let { captureHandler?.removeCallbacks(it) }
         autoPlayVerificationRunnable = null
         pendingAutoPlayExpectedFen = null
