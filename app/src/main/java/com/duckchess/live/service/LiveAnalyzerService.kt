@@ -2779,12 +2779,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     if (target == null) {
                         expectedBoard.fill('.')
                     } else {
-                        val callbackPosted = target.post {
+                        val callbackPosted = target.post callback@{
                             try {
                                 if (!serviceAlive ||
                                     requestEpoch != verificationEpoch.get() ||
                                     requestId != chessTalVerificationSequence.get()
-                                ) return@post
+                                ) return@callback
                                 if (pendingSync ||
                                     !gameTracker.position.board.contentEquals(expectedBoard)
                                 ) {
@@ -2793,7 +2793,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                                     if (lastScheduledChessTalSignature == signature) {
                                         lastScheduledChessTalSignature = null
                                     }
-                                    return@post
+                                    return@callback
                                 }
 
                                 when {
