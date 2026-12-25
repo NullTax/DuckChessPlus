@@ -70,7 +70,37 @@ class DuckChessAccessibilityService : AccessibilityService() {
         if (!accepted) callback(false)
     }
 
+    private fun isExplicitBotGameContext(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val text = StringBuilder(512)
+        fun collect(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 12 || text.length >= 12_000) return
+            node.text?.toString()?.let { text.append(' ').append(it.lowercase()) }
+            node.contentDescription?.toString()?.let { text.append(' ').append(it.lowercase()) }
+            for (index in 0 until minOf(node.childCount, 80)) {
+                collect(node.getChild(index), depth + 1)
+            }
+        }
+        collect(root, 0)
+        val visibleText = text.toString()
+        // Fail closed: a generic "Computer" menu item is not enough. The active
+        // accessibility tree must identify the opponent as a computer/bot.
+        return visibleText.contains("computer opponent") ||
+            visibleText.contains("bot opponent") ||
+            Regex("""opponent.{0,32}(computer|bot)|(computer|bot).{0,32}opponent""")
+                .containsMatchIn(visibleText) ||
+            Regex("""playing.{0,16}(against|vs\\.?|versus).{0,12}(computer|bot)""")
+                .containsMatchIn(visibleText)
+    }
+
     private fun isBlockedTarget(pkg: String): Boolean {
+        if (pkg == "com.duckchess.plus") return true
+        val supportedChessApp = pkg == "com.chess" || pkg == "org.lichess.mobileapp"
+        if (!supportedChessApp || !isExplicitBotGameContext()) return true
+        return listOf("chrome", "firefox", "browser", "opera", "edge", "duckduckgo", "webview")
+            .any { blocked -> pkg.contains(blocked) }
+    }
+
         if (pkg == "com.duckchess.plus" || pkg == "com.chess" || pkg == "org.lichess.mobileapp") return true
         return listOf("chrome", "firefox", "browser", "opera", "edge", "duckduckgo", "webview").any { blocked -> pkg.contains(blocked) }
     }
