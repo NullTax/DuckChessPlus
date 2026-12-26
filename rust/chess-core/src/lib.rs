@@ -1217,10 +1217,7 @@ pub mod live {
                 });
             }
             if let Some(text) = read_string(&mut env, &mask_only_move)
-                .filter(|value| (4..=5).contains(&value.len()) && !parsed.iter().any(|arrow| {
-                    parse_square(&value[0..2]).map(|from| from as u8) == Some(arrow.from) &&
-                    parse_square(&value[2..4]).map(|to| to as u8) == Some(arrow.to)
-                })) {
+                .filter(|value| (4..=5).contains(&value.len())) {
                 if let (Some(from), Some(to)) = (parse_square(&text[0..2]), parse_square(&text[2..4])) {
                     parsed.push(Arrow {
                         from: from as u8, to: to as u8,
