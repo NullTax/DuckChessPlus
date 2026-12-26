@@ -499,7 +499,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
         val pixelCount = count.toInt()
         // Retain at most 8 MiB of packed pixels; unusually large captures use a temporary array.
-        val pixels = if (pixelCount <= (8 * 1024 * 1024) / Int.SIZE_BYTES) {
+        val pixels = if (pixelCount <= (8 * 1024 * 1024) / 4) {
             if (reusableCapturePixels.size != pixelCount) {
                 reusableCapturePixels = IntArray(pixelCount)
             }
