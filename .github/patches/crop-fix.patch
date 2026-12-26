@@ -1,0 +1,23 @@
+diff --git a/rust/chess-core/src/lib.rs b/rust/chess-core/src/lib.rs
+--- a/rust/chess-core/src/lib.rs
++++ b/rust/chess-core/src/lib.rs
+@@ -2243,6 +2243,19 @@ pub mod live {
+             let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width as u32, height as u32, rgba).ok_or("rgba_buffer_invalid")?;
+             let dynamic = DynamicImage::ImageRgba8(image);
+             let mut sliced = slice_board(&Image::from_dynamic(&dynamic));
++            if let Some((x, y, side, _)) = crate::locate_board_rust(argb, width, height) {
++                let mut gray = vec![0u8; side * side];
++                for yy in 0..side { for xx in 0..side {
++                    let v = argb[(y + yy) * width + x + xx] as u32;
++                    gray[yy * side + xx] = ((((v >> 16) & 255) * 299 + ((v >> 8) & 255) * 587 + (v & 255) * 114 + 500) / 1000) as u8;
++                }}
++                let mut board_img = Image::new(side, side, 1);
++                board_img.data.copy_from_slice(&gray);
++                let edge: Vec<usize> = (0..=8).map(|i| i * side / 8).collect();
++                sliced.squares = (0..64).map(|i| board_img.crop(edge[i % 8], edge[i / 8], edge[i % 8 + 1], edge[i / 8 + 1])).collect();
++                sliced.grid = (edge.iter().map(|e| (y + e) as _).collect::<Vec<_>>().try_into().unwrap(),
++                    edge.iter().map(|e| (x + e) as _).collect::<Vec<_>>().try_into().unwrap());
++            }
+             if sliced.squares.len() != 64 { return Err("board_slicing_failed"); }
+             erase_overlay_mask_from_squares(&mut sliced.squares, overlay_arrows, overlay_orientation_black);
+         
