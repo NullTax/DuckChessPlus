@@ -449,17 +449,27 @@ class LiveAnalyzerService : Service(), SettingsListener {
             if (!alive || reader !== imageReader) return
             val image = reader.acquireLatestImage() ?: return
             image.use {
+                val captureStartedNs = SystemClock.elapsedRealtimeNanos()
                 val pixels = imageToArgb(image) ?: return
+                val captureConvertUs =
+                    (SystemClock.elapsedRealtimeNanos() - captureStartedNs) / 1_000L
                 val sequence = frameSequence.incrementAndGet()
                 val timestampMs = System.nanoTime() / 1_000_000L
+                val nativeStartedNs = SystemClock.elapsedRealtimeNanos()
                 val result = NativeLivePipeline.processFrame(
                     sessionId, pixels, image.width, image.height, sequence, timestampMs,
                     syncPending || manualSyncPending, settingsStore.settings.playerSide
                 )
+                val nativeRoundTripUs =
+                    (SystemClock.elapsedRealtimeNanos() - nativeStartedNs) / 1_000L
                 if (result == null) {
                     publishCaptureDiagnostic("Native Rust frame processing failed")
                 } else {
-                    handleNativeFrameResult(result)
+                    handleNativeFrameResult(
+                        result.copy(
+                            diagnostics = "${result.diagnostics} captureConvertUs=$captureConvertUs nativeRoundTripUs=$nativeRoundTripUs"
+                        )
+                    )
                 }
             }
         } catch (error: Throwable) {
