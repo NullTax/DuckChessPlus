@@ -936,6 +936,8 @@ pub mod live {
                     session_id, decision.generation, decision.fen.clone()
                 );
             }
+            // Read worker counters independently after releasing the RIBS session lock.
+            let quality_diagnostics = super::move_quality_worker::worker().diagnostics();
             let status_message = frame_status_message(
                 decision.status, board_changed, &decision.moves, decision.request_sync
             );
@@ -966,7 +968,7 @@ pub mod live {
                 "moves":decision.moves,
                 "requestSync":decision.request_sync,
                 "requestNudge":decision.request_nudge,
-                "diagnostics":decision.diagnostics
+                "diagnostics":format!("{} {}", decision.diagnostics, quality_diagnostics)
             }))
         }
         
