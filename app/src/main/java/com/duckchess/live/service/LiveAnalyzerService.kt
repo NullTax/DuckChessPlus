@@ -808,7 +808,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             )
             if (submitted) submittedMoveQualityGeneration = pendingQuality.generation
         }
-        val availableSuggestions = (snapshot.suggestions + previousSuggestions).associateBy { it.move }
+        val availableSuggestions = (previousSuggestions + snapshot.suggestions).associateBy { it.move }
         val maxVisibleLines = if (
             settings.thinkingLevel == "maximum" || settings.thinkingLevel == "ultra"
         ) 1 else 6
