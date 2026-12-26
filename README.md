@@ -34,14 +34,14 @@
 ### Fixes
 
 - **Non-blocking quality grading:** Stockfish's callback now only submits an immutable grading request to the Rust worker. Classification runs independently and does not acquire the RIBS session lock or Stockfish UCI locks.
-- **Stale grading rejection:** the worker validates session, board generation, and exact post-move FEN. A newer board invalidates pending work and prevents an older result from being published.
+- **Stale grading rejection:** the worker validates session, board generation, and exact post-move FEN. A submitted grade may finish through one opponent reply; a new selected-player move, board correction/resync, or newer grading request invalidates older work.
 - **Missing candidate arrows:** Fast no longer hard-codes MultiPV 1. Rust retains legal alternatives even when their evaluation is more than one pawn behind the top line, and merges still-legal prior candidates while fresh MultiPV lines arrive.
 - **Fallback candidate count:** the tactical fallback can also return up to six candidates.
 - **Yellow arrow glow:** removed the special Brilliant glow pass from suggestion arrows and removed the corresponding excess glow mask. Recognition masking now covers the plain arrow geometry and the small persistent quality-symbol badge.
 
 ### Improvements
 
-- Added Rust tests for latest-request replacement, stale in-flight result rejection, position-change invalidation, six-candidate Fast/Balanced profiles, partial MultiPV merging, and retaining legal alternatives with large evaluation gaps.
+- Added Rust tests for latest-request replacement, stale in-flight result rejection, one-opponent-reply preservation, position-change invalidation, six-candidate Fast/Balanced profiles, partial MultiPV merging, and retaining legal alternatives with large evaluation gaps.
 - Added Kotlin regression tests for Native Full selection and visible thinking-level labels across Fast, Balanced, Maximum, and Ultra.
 
 ## v4.3
