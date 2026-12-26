@@ -4480,10 +4480,14 @@ mod tests {
         assert_eq!(rec.classes().len(), 13);
         let blank = Image { width: 64, height: 64, channels: 1, data: vec![235; 64 * 64] };
         assert_eq!(rec.classify_names(&[blank.clone()]).unwrap(), vec!["empty"]);
-        let classified = rec.classify_board_with_confidence(&[blank]).unwrap();
+        let classified = rec.classify_board_with_confidence(&[blank.clone()]).unwrap();
         assert_eq!(classified[0].0, None);
         assert!(classified[0].1.is_finite() && (0.0..=1.0).contains(&classified[0].1));
         assert!(classified[0].2.is_finite() && (0.0..=1.0).contains(&classified[0].2));
+        let borrowed: Vec<&Image> = (0..9).map(|_| &blank).collect();
+        let borrowed_results = rec.classify_board_refs_with_confidence(&borrowed).unwrap();
+        assert_eq!(borrowed_results.len(), 9);
+        assert!(borrowed_results.iter().all(|result| result.0.is_none()));
     }
 }
 }
