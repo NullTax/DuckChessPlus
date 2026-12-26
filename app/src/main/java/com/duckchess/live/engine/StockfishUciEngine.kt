@@ -13,6 +13,9 @@ import com.duckchess.live.model.AnalysisSnapshot
 import com.duckchess.live.model.EngineLine
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.EvalType
+import com.duckchess.live.model.MoveCategory
+import com.duckchess.live.model.MoveSuggestion
+import com.duckchess.live.service.NativeLivePipeline
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -1115,8 +1118,17 @@ class StockfishUciEngine(private val context: Context) {
         multipv: Int
     ): AnalysisSnapshot {
         val ordered = pvMap.entries.sortedBy { it.key }.map { it.value }
-        val suggestions = MoveQualityClassifier.buildMoveSuggestions(pos, ordered)
-            .take(multipv.coerceIn(1, MAX_MULTIPV))
+        val suggestions = NativeLivePipeline.classifyEngineLines(
+            pos.toFen(), ordered, multipv.coerceIn(1, MAX_MULTIPV)
+        ) ?: ordered.firstOrNull()?.let { bestLine ->
+            listOf(MoveSuggestion(
+                move = bestLine.move,
+                san = bestLine.san,
+                category = MoveCategory.BEST,
+                evaluation = bestLine.evaluation,
+                depth = bestLine.depth
+            ))
+        }.orEmpty()
         val top = ordered.firstOrNull()
         val validatedBestMoveObj = bestMove?.let { pos.parseUciMove(it) }
             ?: top?.move?.let { pos.parseUciMove(it) }
