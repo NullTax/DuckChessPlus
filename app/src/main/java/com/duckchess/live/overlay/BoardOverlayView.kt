@@ -484,8 +484,8 @@ class BoardOverlayView(context: Context) : View(context) {
             qualityLabelOutline.color = color
             qualityLabelOutline.alpha = (alpha * (1f - progress) * 0.82f).toInt()
             qualityLabelOutline.strokeWidth = max(dp(1f), cell * 0.022f)
-            val inner = cell * 0.30f
-            val outer = cell * (0.39f + 0.08f * progress)
+            val inner = cell * 0.07f
+            val outer = cell * (0.13f + 0.02f * progress)
             for (ray in 0 until 8) {
                 val angle = ray * (Math.PI / 4.0)
                 canvas.drawLine(
@@ -500,7 +500,7 @@ class BoardOverlayView(context: Context) : View(context) {
             qualityLabelOutline.color = color
             qualityLabelOutline.alpha = (alpha * (1f - progress) * 0.78f).toInt()
             qualityLabelOutline.strokeWidth = max(dp(1f), cell * 0.028f)
-            val radius = cell * (0.18f + progress * 0.24f)
+            val radius = cell * (0.12f + progress * 0.025f)
             canvas.drawCircle(0f, 0f, radius, qualityLabelOutline)
         }
 
