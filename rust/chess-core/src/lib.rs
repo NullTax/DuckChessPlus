@@ -3125,8 +3125,8 @@ pub mod live {
     pub struct LivePipeline {
         pub state: StateOwner,
         pub themes: Arc<Mutex<ThemeBank>>,
-        pub(super) capture_buffer: Arc<Mutex<Vec<i32>>>,
-        pub(super) vision_workspace: Arc<Mutex<vision::VisionWorkspace>>,
+        capture_buffer: Arc<Mutex<Vec<i32>>>,
+        vision_workspace: Arc<Mutex<vision::VisionWorkspace>>,
         pub scheduler: LiveScheduler,
         pub watchdog: ReconciliationWatchdog,
         pub verifier: LatestOnlyVerifier,
