@@ -9,13 +9,41 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v4.2-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v4.3-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v4.3
+
+### New
+
+- **Rust-native move-quality classification:** moved engine-candidate evaluation, Brilliant-satisfaction checks, and played-move grading into `rust/chess-core/src/lib.rs`. Kotlin now transports engine lines and renders Rust's classifications.
+- **Full move-quality feedback set:** added Best, Excellent, Good, Inaccuracy, Mistake, Blunder, and Brilliant result categories for the player's completed move.
+- **Move Quality Feedback setting:** added a persistent ON/OFF control. Turning feedback off hides its presentation without disabling Stockfish analysis or candidate arrows.
+
+### Changes
+
+- **Candidate arrow hierarchy:** the primary recommendation is green; alternative recommendations in positions 2–6 are yellow. Maximum and Ultra continue to show one primary green recommendation.
+- **Played-move feedback arrow:** every quality label—including Brilliant, Best, Good, Inaccuracy, Mistake, and Blunder—is presented on a yellow arrow with a text label. The former circular quality marker is removed.
+- **Feedback lifetime:** the latest quality result remains visible through the opponent's thinking and move. It is dismissed when the next move by the selected player is recognized; an opponent move does not dismiss it.
+- **Animated feedback presentation:** added short eased fade-in and fade-out transitions and retained sharp L-shaped routing for knight moves.
+
+### Fixes
+
+- **Legal move-to-position validation:** Rust grades a played move only when applying that legal move to the saved pre-move FEN reproduces the exact newly recognized post-move position. Mismatched or stale positions do not receive a grade.
+- **Generation-safe feedback:** a grade is accepted only for the matching board generation and current engine result. A later move invalidates pending feedback work rather than allowing an old grade to appear.
+- **Recognition-mask alignment:** Rust masks the played-move arrow, knight elbow, arrowhead, glow, and rectangular feedback label. The removed circular quality-marker region is no longer masked.
+
+### Improvements
+
+- **One Rust classifier for both engines:** Stockfish and the tactical fallback now use the same Rust candidate classifier. The Kotlin move-quality classifier and its duplicate tests were removed.
+- **Single-PV Brilliant handling:** Maximum and Ultra can identify an engine-supported sacrifice that preserves the evaluated position without requiring MultiPV alternatives.
+- **Bounded evaluation-loss grading:** played-move categories use side-to-move-normalized before/after evaluation differences. These are DuckChess+ heuristic thresholds, not an implementation or claim of equivalence to Chess.com's proprietary grading rules.
+- Added Rust regression coverage for candidate ordering/categories, white and black score perspectives, legal before/after position matching, played-move grade thresholds, Brilliant hints, explicit feedback-arrow clearing, and feedback-label masking.
 
 ## v4.2
 
