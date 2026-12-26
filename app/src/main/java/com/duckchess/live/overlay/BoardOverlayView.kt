@@ -319,7 +319,7 @@ class BoardOverlayView(context: Context) : View(context) {
             val (baseColor, widthScale) = when {
                 s.category == MoveCategory.PREMOVE -> Color.rgb(255, 92, 85) to 0.18f
                 idx == 0 -> Color.rgb(91, 207, 106) to 0.19f
-                else -> Color.rgb(255, 213, 79) to 0.175f
+                else -> Color.rgb(255, 213, 79) to 0.19f
             }
 
             if (s.category == MoveCategory.PREMOVE) {
