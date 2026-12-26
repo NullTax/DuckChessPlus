@@ -7,7 +7,8 @@ internal data class NativeLiveFrameResult(
     val fen: String, val boardFen: String, val orientation: String,
     val left: Int, val top: Int, val size: Int, val confidence: Float,
     val changedSquares: IntArray, val moves: List<String>,
-    val requestSync: Boolean, val requestNudge: Boolean, val diagnostics: String
+    val requestSync: Boolean, val requestNudge: Boolean, val diagnostics: String,
+    val boardChanged: Boolean, val engineInvalidated: Boolean, val statusMessage: String
 ) {
     val accepted: Boolean get() = status == "ACCEPTED_SYNC" || status == "ACCEPTED_MOVE" ||
         status == "ACCEPTED_FORCE_RECOVERY" || status == "RECOVERED_UNCHANGED"
@@ -27,14 +28,20 @@ internal data class NativeLiveFrameResult(
                 IntArray(changed?.length() ?: 0) { changed!!.optInt(it) },
                 List(moves?.length() ?: 0) { moves!!.optString(it) },
                 json.optBoolean("requestSync"), json.optBoolean("requestNudge"),
-                json.optString("diagnostics")
+                json.optString("diagnostics"),
+                json.optBoolean("boardChanged"),
+                json.optBoolean("engineInvalidated"),
+                json.optString("statusMessage", "Vision · awaiting status")
             )
         }
     }
 }
 
-/** Kotlin is a JNI and Android boundary; live analysis policy is implemented natively. */
-internal data class NativeEngineProfile(
+/** Rust schedules searches; Kotlin only dispatches the returned UCI job. */
+internal data class NativeEngineDispatch(
+    val requestGeneration: Long,
+    val boardGeneration: Long,
+    val fen: String,
     val isPlayerTurn: Boolean,
     val movetimeMs: Long,
     val multipv: Int,
@@ -43,6 +50,15 @@ internal data class NativeEngineProfile(
     val hashMb: Int
 )
 
+internal data class NativeEnginePublication(
+    val accepted: Boolean,
+    val isPlayerTurn: Boolean,
+    val selectedMoves: List<String>,
+    val statusKind: String,
+    val statusMessage: String
+)
+
+/** Kotlin is a JNI and Android boundary; live analysis policy is implemented natively. */
 internal object NativeLivePipeline {
     private val loaded = try {
         System.loadLibrary("duckchess_core")
@@ -68,33 +84,57 @@ internal object NativeLivePipeline {
           catch (_: RuntimeException) { null }
     }
 
-    fun engineProfile(
+    fun scheduleEngine(
         id: Long, generation: Long, fen: String, thinkingLevel: String,
         playerSide: String, orientation: String, movetimeMs: Long, multipv: Int, elo: Int
-    ): NativeEngineProfile? {
+    ): NativeEngineDispatch? {
         if (!loaded || generation <= 0L || fen.isBlank()) return null
         return try {
-            val values = nativeEngineProfile(
+            val json = nativeScheduleEngine(
                 id, generation, fen, thinkingLevel, playerSide, orientation,
                 movetimeMs, multipv, elo
-            )
-            if (values.size != 6) null else NativeEngineProfile(
-                isPlayerTurn = values[0] != 0,
-                movetimeMs = values[1].toLong(),
-                multipv = values[2],
-                elo = values[3].takeIf { it >= 0 },
-                continuous = values[4] != 0,
-                hashMb = values[5]
+            )?.let(::JSONObject) ?: return null
+            val request = json.optLong("requestGeneration")
+            if (request <= 0L) return null
+            NativeEngineDispatch(
+                requestGeneration = request,
+                boardGeneration = json.optLong("boardGeneration"),
+                fen = json.optString("fen", fen),
+                isPlayerTurn = json.optBoolean("isPlayerTurn"),
+                movetimeMs = json.optLong("movetimeMs"),
+                multipv = json.optInt("multipv", 1),
+                elo = json.optInt("elo", -1).takeIf { it >= 0 },
+                continuous = json.optBoolean("continuous"),
+                hashMb = json.optInt("hashMb")
             )
         } catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
     }
 
-    fun beginEngineSearch(id: Long, boardGeneration: Long, fen: String): Long {
-        if (!loaded || boardGeneration <= 0 || fen.isBlank()) return 0
-        return try { nativeBeginEngineSearch(id, boardGeneration, fen) }
-        catch (_: UnsatisfiedLinkError) { 0 }
-          catch (_: SecurityException) { 0 }
+    fun prepareEnginePublication(
+        id: Long, request: Long, generation: Long, fen: String,
+        playerSide: String, orientation: String, thinkingLevel: String,
+        moveCount: Int, depth: Int, finalResult: Boolean,
+        freshMoves: Array<String>, previousMoves: Array<String>
+    ): NativeEnginePublication? {
+        if (!loaded || request <= 0L || generation <= 0L || fen.isBlank()) return null
+        return try {
+            val json = nativePrepareEnginePublication(
+                id, request, generation, fen, playerSide, orientation, thinkingLevel,
+                moveCount, depth, finalResult, freshMoves, previousMoves
+            )?.let(::JSONObject) ?: return null
+            val moves = json.optJSONArray("selectedMoves")
+            NativeEnginePublication(
+                accepted = json.optBoolean("accepted"),
+                isPlayerTurn = json.optBoolean("isPlayerTurn"),
+                selectedMoves = List(moves?.length() ?: 0) { moves!!.optString(it) },
+                statusKind = json.optString("statusKind", "stale"),
+                statusMessage = json.optString("statusMessage", "Discarded stale engine result")
+            )
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
     }
 
     fun acceptsEngineResult(id: Long, request: Long, generation: Long, fen: String): Boolean {
@@ -195,11 +235,15 @@ internal object NativeLivePipeline {
         id: Long, pixels: IntArray, width: Int, height: Int, sequence: Long,
         timestampMs: Long, forceSync: Boolean, preferredSide: String
     ): String?
-    @JvmStatic private external fun nativeEngineProfile(
-        id: Long, generation: Long, fen: String, thinkingLevel: String,
-        playerSide: String, orientation: String, movetimeMs: Long, multipv: Int, elo: Int
-    ): IntArray
-    @JvmStatic private external fun nativeBeginEngineSearch(id: Long, generation: Long, fen: String): Long
+    @JvmStatic private external fun nativeScheduleEngine(
+        id: Long, generation: Long, fen: String, thinkingLevel: String, playerSide: String,
+        orientation: String, movetimeMs: Long, multipv: Int, elo: Int
+    ): String?
+    @JvmStatic private external fun nativePrepareEnginePublication(
+        id: Long, request: Long, generation: Long, fen: String, playerSide: String,
+        orientation: String, thinkingLevel: String, moveCount: Int, depth: Int,
+        finalResult: Boolean, freshMoves: Array<String>, previousMoves: Array<String>
+    ): String?
     @JvmStatic private external fun nativeAcceptEngineResult(
         id: Long, request: Long, generation: Long, fen: String
     ): Boolean

@@ -510,29 +510,19 @@ class LiveAnalyzerService : Service(), SettingsListener {
         } else currentBoardRect
 
         if (result.accepted && result.fen.isNotBlank()) {
-            val previousFen = currentFen
-            val previousGeneration = currentBoardGeneration
-            val changed = previousFen != result.fen
             currentFen = result.fen
             currentBoardGeneration = result.generation
             currentOrientation = if (result.orientation == "black") "black" else "white"
             currentBoardRect = rect
             syncPending = false
             manualSyncPending = false
-            if (changed || previousGeneration != result.generation) {
+            if (result.engineInvalidated) {
                 activeAutoPlaySignature = null
-                NativeLivePipeline.invalidateEngine(sessionId)
                 if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
             }
 
             val position = ChessPosition.fromFen(result.fen)
             if (position != null) {
-                val message = when {
-                    changed && result.moves.size == 1 -> "Move confirmed · " + result.moves.first()
-                    changed && result.moves.size == 2 -> "Two-ply update confirmed · " + result.moves.joinToString(" ")
-                    changed -> "Board synchronized"
-                    else -> "Board stable · monitoring"
-                }
                 LiveStateRepository.update {
                     it.copy(
                         hasProjection = true,
@@ -544,15 +534,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         whiteToMove = position.whiteToMove,
                         fullmoveNumber = position.fullmoveNumber,
                         lastMoveUci = result.moves.lastOrNull() ?: it.lastMoveUci,
-                        analysis = if (changed || previousGeneration != result.generation) null else it.analysis,
-                        statusMessage = message,
+                        analysis = if (result.boardChanged) null else it.analysis,
+                        statusMessage = result.statusMessage,
                         captureDiagnostics = result.diagnostics,
                         boardNormRect = rect
                     )
                 }
                 mainHandler.post { boardOverlayView?.setBoardNormRect(rect) }
-                // Rust's EngineCoordinator deduplicates identical board generations/FENs.
-                // Calling on every accepted frame cannot restart a live unchanged search.
                 runEngineForCurrentPosition(result.fen, result.generation)
             }
         } else {
@@ -560,18 +548,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 currentBoardRect = rect
                 mainHandler.post { boardOverlayView?.setBoardNormRect(rect) }
             }
-            val message = when (result.status) {
-                "UNCHANGED" -> "Board stable · monitoring"
-                "UNCHANGED_DISPUTED" -> "Unchanged disputed square · requesting fresh pixels"
-                "LOW_CHANGED_SQUARE_CONFIDENCE" -> "Disputed square · waiting for clearer pixels"
-                "AMBIGUOUS" -> "Ambiguous move · preserving last trusted board"
-                "DISPUTED" -> "Board disagreement · preserving last trusted board"
-                "NO_BOARD" -> "Searching for chessboard…"
-                "LOW_CONFIDENCE" -> "Low vision confidence · requesting a fresh frame"
-                else -> "Vision · " + result.status.lowercase().replace('_', ' ')
-            }
             LiveStateRepository.update {
-                it.copy(statusMessage = message, captureDiagnostics = result.diagnostics, boardNormRect = rect ?: it.boardNormRect)
+                it.copy(
+                    statusMessage = result.statusMessage,
+                    captureDiagnostics = result.diagnostics,
+                    boardNormRect = rect ?: it.boardNormRect
+                )
             }
         }
 
@@ -579,9 +561,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (result.requestSync) {
             syncPending = true
             NativeLivePipeline.forceSync(sessionId, false)
-            LiveStateRepository.update {
-                it.copy(statusMessage = "Vision disagreement · recovering with a fresh full-board scan")
-            }
         }
         mainHandler.post { floatingHudView?.render(LiveStateRepository.current) }
     }
@@ -590,24 +569,21 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (!alive || fen.isBlank() || boardGeneration <= 0L) return
         val position = ChessPosition.fromFen(fen) ?: return
         val settings = settingsStore.settings
-        val profile = NativeLivePipeline.engineProfile(
+        val dispatch = NativeLivePipeline.scheduleEngine(
             sessionId, boardGeneration, fen, settings.thinkingLevel, settings.playerSide,
             currentOrientation, settings.movetimeMs.toLong(), settings.moveCount, settings.elo ?: -1
         ) ?: return
-        val playerTurn = profile.isPlayerTurn
-        val request = NativeLivePipeline.beginEngineSearch(sessionId, boardGeneration, fen)
-        if (request <= 0L) return
         stockfish.analyzeAsync(
             pos = position,
-            movetimeMs = profile.movetimeMs.toInt(),
-            multipv = profile.multipv,
-            elo = profile.elo,
-            continuous = profile.continuous,
+            movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
+            multipv = dispatch.multipv,
+            elo = dispatch.elo,
+            continuous = dispatch.continuous,
             onUpdate = { snapshot ->
-                publishEngineSnapshot(snapshot, request, boardGeneration, fen, false, playerTurn)
+                publishEngineSnapshot(snapshot, dispatch.requestGeneration, boardGeneration, fen, false)
             },
             onResult = { snapshot ->
-                publishEngineSnapshot(snapshot, request, boardGeneration, fen, true, playerTurn)
+                publishEngineSnapshot(snapshot, dispatch.requestGeneration, boardGeneration, fen, true)
             }
         )
     }
@@ -617,45 +593,41 @@ class LiveAnalyzerService : Service(), SettingsListener {
         request: Long,
         generation: Long,
         fen: String,
-        finalResult: Boolean,
-        playerTurn: Boolean
+        finalResult: Boolean
     ) {
-        if (snapshot.fen != fen || currentFen != fen || currentBoardGeneration != generation ||
-            !NativeLivePipeline.acceptsEngineResult(sessionId, request, generation, fen)
-        ) return
+        if (snapshot.fen != fen) return
         val settings = settingsStore.settings
-        val freshSuggestions = if (playerTurn) snapshot.suggestions.take(settings.moveCount.coerceIn(1, 6))
-            else emptyList()
         val previousSuggestions = LiveStateRepository.current.analysis
             ?.takeIf { it.fen == fen }?.suggestions.orEmpty()
-        val suggestions = if (playerTurn && freshSuggestions.isEmpty() && previousSuggestions.isNotEmpty()) {
-            previousSuggestions
-        } else freshSuggestions
-        // Rust generates/deduplicates coordinates; the Android view only paints them.
+        val publication = NativeLivePipeline.prepareEnginePublication(
+            sessionId, request, generation, fen, settings.playerSide, currentOrientation,
+            settings.thinkingLevel, settings.moveCount, snapshot.depth, finalResult,
+            snapshot.suggestions.map { it.move }.toTypedArray(),
+            previousSuggestions.map { it.move }.toTypedArray()
+        ) ?: return
+        if (!publication.accepted) return
+        val availableSuggestions = (snapshot.suggestions + previousSuggestions).associateBy { it.move }
+        val suggestions = publication.selectedMoves.mapNotNull { availableSuggestions[it] }
         val nativeCoordinates = NativeLivePipeline.arrowCoordinates(
-            sessionId, generation, fen, currentOrientation == "black", suggestions.map { it.move }.toTypedArray()
+            sessionId, generation, fen, currentOrientation == "black",
+            suggestions.map { it.move }.toTypedArray()
         ) ?: FloatArray(0)
         val visibleSnapshot = snapshot.copy(
-            bestMove = if (playerTurn) suggestions.firstOrNull()?.move ?: snapshot.bestMove else "Waiting for your turn",
-            bestSan = if (playerTurn) suggestions.firstOrNull()?.san ?: snapshot.bestSan else "Waiting for your turn",
+            bestMove = if (publication.isPlayerTurn) suggestions.firstOrNull()?.move ?: snapshot.bestMove
+                else "Waiting for your turn",
+            bestSan = if (publication.isPlayerTurn) suggestions.firstOrNull()?.san ?: snapshot.bestSan
+                else "Waiting for your turn",
             suggestions = suggestions
         )
-        val status = when {
-            !playerTurn && settings.thinkingLevel in setOf("maximum", "ultra") ->
-                "Opponent's turn · Live search · Depth " + snapshot.depth
-            !playerTurn -> "Opponent's turn · Monitoring"
-            settings.thinkingLevel in setOf("maximum", "ultra") ->
-                "Live search · Depth " + snapshot.depth
-            finalResult -> "Suggestion ready · Depth " + snapshot.depth
-            else -> "Analyzing · Depth " + snapshot.depth
-        }
         LiveStateRepository.update {
-            it.copy(analysis = visibleSnapshot, engineStatus = stockfish.engineStatus, statusMessage = status)
+            it.copy(
+                analysis = visibleSnapshot,
+                engineStatus = stockfish.engineStatus,
+                statusMessage = publication.statusMessage
+            )
         }
         mainHandler.post {
-            if (currentFen != fen || currentBoardGeneration != generation ||
-                !NativeLivePipeline.acceptsEngineResult(sessionId, request, generation, fen)
-            ) return@post
+            if (!NativeLivePipeline.acceptsEngineResult(sessionId, request, generation, fen)) return@post
             boardOverlayView?.updateDisplay(
                 suggestions = suggestions,
                 evaluation = snapshot.evaluation,
@@ -667,9 +639,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             )
             floatingHudView?.render(LiveStateRepository.current)
         }
-        if (finalResult && playerTurn && settings.autoPlayEnabled) {
+        if (finalResult && publication.isPlayerTurn && settings.autoPlayEnabled) {
             scheduleAutoPlay(suggestions.firstOrNull(), generation, fen)
-        } else if (!settings.autoPlayEnabled || !playerTurn) {
+        } else if (!settings.autoPlayEnabled || !publication.isPlayerTurn) {
             activeAutoPlaySignature = null
         }
     }
