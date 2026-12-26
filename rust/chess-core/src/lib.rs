@@ -605,6 +605,7 @@ pub mod live {
         use super::arrows::Arrow;
         use super::autoplay::{bot_target_allowed, tap_points};
         use super::position::{Position, parse_square};
+        use super::quality;
         
         fn json_string(env: &mut JNIEnv<'_>, value: serde_json::Value) -> jstring {
             env.new_string(value.to_string()).map_or(std::ptr::null_mut(), |s| s.into_raw())
@@ -1223,6 +1224,46 @@ pub mod live {
             env.new_string(text).map_or(std::ptr::null_mut(), |v| v.into_raw())
         }
         
+
+        
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeClassifyEngineLines(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>,
+            lines_json: JString<'_>, max_suggestions: jint
+        ) -> jstring {
+            let (Some(fen), Some(lines_json)) = (
+                read_string(&mut env, &fen), read_string(&mut env, &lines_json)
+            ) else { return std::ptr::null_mut(); };
+            if fen.len() > 256 || lines_json.len() > 65_536 { return std::ptr::null_mut(); }
+            let Some(result) = quality::classify_engine_lines_json(
+                &fen, &lines_json, max_suggestions.clamp(1, 6) as usize
+            ) else { return std::ptr::null_mut(); };
+            env.new_string(result).map_or(std::ptr::null_mut(), |value| value.into_raw())
+        }
+
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeClassifyPlayedMoveQuality(
+            mut env: JNIEnv<'_>, _class: JClass<'_>,
+            fen_before: JString<'_>, move_uci: JString<'_>, fen_after: JString<'_>,
+            before_type: JString<'_>, before_value: jint,
+            after_type: JString<'_>, after_value: jint, brilliant_hint: jboolean
+        ) -> jstring {
+            let (Some(fen_before), Some(move_uci), Some(fen_after), Some(before_type), Some(after_type)) = (
+                read_string(&mut env, &fen_before), read_string(&mut env, &move_uci),
+                read_string(&mut env, &fen_after), read_string(&mut env, &before_type),
+                read_string(&mut env, &after_type)
+            ) else { return std::ptr::null_mut(); };
+            if fen_before.len() > 256 || fen_after.len() > 256 || move_uci.len() > 5 {
+                return std::ptr::null_mut();
+            }
+            let Some(result) = quality::classify_played_move_quality_json(
+                &fen_before, &move_uci, &fen_after,
+                &before_type, before_value, &after_type, after_value,
+                brilliant_hint == JNI_TRUE
+            ) else { return std::ptr::null_mut(); };
+            env.new_string(result).map_or(std::ptr::null_mut(), |value| value.into_raw())
+        }
+
     }
 
     pub mod position {
@@ -1427,6 +1468,386 @@ pub mod live {
             }
         }
         
+    }
+
+
+    pub mod quality {
+        use super::position::Position;
+        use serde_json::{json, Value};
+        use std::collections::HashSet;
+
+        #[derive(Clone)]
+        struct EngineLine {
+            rank: usize,
+            movement: String,
+            san: String,
+            score_type: Option<String>,
+            score_value: Option<i64>,
+            depth: i32,
+            pv: Vec<String>,
+        }
+
+        fn score_for_side_to_move(position: &Position, line: &EngineLine) -> Option<i64> {
+            let value = line.score_value?;
+            let sign = if position.white_to_move { 1i64 } else { -1i64 };
+            if line.score_type.as_deref() == Some("MATE") {
+                let mate = value.clamp(-1_000, 1_000) * sign;
+                Some(match mate.cmp(&0) {
+                    std::cmp::Ordering::Greater => 100_000 - (mate.abs() * 100).min(9_000),
+                    std::cmp::Ordering::Less => -100_000 + (mate.abs() * 100).min(9_000),
+                    std::cmp::Ordering::Equal => 0,
+                })
+            } else if line.score_type.as_deref() == Some("CP") {
+                Some(value.clamp(-100_000, 100_000) * sign)
+            } else {
+                None
+            }
+        }
+
+        fn piece_value(piece: u8) -> i32 {
+            match piece.to_ascii_lowercase() {
+                b'p' => 1, b'n' | b'b' => 3, b'r' => 5, b'q' => 9, b'k' => 20, _ => 0
+            }
+        }
+
+        fn move_is_capture(position: &Position, from: usize, to: usize) -> bool {
+            position.board.get(to).copied().unwrap_or(b'.') != b'.' ||
+                (position.board.get(from).copied().unwrap_or(b'.').to_ascii_lowercase() == b'p' &&
+                 to as i32 == position.ep_square)
+        }
+
+        fn move_is_promotion(position: &Position, from: usize, to: usize) -> bool {
+            position.board.get(from).copied().unwrap_or(b'.').to_ascii_lowercase() == b'p' &&
+                ((position.white_to_move && to / 8 == 7) || (!position.white_to_move && to / 8 == 0))
+        }
+
+        fn is_sacrifice(position: &Position, movement: &str) -> bool {
+            let Some(after) = position.apply_uci(movement) else { return false; };
+            let bytes = movement.as_bytes();
+            if bytes.len() < 4 { return false; }
+            let Some(from) = super::position::parse_square(&movement[0..2]).map(|v| v as usize) else { return false; };
+            let Some(to) = super::position::parse_square(&movement[2..4]).map(|v| v as usize) else { return false; };
+            let moving_piece = position.board[from];
+            let kind = moving_piece.to_ascii_lowercase();
+            if moving_piece == b'.' { return false; }
+            let mover_white = position.white_to_move;
+            let captured_value = if position.board[to] != b'.' {
+                piece_value(position.board[to])
+            } else if kind == b'p' && to as i32 == position.ep_square {
+                1
+            } else { 0 };
+            let moved_value = piece_value(moving_piece);
+
+            let replies = crate::legal_moves(&after.board, after.white_to_move, after.castling, after.ep_square);
+            if replies.is_empty() && crate::in_check_board(&after.board, after.white_to_move) {
+                return false;
+            }
+            let own_attacks = crate::attack_map(&after.board, mover_white);
+            let direct_candidate = kind != b'p' && kind != b'k' && moved_value >= 3 &&
+                (moved_value - captured_value >= 2 || captured_value == 0);
+            if direct_candidate {
+                for (reply_from, reply_to, _) in &replies {
+                    if *reply_to != to || !move_is_capture(&after, *reply_from, *reply_to) { continue; }
+                    let attacker_value = piece_value(after.board[*reply_from]);
+                    let is_defended = own_attacks & (1u64 << to) != 0;
+                    if !is_defended ||
+                        (attacker_value < moved_value && moved_value - captured_value - attacker_value >= -1) {
+                        return true;
+                    }
+                }
+            }
+
+            for square in 0..64 {
+                let victim = after.board[square];
+                if victim == b'.' || victim.is_ascii_uppercase() != mover_white ||
+                    square == to || victim.to_ascii_lowercase() == b'k' {
+                    continue;
+                }
+                let victim_value = piece_value(victim);
+                if victim_value < 3 || captured_value >= victim_value - 1 { continue; }
+                let attacked_by_cheaper_or_hanging = replies.iter().any(|(reply_from, reply_to, _)| {
+                    if *reply_to != square || !move_is_capture(&after, *reply_from, *reply_to) {
+                        return false;
+                    }
+                    if own_attacks & (1u64 << square) == 0 { return true; }
+                    let attacker_value = piece_value(after.board[*reply_from]);
+                    attacker_value <= victim_value - 2
+                });
+                if !attacked_by_cheaper_or_hanging { continue; }
+
+                let saved_before = position.legal_uci().iter().any(|alternative| {
+                    if alternative == movement { return false; }
+                    let Some(alternative_after) = position.apply_uci(alternative) else { return false; };
+                    let responses = crate::legal_moves(
+                        &alternative_after.board, alternative_after.white_to_move,
+                        alternative_after.castling, alternative_after.ep_square
+                    );
+                    !responses.iter().any(|(reply_from, reply_to, _)| {
+                        *reply_to == square && move_is_capture(&alternative_after, *reply_from, *reply_to)
+                    })
+                });
+                if saved_before { return true; }
+            }
+            false
+        }
+
+        fn is_forcing_line(position: &Position, pv: &[String]) -> bool {
+            let mut current = position.clone();
+            let mut forcing = 0usize;
+            for movement in pv.iter().take(5) {
+                let bytes = movement.as_bytes();
+                if bytes.len() < 4 { break; }
+                let (Some(from), Some(to)) = (
+                    super::position::parse_square(&movement[0..2]).map(|v| v as usize),
+                    super::position::parse_square(&movement[2..4]).map(|v| v as usize)
+                ) else { break; };
+                let capture = move_is_capture(&current, from, to);
+                let promotion = movement.len() == 5 || move_is_promotion(&current, from, to);
+                let Some(next) = current.apply_uci(movement) else { break; };
+                if capture || promotion || crate::in_check_board(&next.board, next.white_to_move) {
+                    forcing += 1;
+                }
+                current = next;
+            }
+            forcing >= 2
+        }
+
+        fn classify_best_line(position: &Position, lines: &[EngineLine]) -> Option<String> {
+            if lines.len() < 2 || lines[0].movement.is_empty() { return None; }
+            if lines[0].depth.min(lines[1].depth) < 12 { return None; }
+            let top_score = score_for_side_to_move(position, &lines[0])?;
+            if !is_sacrifice(position, &lines[0].movement) { return None; }
+
+            let best_non_sacrifice = lines.iter().skip(1)
+                .filter(|line| !line.movement.is_empty() && line.score_value.is_some() &&
+                    !is_sacrifice(position, &line.movement))
+                .filter_map(|line| score_for_side_to_move(position, line).map(|score| (line, score)))
+                .max_by_key(|(_, score)| *score);
+            let compare_score = best_non_sacrifice
+                .map(|(_, score)| score)
+                .or_else(|| score_for_side_to_move(position, &lines[1]))?;
+            if top_score >= 90_000 && compare_score < 90_000 {
+                return Some("Forced mate after a precise sacrifice".to_owned());
+            }
+            if top_score >= -15 && compare_score < 400 {
+                if top_score >= 80 && (top_score - compare_score >= 60 || compare_score <= 30) {
+                    return Some("Precise sacrifice creates a decisive advantage".to_owned());
+                }
+                if top_score >= -15 && compare_score <= -150 {
+                    return Some("Precise sacrifice saves a difficult position".to_owned());
+                }
+            }
+            if top_score >= 400 && top_score - compare_score >= 220 {
+                return Some("Precise sacrifice creates a winning advantage".to_owned());
+            }
+            None
+        }
+
+        fn parse_engine_lines(value: &Value) -> Option<Vec<EngineLine>> {
+            let input = value.as_array()?;
+            if input.is_empty() || input.len() > 24 { return None; }
+            let mut lines = Vec::with_capacity(input.len());
+            for (index, item) in input.iter().enumerate() {
+                let movement = item.get("move")?.as_str()?.to_owned();
+                let san = item.get("san").and_then(Value::as_str).unwrap_or("").to_owned();
+                let score_type = item.get("score_type").and_then(Value::as_str).map(str::to_owned);
+                let score_value = item.get("score_value").and_then(Value::as_i64);
+                let depth = item.get("depth").and_then(Value::as_i64).unwrap_or(0).clamp(0, 256) as i32;
+                let rank = item.get("rank").and_then(Value::as_u64).unwrap_or(index as u64 + 1) as usize;
+                let pv = item.get("pv").and_then(Value::as_array).map(|array| {
+                    array.iter().filter_map(Value::as_str).take(64).map(str::to_owned).collect()
+                }).unwrap_or_default();
+                if movement.len() < 4 || movement.len() > 5 { continue; }
+                lines.push(EngineLine { rank, movement, san, score_type, score_value, depth, pv });
+            }
+            if lines.is_empty() { return None; }
+            lines.sort_by_key(|line| line.rank);
+            Some(lines)
+        }
+
+        pub fn classify_engine_lines_json(fen: &str, lines_json: &str, max_suggestions: usize) -> Option<String> {
+            let position = Position::parse(fen)?;
+            let value: Value = serde_json::from_str(lines_json).ok()?;
+            let mut lines = parse_engine_lines(&value)?;
+            lines.retain(|line| position.apply_uci(&line.movement).is_some());
+            if lines.is_empty() { return None; }
+
+            let best_score = score_for_side_to_move(&position, &lines[0]);
+            let best_brilliant_reason = classify_best_line(&position, &lines);
+            let mut used = HashSet::new();
+            let mut suggestions = Vec::with_capacity(max_suggestions.min(6));
+            let mut brilliant_found = best_brilliant_reason.is_some();
+
+            for (index, line) in lines.iter().enumerate() {
+                if suggestions.len() >= max_suggestions.min(6) { break; }
+                if !used.insert(line.movement.clone()) { continue; }
+                let score = score_for_side_to_move(&position, line);
+                let Some(best) = best_score else { continue; };
+                let Some(score) = score else { continue; };
+                let loss = if index == 0 { 0 } else { best.saturating_sub(score).max(0).min(100_000) as i32 };
+                if loss > 100 { continue; }
+
+                let mut category = if index == 0 { "best" } else if loss <= 25 { "excellent" } else { "good" };
+                let mut reason: Option<String> = None;
+                if index == 0 {
+                    if let Some(message) = &best_brilliant_reason {
+                        category = "brilliant";
+                        reason = Some(message.clone());
+                    }
+                } else if !brilliant_found && loss <= 25 && score >= 100 && best < 600 &&
+                    line.depth >= 14 && is_sacrifice(&position, &line.movement) &&
+                    is_forcing_line(&position, &line.pv) {
+                    category = "brilliant";
+                    reason = Some("Forcing sacrifice remains close to the top engine line".to_owned());
+                    brilliant_found = true;
+                }
+
+                suggestions.push(json!({
+                    "move": line.movement,
+                    "san": line.san,
+                    "category": category,
+                    "evaluation_type": line.score_type,
+                    "evaluation_value": line.score_value,
+                    "depth": line.depth,
+                    "loss_cp": loss,
+                    "reason": reason
+                }));
+            }
+            Some(json!({ "suggestions": suggestions }).to_string())
+        }
+
+        fn score_from_white_view(score_type: &str, value: i32) -> Option<i64> {
+            match score_type {
+                "CP" => Some(value.clamp(-100_000, 100_000) as i64),
+                "MATE" => {
+                    let mate = (value as i64).clamp(-1_000, 1_000);
+                    Some(match mate.cmp(&0) {
+                        std::cmp::Ordering::Greater => 100_000 - (mate.abs() * 100).min(9_000),
+                        std::cmp::Ordering::Less => -100_000 + (mate.abs() * 100).min(9_000),
+                        std::cmp::Ordering::Equal => 0,
+                    })
+                }
+                _ => None
+            }
+        }
+
+        fn quality_label(category: &str) -> &'static str {
+            match category {
+                "brilliant" => "Brilliant",
+                "best" => "Best",
+                "excellent" => "Excellent",
+                "good" => "Good",
+                "inaccuracy" => "Inaccuracy",
+                "mistake" => "Mistake",
+                _ => "Blunder",
+            }
+        }
+
+        pub fn classify_played_move_quality_json(
+            fen_before: &str, movement: &str, fen_after: &str,
+            before_type: &str, before_value: i32, after_type: &str, after_value: i32,
+            brilliant_hint: bool
+        ) -> Option<String> {
+            let before = Position::parse(fen_before)?;
+            let observed_after = Position::parse(fen_after)?;
+            let computed_after = before.apply_uci(movement)?;
+            // Never attach a grade to a move unless it legally produces the recognized position.
+            if computed_after != observed_after { return None; }
+            let category = if brilliant_hint {
+                "brilliant"
+            } else {
+                let before_score = score_from_white_view(before_type, before_value)?;
+                let after_score = score_from_white_view(after_type, after_value)?;
+                let sign = if before.white_to_move { 1i64 } else { -1i64 };
+                let loss = before_score.saturating_mul(sign)
+                    .saturating_sub(after_score.saturating_mul(sign)).max(0);
+                match loss {
+                    0..=5 => "best",
+                    6..=20 => "excellent",
+                    21..=50 => "good",
+                    51..=100 => "inaccuracy",
+                    101..=200 => "mistake",
+                    _ => "blunder",
+                }
+            };
+            let label = quality_label(category);
+            let loss_cp = if category == "brilliant" { 0 } else {
+                let before_score = score_from_white_view(before_type, before_value)?;
+                let after_score = score_from_white_view(after_type, after_value)?;
+                let sign = if before.white_to_move { 1i64 } else { -1i64 };
+                before_score.saturating_mul(sign)
+                    .saturating_sub(after_score.saturating_mul(sign)).max(0).min(i32::MAX as i64) as i32
+            };
+            Some(json!({
+                "move": movement,
+                "category": category,
+                "label": label,
+                "loss_cp": loss_cp
+            }).to_string())
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+            const AFTER_E4: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
+
+            #[test]
+            fn played_move_grade_is_checked_against_the_observed_position() {
+                let result = classify_played_move_quality_json(
+                    START, "e2e4", AFTER_E4, "CP", 50, "CP", 30, false
+                ).unwrap();
+                let parsed: Value = serde_json::from_str(&result).unwrap();
+                assert_eq!(parsed["category"], "excellent");
+                assert_eq!(parsed["loss_cp"], 20);
+                assert!(classify_played_move_quality_json(
+                    START, "e2e4", START, "CP", 50, "CP", 30, false
+                ).is_none());
+            }
+
+            #[test]
+            fn played_move_grade_uses_the_moving_side_perspective_for_black() {
+                let before = Position::parse(AFTER_E4).unwrap();
+                let after = before.apply_uci("e7e5").unwrap();
+                let result = classify_played_move_quality_json(
+                    AFTER_E4, "e7e5", &after.fen(), "CP", 10, "CP", 30, false
+                ).unwrap();
+                let parsed: Value = serde_json::from_str(&result).unwrap();
+                assert_eq!(parsed["category"], "excellent");
+                assert_eq!(parsed["loss_cp"], 20);
+            }
+
+            #[test]
+            fn candidate_lines_keep_best_green_candidate_first_and_alternatives() {
+                let lines = json!([
+                    {"rank":1,"move":"e2e4","san":"e4","score_type":"CP","score_value":30,"depth":16,"pv":["e2e4","e7e5"]},
+                    {"rank":2,"move":"d2d4","san":"d4","score_type":"CP","score_value":20,"depth":16,"pv":["d2d4","d7d5"]},
+                    {"rank":3,"move":"g1f3","san":"Nf3","score_type":"CP","score_value":-10,"depth":16,"pv":["g1f3","d7d5"]}
+                ]).to_string();
+                let result = classify_engine_lines_json(START, &lines, 6).unwrap();
+                let parsed: Value = serde_json::from_str(&result).unwrap();
+                let items = parsed["suggestions"].as_array().unwrap();
+                assert_eq!(items[0]["category"], "best");
+                assert_eq!(items[1]["category"], "excellent");
+                assert_eq!(items[2]["category"], "good");
+            }
+
+            #[test]
+            fn brilliant_classifier_keeps_depth_and_sacrifice_requirements() {
+                let fen = "r1bq1rk1/pppn1ppp/4pn2/3p4/2PP4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 8";
+                let shallow = json!([
+                    {"rank":1,"move":"d3h7","san":"Bxh7+","score_type":"CP","score_value":260,"depth":8,"pv":["d3h7","g8h7"]},
+                    {"rank":2,"move":"e1g1","san":"O-O","score_type":"CP","score_value":30,"depth":8,"pv":["e1g1"]}
+                ]).to_string();
+                let deep = json!([
+                    {"rank":1,"move":"d3h7","san":"Bxh7+","score_type":"CP","score_value":260,"depth":14,"pv":["d3h7","g8h7"]},
+                    {"rank":2,"move":"e1g1","san":"O-O","score_type":"CP","score_value":30,"depth":14,"pv":["e1g1"]}
+                ]).to_string();
+                assert_eq!(serde_json::from_str::<Value>(&classify_engine_lines_json(fen, &shallow, 6).unwrap()).unwrap()["suggestions"][0]["category"], "best");
+                assert_eq!(serde_json::from_str::<Value>(&classify_engine_lines_json(fen, &deep, 6).unwrap()).unwrap()["suggestions"][0]["category"], "brilliant");
+            }
+        }
     }
 
     pub mod scheduler {
