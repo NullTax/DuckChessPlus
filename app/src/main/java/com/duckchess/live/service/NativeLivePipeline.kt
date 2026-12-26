@@ -290,7 +290,7 @@ internal object NativeLivePipeline {
             moves.size > 24 || categories.any { it !in 0..3 } ||
             moves.any { !isValidUciMove(it) } ||
             (maskOnlyMove != null && !isValidUciMove(maskOnlyMove))) return null
-        val appendMaskMove = maskOnlyMove != null && maskOnlyMove !in moves
+        val appendMaskMove = maskOnlyMove != null
         val expectedCoordinates = (moves.size + if (appendMaskMove) 1 else 0) * 4
         return try {
             val coordinates = nativeArrowCoordinates(
