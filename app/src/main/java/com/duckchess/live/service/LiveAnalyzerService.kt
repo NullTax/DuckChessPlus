@@ -94,6 +94,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var screenDpi = 420
     private var captureWidth = 720
     private var captureHeight = 1280
+    // Reused on the single capture worker; processingFrame prevents concurrent mutation.
+    private var reusableCapturePixels = IntArray(0)
+    private var reusableCaptureRowBytes = ByteArray(0)
     private var activeAutoPlaySignature: String? = null
 
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -476,23 +479,36 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val rowStride = plane.rowStride
         if (width <= 0 || height <= 0 || pixelStride < 4 ||
             rowStride.toLong() < width.toLong() * pixelStride) return null
-        val buffer: ByteBuffer = plane.buffer
+        val buffer: ByteBuffer = plane.buffer.duplicate()
         val base = buffer.position()
-        val required = base.toLong() + (height - 1L) * rowStride +
-            (width - 1L) * pixelStride + 4L
+        val rowBytesNeededLong = (width - 1L) * pixelStride + 4L
+        val required = base.toLong() + (height - 1L) * rowStride + rowBytesNeededLong
         val count = width.toLong() * height
-        if (required > buffer.limit() || count <= 0L || count > 16_000_000L) return null
-        val pixels = IntArray(count.toInt())
+        if (required > buffer.limit() || count <= 0L || count > 16_000_000L ||
+            rowBytesNeededLong <= 0L || rowBytesNeededLong > Int.MAX_VALUE) return null
+
+        val pixelCount = count.toInt()
+        if (reusableCapturePixels.size != pixelCount) {
+            reusableCapturePixels = IntArray(pixelCount)
+        }
+        val rowBytesNeeded = rowBytesNeededLong.toInt()
+        if (reusableCaptureRowBytes.size < rowBytesNeeded) {
+            reusableCaptureRowBytes = ByteArray(rowBytesNeeded)
+        }
+        val rowBytes = reusableCaptureRowBytes
+        val pixels = reusableCapturePixels
         for (y in 0 until height) {
-            var offset = base + y * rowStride
-            val row = y * width
+            buffer.position(base + y * rowStride)
+            buffer.get(rowBytes, 0, rowBytesNeeded)
+            val outputOffset = y * width
             for (x in 0 until width) {
-                val red = buffer.get(offset).toInt() and 0xff
-                val green = buffer.get(offset + 1).toInt() and 0xff
-                val blue = buffer.get(offset + 2).toInt() and 0xff
-                val alpha = buffer.get(offset + 3).toInt() and 0xff
-                pixels[row + x] = (alpha shl 24) or (red shl 16) or (green shl 8) or blue
-                offset += pixelStride
+                val offset = x * pixelStride
+                val red = rowBytes[offset].toInt() and 0xff
+                val green = rowBytes[offset + 1].toInt() and 0xff
+                val blue = rowBytes[offset + 2].toInt() and 0xff
+                val alpha = rowBytes[offset + 3].toInt() and 0xff
+                pixels[outputOffset + x] =
+                    (alpha shl 24) or (red shl 16) or (green shl 8) or blue
             }
         }
         return pixels
