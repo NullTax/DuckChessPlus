@@ -2322,7 +2322,7 @@ pub mod live {
             #[test]
             fn dimensions_are_checked_before_allocating() {
                 assert!(scan_frame(&[], 100, 100, &[], false).is_err());
-                assert!(scan_frame(&[0; 10], 160, 160, &[], false).is_none());
+                assert!(scan_frame(&[0; 10], 160, 160, &[], false).is_err());
             }
         
             #[test]
