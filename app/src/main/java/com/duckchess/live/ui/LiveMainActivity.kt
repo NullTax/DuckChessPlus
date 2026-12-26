@@ -767,12 +767,12 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             dialog?.dismiss()
         }
         if (bundledNativeFullAvailable) {
-            addEngineRow("Full - Built in", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
+            addEngineRow("Full - Native ARM64", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
                 settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
                 dialog?.dismiss()
             }
         } else if (bundledNativeFullIncluded) {
-            addEngineRow("Full - Included (reinstall to enable)", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
+            addEngineRow("Full - Native ARM64 (reinstall required)", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
                 settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
                 dialog?.dismiss()
             }
@@ -996,18 +996,25 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         box.addView(makeInfoLabel(
             "ENGINE",
-            "Lite uses the compact built-in Stockfish 19 engine. Full uses stable Stockfish 19 native ARM64, with the WASM Full download on unsupported devices. Maximum and Ultra always request Full-strength search. Full PR is an optional ARM64 development build."
+            "Lite uses the compact Stockfish 19 engine. Select Full to use the packaged Native ARM64 engine in Fast and Balanced too; a downloaded Stockfish 19 Full WASM fallback is used when Native Full is not packaged or cannot run. Maximum and Ultra always request Full. Full PR is an optional ARM64 development build."
         ))
         val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
+        val nativeFullPackaged = hasNativeArm64 && StockfishEngineAssets.isNativeFullPackaged(this)
+        val nativeFullRunnable = hasNativeArm64 && StockfishEngineAssets.isNativeFullRunnable(this)
         val fullWasmInstalled = StockfishEngineAssets.isFullInstalled(this)
         val engineOptions = mutableListOf(
             "Lite - Built in" to ("lite" to "stable")
         )
-        if (hasNativeArm64) {
-            engineOptions.add("Full - Built in" to ("full" to "stable"))
-        } else {
-            val fullLabel = if (fullWasmInstalled) "Full - Downloaded" else "Full"
-            engineOptions.add(fullLabel to ("full" to "stable"))
+        when {
+            nativeFullPackaged -> engineOptions.add(
+                (if (nativeFullRunnable) "Full - Native ARM64" else "Full - Native ARM64 (reinstall required)") to
+                    ("full" to "stable")
+            )
+            fullWasmInstalled -> engineOptions.add("Full - WASM Downloaded" to ("full" to "stable"))
+            else -> engineOptions.add(
+                (if (hasNativeArm64) "Full - Download WASM fallback" else "Full - Download") to
+                    ("full" to "stable")
+            )
         }
         if (hasNativeArm64 && StockfishPrEngineAssets.isInstalled(this)) {
             engineOptions.add("Full PR - Downloaded" to ("full" to "pr"))
@@ -1206,15 +1213,15 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                 if (selectedNativeVersion == "pr" && !hasNativeArm64) {
                     Toast.makeText(this@LiveMainActivity, "Full PR requires an ARM64 device.", Toast.LENGTH_LONG).show()
                     saveOtherSettings("full", "stable")
-                } else if (selectedMode == "lite" || hasNativeArm64 || fullWasmInstalled) {
+                } else if (selectedMode == "lite" || nativeFullPackaged || fullWasmInstalled) {
                     saveOtherSettings(selectedMode, selectedNativeVersion)
-                    if (selectedMode == "full" && !hasNativeArm64) {
-                        Toast.makeText(this@LiveMainActivity, "Using the installed Stockfish.js Full fallback on this device.", Toast.LENGTH_LONG).show()
+                    if (selectedMode == "full" && !nativeFullPackaged && fullWasmInstalled) {
+                        Toast.makeText(this@LiveMainActivity, "Using the downloaded Stockfish 19 Full WASM fallback. Native Full is not packaged in this APK.", Toast.LENGTH_LONG).show()
                     }
                 } else {
                     AlertDialog.Builder(this@LiveMainActivity)
                         .setTitle("Download Stockfish 19 Full fallback?")
-                        .setMessage("This device does not support the native ARM64 engine. Download the optional Stockfish.js Full fallback? Lite remains available.")
+                        .setMessage("This APK does not contain a packaged Native Full engine. Download the optional Stockfish.js Full fallback? Lite remains available.")
                         .setNegativeButton("Use Lite") { _, _ -> saveOtherSettings("lite", "stable") }
                         .setPositiveButton("Download") { _, _ ->
                             val progressLabel = TextView(this@LiveMainActivity).apply {
