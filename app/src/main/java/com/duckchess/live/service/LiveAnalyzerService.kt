@@ -499,7 +499,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     private fun handleNativeFrameResult(result: NativeLiveFrameResult) {
-        if (result.status == "STALE") return
+        if (result.stale) return
         val rect = if (result.size > 0 && captureWidth > 0 && captureHeight > 0) {
             NormalizedRect(
                 (result.left.toFloat() / captureWidth).coerceIn(0f, 1f),
@@ -580,10 +580,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
             elo = dispatch.elo,
             continuous = dispatch.continuous,
             onUpdate = { snapshot ->
-                publishEngineSnapshot(snapshot, dispatch.requestGeneration, boardGeneration, fen, false)
+                publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
             },
             onResult = { snapshot ->
-                publishEngineSnapshot(snapshot, dispatch.requestGeneration, boardGeneration, fen, true)
+                publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
             }
         )
     }

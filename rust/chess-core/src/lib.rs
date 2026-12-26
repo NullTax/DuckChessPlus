@@ -677,6 +677,8 @@ pub mod live {
                         pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
                         return json_string(&mut env, json!({
                             "status":"UNCHANGED",
+                            "accepted":false,
+                            "stale":false,
                             "boardChanged":false,
                             "engineInvalidated":false,
                             "statusMessage":"Board stable · monitoring",
@@ -701,7 +703,8 @@ pub mod live {
             };
             let Some(ticket) = ticket else {
                 return json_string(&mut env, json!({
-                    "status":"STALE", "boardChanged":false, "engineInvalidated":false,
+                    "status":"STALE", "accepted":false, "stale":true,
+                    "boardChanged":false, "engineInvalidated":false,
                     "statusMessage":"Discarded an obsolete capture",
                     "generation":0, "frameSequence":frame_sequence,
                     "requestSync":false, "requestNudge":false, "diagnostics":"out-of-order capture dropped"
@@ -754,6 +757,11 @@ pub mod live {
 
             json_string(&mut env, json!({
                 "status":decision.status,
+                "accepted":matches!(
+                    decision.status,
+                    "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" | "RECOVERED_UNCHANGED"
+                ),
+                "stale":decision.status == "STALE",
                 "boardChanged":board_changed,
                 "engineInvalidated":board_changed,
                 "statusMessage":status_message,

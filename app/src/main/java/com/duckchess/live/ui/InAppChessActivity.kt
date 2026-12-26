@@ -1375,7 +1375,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             needsFollowUpCheck = true
             return
         }
-        if (result.status == "STALE") return
+        if (result.stale) return
 
         val norm = if (result.size > 0) {
             NormalizedRect(
@@ -1395,9 +1395,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             if (result.engineInvalidated) {
                 stockfish.stopCurrentSearch()
                 currentSuggestions = emptyList()
-                activeEngineRequestGeneration = 0L
-                activeEngineBoardGeneration = 0L
-                activeEngineFen = ""
                 lastMoveUci = result.moves.lastOrNull() ?: lastMoveUci
             }
             currentPosition = parsed
@@ -1521,10 +1518,10 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             elo = dispatch.elo,
             continuous = dispatch.continuous,
             onUpdate = { snapshot ->
-                publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, boardGeneration, expectedFen, false)
+                publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
             },
             onResult = { snapshot ->
-                publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, boardGeneration, expectedFen, true)
+                publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
             }
         )
     }

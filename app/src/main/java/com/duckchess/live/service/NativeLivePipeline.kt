@@ -8,11 +8,9 @@ internal data class NativeLiveFrameResult(
     val left: Int, val top: Int, val size: Int, val confidence: Float,
     val changedSquares: IntArray, val moves: List<String>,
     val requestSync: Boolean, val requestNudge: Boolean, val diagnostics: String,
+    val accepted: Boolean, val stale: Boolean,
     val boardChanged: Boolean, val engineInvalidated: Boolean, val statusMessage: String
 ) {
-    val accepted: Boolean get() = status == "ACCEPTED_SYNC" || status == "ACCEPTED_MOVE" ||
-        status == "ACCEPTED_FORCE_RECOVERY" || status == "RECOVERED_UNCHANGED"
-
     companion object {
         fun parse(raw: String): NativeLiveFrameResult {
             val json = JSONObject(raw)
@@ -29,6 +27,7 @@ internal data class NativeLiveFrameResult(
                 List(moves?.length() ?: 0) { moves!!.optString(it) },
                 json.optBoolean("requestSync"), json.optBoolean("requestNudge"),
                 json.optString("diagnostics"),
+                json.optBoolean("accepted"), json.optBoolean("stale"),
                 json.optBoolean("boardChanged"),
                 json.optBoolean("engineInvalidated"),
                 json.optString("statusMessage", "Vision · awaiting status")
