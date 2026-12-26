@@ -2431,11 +2431,16 @@ pub mod live {
         struct ScanScratch {
             frame_rgb: Image,
             squares: Vec<Image>,
+            overlay_original: Vec<u8>,
         }
 
         impl Default for ScanScratch {
             fn default() -> Self {
-                Self { frame_rgb: Image::new(0, 0, 3), squares: Vec::with_capacity(64) }
+                Self {
+                    frame_rgb: Image::new(0, 0, 3),
+                    squares: Vec::with_capacity(64),
+                    overlay_original: Vec::new(),
+                }
             }
         }
 
@@ -2446,6 +2451,18 @@ pub mod live {
             image.height = height;
             image.channels = channels;
             image.data.resize(width.saturating_mul(height).saturating_mul(channels), 0);
+        }
+
+        const MAX_REUSED_FRAME_RGB_BYTES: usize = 8 * 1024 * 1024;
+
+        fn fill_rgb_frame(image: &mut Image, argb: &[i32], width: usize, height: usize) {
+            resize_image_buffer(image, width, height, 3);
+            for (pixel, output) in argb.iter().zip(image.data.chunks_exact_mut(3)) {
+                let value = *pixel as u32;
+                output[0] = (value >> 16) as u8;
+                output[1] = (value >> 8) as u8;
+                output[2] = value as u8;
+            }
         }
 
         fn fill_reused_board_squares(
@@ -2502,12 +2519,9 @@ pub mod live {
             squares: &mut [Image],
             arrows: &[Arrow],
             orientation_black: bool,
+            original: &mut Vec<u8>,
         ) {
             if arrows.is_empty() || squares.len() != 64 { return; }
-            let from: Vec<i32> = arrows.iter().map(|a| a.from as i32).collect();
-            let to: Vec<i32> = arrows.iter().map(|a| a.to as i32).collect();
-            let categories: Vec<i32> = arrows.iter().map(|a| (a.category.min(3)) as i32).collect();
-            let promotions: Vec<u8> = arrows.iter().map(|a| a.promotion).collect();
             // Reuse the exact same Rust painter geometry as the overlay capture-mask path.
             // The recognition images are grayscale, and marked arrow pixels are inpainted
             // from nearby unmarked pixels before the CNN sees the 64 squares.
@@ -2519,6 +2533,10 @@ pub mod live {
                 *old_orientation != orientation_black || old_arrows.as_slice() != arrows
             });
             if refresh {
+                let from: Vec<i32> = arrows.iter().map(|a| a.from as i32).collect();
+                let to: Vec<i32> = arrows.iter().map(|a| a.to as i32).collect();
+                let categories: Vec<i32> = arrows.iter().map(|a| (a.category.min(3)) as i32).collect();
+                let promotions: Vec<u8> = arrows.iter().map(|a| a.promotion).collect();
                 let Some(mask) = crate::build_overlay_arrow_mask_rust(
                     384, &from, &to, &categories, &promotions, orientation_black
                 ) else { return; };
@@ -2527,7 +2545,6 @@ pub mod live {
             let Some((_, _, mask)) = cached.as_ref() else { return; };
             const BOARD: usize = 384;
             const CELL: usize = 48;
-            let mut original = Vec::new();
             for square_index in 0..64 {
                 let image = &mut squares[square_index];
                 if image.channels != 1 || image.width == 0 || image.height == 0 { continue; }
@@ -2605,14 +2622,18 @@ pub mod live {
                 fill_reused_board_squares(&mut scratch.squares, argb, width, x, y, side);
                 (score as f64, x as i32, y as i32, (x + side) as i32, (y + side) as i32)
             } else {
-                resize_image_buffer(&mut scratch.frame_rgb, width, height, 3);
-                for (pixel, output) in argb.iter().zip(scratch.frame_rgb.data.chunks_exact_mut(3)) {
-                    let value = *pixel as u32;
-                    output[0] = (value >> 16) as u8;
-                    output[1] = (value >> 8) as u8;
-                    output[2] = value as u8;
-                }
-                let sliced = slice_board(&scratch.frame_rgb);
+                let frame_bytes = width.saturating_mul(height).saturating_mul(3);
+                let mut temporary_frame = None;
+                let frame = if frame_bytes <= MAX_REUSED_FRAME_RGB_BYTES {
+                    fill_rgb_frame(&mut scratch.frame_rgb, argb, width, height);
+                    &scratch.frame_rgb
+                } else {
+                    let mut frame = Image::new(width, height, 3);
+                    fill_rgb_frame(&mut frame, argb, width, height);
+                    temporary_frame = Some(frame);
+                    temporary_frame.as_ref().expect("temporary fallback frame")
+                };
+                let sliced = slice_board(frame);
                 let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
                 let bottom = *sliced.grid.0.last().ok_or("missing_horizontal_grid")? as i32;
                 let left = *sliced.grid.1.first().ok_or("missing_vertical_grid")? as i32;
@@ -2624,7 +2645,10 @@ pub mod live {
             if scratch.squares.len() != 64 { return Err("board_slicing_failed"); }
 
             let overlay_started = Instant::now();
-            erase_overlay_mask_from_squares(&mut scratch.squares, overlay_arrows, overlay_orientation_black);
+            erase_overlay_mask_from_squares(
+                &mut scratch.squares, overlay_arrows, overlay_orientation_black,
+                &mut scratch.overlay_original
+            );
             vision_performance().last_overlay_us.store(overlay_started.elapsed().as_micros() as u64, Ordering::Relaxed);
 
             let classify_started = Instant::now();
@@ -2735,7 +2759,8 @@ pub mod live {
             fn overlay_mask_inpainting_preserves_square_buffer_dimensions() {
                 let mut squares = vec![Image::new(32, 32, 1); 64];
                 let arrow = Arrow { from: 12, to: 28, category: 1, promotion: 0 };
-                erase_overlay_mask_from_squares(&mut squares, &[arrow], false);
+                let mut original = Vec::new();
+                erase_overlay_mask_from_squares(&mut squares, &[arrow], false, &mut original);
                 assert!(squares.iter().all(|s| s.width == 32 && s.height == 32 && s.data.len() == 1024));
             }
 
@@ -2767,7 +2792,7 @@ pub mod live {
             #[test]
             fn recognition_cache_stays_within_its_memory_budget() {
                 let mut cache = SquareRecognitionCache::default();
-                let image = Image { width: 160, height: 160, channels: 1, data: vec![4; 160 * 160] };
+                let image = Image { width: 200, height: 200, channels: 1, data: vec![4; 200 * 200] };
                 for index in 0..64 {
                     cache.store(index, &image, (Some('P'), 0.95, 0.5), index as u64 + 1);
                 }
