@@ -700,8 +700,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val previousSuggestions = repositorySnapshot.analysis
             ?.takeIf { it.fen == fen }?.suggestions.orEmpty()
         val pendingQuality = pendingMoveQuality?.takeIf {
-            it.generation == generation && it.afterFen == fen && snapshot.depth >= 8
+            it.generation == generation && it.afterFen == fen
         }
+        val publication = NativeLivePipeline.prepareEnginePublication(
+            sessionId, request, generation, fen, settings.playerSide, currentOrientation,
+            settings.thinkingLevel, settings.moveCount, snapshot.depth, finalResult,
+            snapshot.suggestions.map { it.move }.toTypedArray(),
+            previousSuggestions.map { it.move }.toTypedArray()
+        ) ?: return
+        if (!publication.accepted) return
         val newMoveQualityFeedback = if (
             pendingQuality != null && snapshot.evaluation != null &&
             (snapshot.depth >= 8 || (finalResult && snapshot.depth >= 5))
@@ -716,16 +723,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 generation
             )
         } else null
-        if (newMoveQualityFeedback != null && pendingMoveQuality == pendingQuality) {
-            pendingMoveQuality = null
-        }
-        val publication = NativeLivePipeline.prepareEnginePublication(
-            sessionId, request, generation, fen, settings.playerSide, currentOrientation,
-            settings.thinkingLevel, settings.moveCount, snapshot.depth, finalResult,
-            snapshot.suggestions.map { it.move }.toTypedArray(),
-            previousSuggestions.map { it.move }.toTypedArray()
-        ) ?: return
-        if (!publication.accepted) return
         val availableSuggestions = (snapshot.suggestions + previousSuggestions).associateBy { it.move }
         val maxVisibleLines = if (
             settings.thinkingLevel == "maximum" || settings.thinkingLevel == "ultra"
@@ -755,6 +752,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             )
         }
         if (!publicationStillCurrent) return
+        if (newMoveQualityFeedback != null && pendingMoveQuality == pendingQuality) {
+            pendingMoveQuality = null
+        }
         mainHandler.post {
             if (!NativeLivePipeline.acceptsEngineResult(sessionId, request, generation, fen)) return@post
             boardOverlayView?.updateDisplay(
