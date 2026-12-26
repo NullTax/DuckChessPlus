@@ -3034,6 +3034,45 @@ pub mod live {
             }
 
             #[test]
+            fn sampled_fingerprint_is_only_a_filter_and_exact_pixels_still_decide_hits() {
+                let mut cache = SquareRecognitionCache::default();
+                let geometry = VisionGeometryKey {
+                    frame_width: 800, frame_height: 600, left: 100, top: 80,
+                    right: 500, bottom: 480, direct_crop: true,
+                };
+                let image = Image { width: 10, height: 10, channels: 1, data: vec![17; 100] };
+                let mut changed = image.clone();
+                changed.data[1] = 18; // Not one of the sampled fingerprint positions for this tile.
+                let fingerprint = sampled_visual_fingerprint(&image);
+                assert_eq!(fingerprint, sampled_visual_fingerprint(&changed));
+                cache.store(2, &image, (Some('R'), 0.95, 0.42), 1, geometry, fingerprint);
+                assert_eq!(
+                    cache.lookup(2, &changed, geometry, fingerprint, 2),
+                    None,
+                    "a matching sampled fingerprint must never bypass exact byte validation"
+                );
+            }
+
+            #[test]
+            fn least_recently_used_square_is_evicted_before_a_recently_used_square() {
+                let mut cache = SquareRecognitionCache::default();
+                let geometry = VisionGeometryKey {
+                    frame_width: 1600, frame_height: 1600, left: 0, top: 0,
+                    right: 1600, bottom: 1600, direct_crop: true,
+                };
+                let image = Image { width: 200, height: 200, channels: 1, data: vec![4; 200 * 200] };
+                let fingerprint = sampled_visual_fingerprint(&image);
+                for index in 0..52 {
+                    cache.store(index, &image, (Some('P'), 0.95, 0.5), index as u64 + 1, geometry, fingerprint);
+                }
+                assert!(cache.entries[0].is_some());
+                assert_eq!(cache.lookup(0, &image, geometry, fingerprint, 100), Some((Some('P'), 0.95, 0.5)));
+                cache.store(52, &image, (Some('P'), 0.95, 0.5), 101, geometry, fingerprint);
+                assert!(cache.entries[0].is_some());
+                assert!(cache.entries[1].is_none(), "the least-recently-used tile should be evicted");
+            }
+
+            #[test]
             fn periodic_full_recognition_bypasses_the_square_cache() {
                 assert!(!should_force_full_recognition(59));
                 assert!(should_force_full_recognition(60));
@@ -5041,10 +5080,12 @@ pub mod chesstal {
         let mut classified = recognizer.classify_board_with_confidence(&board.squares)?;
 
         if enable_apr {
+            const APR_MAX_SQUARES: usize = 16;
             let apr_started = std::time::Instant::now();
             scratch.indexes.clear();
             let mut enhanced_count = 0usize;
             for index in 0..classified.len().min(64) {
+                if enhanced_count >= APR_MAX_SQUARES { break; }
                 let (_, confidence, margin) = classified[index];
                 if confidence.is_finite() && margin.is_finite() &&
                     confidence >= 0.82 && margin >= 0.16 {
@@ -5093,6 +5134,45 @@ pub mod chesstal {
 
     pub fn scan_path(path: impl AsRef<Path>, recognizer: &PieceRecognizer) -> Result<Scan, ScanError> {
         scan_image(&image::open(path)?, recognizer)
+    }
+
+    #[cfg(test)]
+    mod apr_tests {
+        use super::*;
+
+        #[test]
+        fn apr_changes_only_a_separate_grayscale_copy() {
+            let source = Image {
+                width: 16,
+                height: 16,
+                channels: 1,
+                data: (0..256).map(|index| ((index % 64) * 4) as u8).collect(),
+            };
+            let original = source.data.clone();
+            let mut enhanced = Image::new(0, 0, 1);
+            assert!(adaptive_piece_render_into(&source, &mut enhanced));
+            assert_eq!((enhanced.width, enhanced.height, enhanced.channels), (16, 16, 1));
+            assert_ne!(enhanced.data, source.data);
+            assert_eq!(source.data, original, "APR must not mutate its source pixels");
+        }
+
+        #[test]
+        fn apr_skips_uniform_tiles_without_inventing_contrast() {
+            let source = Image { width: 32, height: 32, channels: 1, data: vec![128; 32 * 32] };
+            let mut enhanced = Image::new(0, 0, 1);
+            assert!(!adaptive_piece_render_into(&source, &mut enhanced));
+            assert!(enhanced.data.is_empty());
+        }
+
+        #[test]
+        fn apr_replacement_requires_strong_confidence_and_margin_improvement() {
+            let original = (Some('B'), 0.55, 0.09);
+            assert!(should_use_apr_result(original, (Some('B'), 0.82, 0.18)));
+            assert!(should_use_apr_result(original, (Some('N'), 0.80, 0.18)));
+            assert!(!should_use_apr_result(original, (Some('N'), 0.64, 0.13)));
+            assert!(!should_use_apr_result(original, (Some('N'), 0.91, 0.15)));
+            assert!(!should_use_apr_result(original, (Some('N'), f32::NAN, 0.90)));
+        }
     }
 }
 
