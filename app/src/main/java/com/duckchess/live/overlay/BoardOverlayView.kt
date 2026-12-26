@@ -63,6 +63,7 @@ class BoardOverlayView(context: Context) : View(context) {
         strokeCap = Paint.Cap.SQUARE
     }
     private val arrowHeadPath = Path()
+    private val arrowShaftPath = Path()
     private val nudgePaint = Paint()
 
     private var boardNormRect: NormalizedRect? = null
@@ -258,34 +259,56 @@ class BoardOverlayView(context: Context) : View(context) {
             val dy = y2 - y1
             val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
             if (len < 1f) continue
-            val ux = dx / len
-            val uy = dy / len
 
             val perpShift = if (dupRank > 0) {
                 (if (dupRank % 2 == 1) 1f else -1f) * ((dupRank + 1) / 2) * (cell * 0.055f)
             } else 0f
-            val sx1 = x1 - uy * perpShift
-            val sy1 = y1 + ux * perpShift
-            val sx2 = x2 - uy * perpShift
-            val sy2 = y2 + ux * perpShift
+            val directUx = dx / len
+            val directUy = dy / len
+            val sx1 = x1 - directUy * perpShift
+            val sy1 = y1 + directUx * perpShift
+            val sx2 = x2 - directUy * perpShift
+            val sy2 = y2 + directUx * perpShift
+
+            val fromFile = s.move[0] - 'a'
+            val fromRank = s.move[1] - '1'
+            val toFile = s.move[2] - 'a'
+            val toRank = s.move[3] - '1'
+            val fileDelta = kotlin.math.abs(toFile - fromFile)
+            val rankDelta = kotlin.math.abs(toRank - fromRank)
+            val isKnightMove = (fileDelta == 1 && rankDelta == 2) || (fileDelta == 2 && rankDelta == 1)
+            val elbowX = if (fileDelta == 2) sx2 else sx1
+            val elbowY = if (fileDelta == 2) sy1 else sy2
+            val finalDx = if (isKnightMove) sx2 - elbowX else dx
+            val finalDy = if (isKnightMove) sy2 - elbowY else dy
+            val finalLen = hypot(finalDx.toDouble(), finalDy.toDouble()).toFloat()
+            if (finalLen < 1f) continue
+            val ux = finalDx / finalLen
+            val uy = finalDy / finalLen
 
             val tipBack = cell * (0.13f + 0.04f * min(2, dupRank))
             val tipX = sx2 - ux * tipBack
             val tipY = sy2 - uy * tipBack
             val lineEndX = tipX - ux * (cell * 0.23f)
             val lineEndY = tipY - uy * (cell * 0.23f)
+            arrowShaftPath.reset()
+            arrowShaftPath.moveTo(sx1, sy1)
+            if (isKnightMove) arrowShaftPath.lineTo(elbowX, elbowY)
+            arrowShaftPath.lineTo(lineEndX, lineEndY)
 
             if (s.category == MoveCategory.BRILLIANT) {
                 glowPaint.color = baseColor
                 glowPaint.alpha = effectiveAlpha((arrowAlpha * 0.28f).toInt().coerceIn(20, 90))
                 glowPaint.strokeWidth = max(dp(7f), cell * widthScale * 2.1f)
-                canvas.drawLine(sx1, sy1, lineEndX, lineEndY, glowPaint)
+                glowPaint.strokeJoin = Paint.Join.MITER
+                canvas.drawPath(arrowShaftPath, glowPaint)
             }
 
             linePaint.color = baseColor
             linePaint.alpha = drawArrowAlpha
             linePaint.strokeWidth = max(dp(3.5f), cell * widthScale)
-            canvas.drawLine(sx1, sy1, lineEndX, lineEndY, linePaint)
+            linePaint.strokeJoin = Paint.Join.MITER
+            canvas.drawPath(arrowShaftPath, linePaint)
 
             val nx = -uy * (cell * 0.25f)
             val ny = ux * (cell * 0.25f)
