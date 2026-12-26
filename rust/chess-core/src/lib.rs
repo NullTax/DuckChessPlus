@@ -1935,6 +1935,13 @@ pub mod live {
                     {"rank":1,"move":"d3h7","san":"Bxh7+","score_type":"CP","score_value":260,"depth":14,"pv":["d3h7","g8h7"]},
                     {"rank":2,"move":"e1g1","san":"O-O","score_type":"CP","score_value":30,"depth":14,"pv":["e1g1"]}
                 ]).to_string();
+                let position = Position::parse(fen).unwrap();
+                let deep_value: Value = serde_json::from_str(&deep).unwrap();
+                let deep_lines = parse_engine_lines(&deep_value).unwrap();
+                assert_eq!(deep_lines.len(), 2);
+                assert_eq!(score_for_side_to_move(&position, &deep_lines[0]), Some(260));
+                assert_eq!(score_for_side_to_move(&position, &deep_lines[1]), Some(30));
+                assert!(classify_best_line(&position, &deep_lines).is_some());
                 assert_eq!(serde_json::from_str::<Value>(&classify_engine_lines_json(fen, &shallow, 6).unwrap()).unwrap()["suggestions"][0]["category"], "best");
                 assert_eq!(serde_json::from_str::<Value>(&classify_engine_lines_json(fen, &deep, 6).unwrap()).unwrap()["suggestions"][0]["category"], "brilliant");
             }
