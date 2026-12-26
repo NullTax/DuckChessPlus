@@ -3,6 +3,10 @@ package com.duckchess.live.overlay
 import android.content.Context
 import android.animation.ValueAnimator
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.AnticipateOvershootInterpolator
+import android.view.animation.BounceInterpolator
+import android.view.animation.OvershootInterpolator
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -25,7 +29,7 @@ import kotlin.math.min
 /**
  * Full-screen transparent overlay that draws:
  * - Primary recommendation in green; alternative engine lines in yellow; premoves in red
- * - Animated yellow move-quality arrow and label for the player's latest move
+ * - Animated move-quality symbols for the player's latest completed move
  * - Promotion piece callout badges (=Q / =N / =R / =B)
  * - Adaptive EvalBar (vertical when margin >= 22dp, sleek horizontal when board is full-width)
  *
@@ -33,10 +37,6 @@ import kotlin.math.min
  */
 class BoardOverlayView(context: Context) : View(context) {
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.BUTT
-    }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.BUTT
     }
@@ -61,12 +61,6 @@ class BoardOverlayView(context: Context) : View(context) {
     private val arrowHeadPath = Path()
     private val arrowShaftPath = Path()
     private val nudgePaint = Paint()
-    private val qualityArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.BUTT
-        strokeJoin = Paint.Join.MITER
-    }
-    private val qualityFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val qualityLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -74,7 +68,6 @@ class BoardOverlayView(context: Context) : View(context) {
     }
     private val qualityLabelBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val qualityLabelOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val qualityPath = Path()
     private var moveQualityFeedback: MoveQualityFeedback? = null
     private var showMoveQualityFeedback = true
     private var qualityFeedbackAlpha = 0f
@@ -183,31 +176,52 @@ class BoardOverlayView(context: Context) : View(context) {
         if (showMoveQualityFeedback == enabled && moveQualityFeedback == next &&
             (next == null || qualityFeedbackAlpha >= 0.999f)) return
         showMoveQualityFeedback = enabled
+        qualityFeedbackAnimator?.cancel()
         if (next == null) {
-            if (moveQualityFeedback == null || qualityFeedbackAlpha <= 0f) {
-                moveQualityFeedback = null
-                qualityFeedbackAlpha = 0f
-                postInvalidateOnAnimation()
-                return
-            }
-            animateQualityFeedback(0f, clearAfter = true)
+            // Dismiss immediately when the player's next move is recognized.
+            moveQualityFeedback = null
+            qualityFeedbackAlpha = 0f
+            qualityFeedbackAnimationToken++
+            postInvalidateOnAnimation()
+            return
+        }
+        val changed = moveQualityFeedback != next
+        moveQualityFeedback = next
+        if (changed || qualityFeedbackAlpha < 0.999f) {
+            qualityFeedbackAlpha = 0f
+            animateQualityFeedback(1f)
         } else {
-            val changed = moveQualityFeedback != next
-            moveQualityFeedback = next
-            if (changed || qualityFeedbackAlpha < 0.999f) animateQualityFeedback(1f, clearAfter = false)
-            else postInvalidateOnAnimation()
+            postInvalidateOnAnimation()
         }
     }
 
-    private fun animateQualityFeedback(target: Float, clearAfter: Boolean) {
+    private fun animateQualityFeedback(target: Float) {
         qualityFeedbackAnimator?.cancel()
         val token = ++qualityFeedbackAnimationToken
-        val start = qualityFeedbackAlpha.coerceIn(0f, 1f)
-        val duration = if (target > start) 210L else 125L
-        qualityFeedbackAnimator = ValueAnimator.ofFloat(start, target).apply {
+        val category = moveQualityFeedback?.category ?: MoveCategory.GOOD
+        val duration = when (category) {
+            MoveCategory.BRILLIANT -> 560L
+            MoveCategory.BEST -> 470L
+            MoveCategory.EXCELLENT -> 320L
+            MoveCategory.GOOD -> 240L
+            MoveCategory.INACCURACY -> 390L
+            MoveCategory.MISTAKE -> 440L
+            MoveCategory.BLUNDER -> 520L
+            else -> 260L
+        }
+        val effect = when (category) {
+            MoveCategory.BRILLIANT, MoveCategory.MISTAKE -> OvershootInterpolator(1.65f)
+            MoveCategory.BEST, MoveCategory.BLUNDER -> BounceInterpolator()
+            MoveCategory.EXCELLENT -> DecelerateInterpolator(1.6f)
+            MoveCategory.GOOD -> AccelerateDecelerateInterpolator()
+            MoveCategory.INACCURACY -> AnticipateOvershootInterpolator(1.15f)
+            else -> DecelerateInterpolator()
+        }
+        qualityFeedbackAnimator = ValueAnimator.ofFloat(0f, target).apply {
             this.duration = duration
-            interpolator = DecelerateInterpolator()
+            interpolator = effect
             addUpdateListener {
+                if (token != qualityFeedbackAnimationToken) return@addUpdateListener
                 qualityFeedbackAlpha = (it.animatedValue as Float).coerceIn(0f, 1f)
                 postInvalidateOnAnimation()
             }
@@ -215,7 +229,6 @@ class BoardOverlayView(context: Context) : View(context) {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     if (token != qualityFeedbackAnimationToken) return
                     qualityFeedbackAlpha = target
-                    if (clearAfter && target == 0f) moveQualityFeedback = null
                     postInvalidateOnAnimation()
                 }
             })
@@ -355,14 +368,6 @@ class BoardOverlayView(context: Context) : View(context) {
             if (isKnightMove) arrowShaftPath.lineTo(elbowX, elbowY)
             arrowShaftPath.lineTo(lineEndX, lineEndY)
 
-            if (s.category == MoveCategory.BRILLIANT) {
-                glowPaint.color = baseColor
-                glowPaint.alpha = effectiveAlpha((arrowAlpha * 0.28f).toInt().coerceIn(20, 90))
-                glowPaint.strokeWidth = max(dp(7f), cell * widthScale * 2.1f)
-                glowPaint.strokeJoin = Paint.Join.MITER
-                canvas.drawPath(arrowShaftPath, glowPaint)
-            }
-
             linePaint.color = baseColor
             linePaint.alpha = drawArrowAlpha
             linePaint.strokeWidth = max(dp(3.5f), cell * widthScale)
@@ -388,12 +393,12 @@ class BoardOverlayView(context: Context) : View(context) {
 
         if (showMoveQualityFeedback && qualityFeedbackAlpha > 0.001f) {
             moveQualityFeedback?.let { feedback ->
-                drawMoveQualityFeedback(canvas, feedback, left, top, bw, bh, min(bw, bh) / 8f)
+                drawMoveQualitySymbol(canvas, feedback, left, top, bw, bh, min(bw, bh) / 8f)
             }
         }
     }
 
-    private fun drawMoveQualityFeedback(
+    private fun drawMoveQualitySymbol(
         canvas: Canvas,
         feedback: MoveQualityFeedback,
         left: Float,
@@ -403,99 +408,121 @@ class BoardOverlayView(context: Context) : View(context) {
         cell: Float
     ) {
         if (feedback.move.length < 4 || cell < 1f) return
-        val fromFile = feedback.move[0] - 'a'
-        val fromRank = feedback.move[1] - '1'
         val toFile = feedback.move[2] - 'a'
         val toRank = feedback.move[3] - '1'
-        if (fromFile !in 0..7 || fromRank !in 0..7 || toFile !in 0..7 || toRank !in 0..7) return
+        if (toFile !in 0..7 || toRank !in 0..7) return
 
         val black = orientation == "black"
-        fun center(file: Int, rank: Int): Pair<Float, Float> {
-            val column = if (black) 7 - file else file
-            val row = if (black) rank else 7 - rank
-            return (left + (column + 0.5f) * boardWidth / 8f) to
-                (top + (row + 0.5f) * boardHeight / 8f)
+        val column = if (black) 7 - toFile else toFile
+        val row = if (black) toRank else 7 - toRank
+        val endX = left + (column + 0.5f) * boardWidth / 8f
+        val endY = top + (row + 0.5f) * boardHeight / 8f
+
+        val (symbol, color) = when (feedback.category) {
+            MoveCategory.BRILLIANT -> "!!" to Color.rgb(40, 218, 196)
+            MoveCategory.BEST -> "★" to Color.rgb(174, 202, 74)
+            MoveCategory.EXCELLENT -> "!" to Color.rgb(82, 211, 123)
+            MoveCategory.GOOD -> "✓" to Color.rgb(132, 190, 139)
+            MoveCategory.INACCURACY -> "?!" to Color.rgb(244, 199, 66)
+            MoveCategory.MISTAKE -> "?" to Color.rgb(245, 145, 65)
+            MoveCategory.BLUNDER -> "??" to Color.rgb(239, 83, 80)
+            else -> "✓" to Color.rgb(132, 190, 139)
         }
-        val (startX, startY) = center(fromFile, fromRank)
-        val (endX, endY) = center(toFile, toRank)
-        val fileDelta = kotlin.math.abs(toFile - fromFile)
-        val rankDelta = kotlin.math.abs(toRank - fromRank)
-        val knight = (fileDelta == 1 && rankDelta == 2) || (fileDelta == 2 && rankDelta == 1)
-        val (elbowX, elbowY) = when {
-            !knight -> endX to endY
-            fileDelta == 2 -> endX to startY
-            else -> startX to endY
+
+        val progress = qualityFeedbackAlpha.coerceIn(0f, 1f)
+        val badgeWidth = cell * 0.46f
+        val badgeHeight = cell * 0.34f
+        val centerX = (endX + cell * 0.25f)
+            .coerceIn(left + badgeWidth * 0.5f, left + boardWidth - badgeWidth * 0.5f)
+        val centerY = (endY - cell * 0.25f)
+            .coerceIn(top + badgeHeight * 0.5f, top + boardHeight - badgeHeight * 0.5f)
+
+        val pop = when (feedback.category) {
+            MoveCategory.BRILLIANT, MoveCategory.MISTAKE -> OvershootInterpolator(1.65f).getInterpolation(progress)
+            MoveCategory.BEST, MoveCategory.BLUNDER -> BounceInterpolator().getInterpolation(progress)
+            MoveCategory.EXCELLENT -> DecelerateInterpolator(1.6f).getInterpolation(progress)
+            MoveCategory.GOOD -> AccelerateDecelerateInterpolator().getInterpolation(progress)
+            MoveCategory.INACCURACY -> AnticipateOvershootInterpolator(1.15f).getInterpolation(progress)
+            else -> progress
         }
-        val finalDx = if (knight) endX - elbowX else endX - startX
-        val finalDy = if (knight) endY - elbowY else endY - startY
-        val finalLength = hypot(finalDx.toDouble(), finalDy.toDouble()).toFloat()
-        if (finalLength < 1f) return
-        val ux = finalDx / finalLength
-        val uy = finalDy / finalLength
-        val tipBack = cell * 0.13f
-        val tipX = endX - ux * tipBack
-        val tipY = endY - uy * tipBack
-        val shaftEndX = tipX - ux * cell * 0.22f
-        val shaftEndY = tipY - uy * cell * 0.22f
-        val shaftWidth = max(dp(3.5f), cell * 0.175f)
-        val gold = Color.rgb(245, 198, 66)
-        val alpha = (effectiveAlpha(238) * qualityFeedbackAlpha).toInt().coerceIn(0, 255)
-
-        qualityPath.reset()
-        qualityPath.moveTo(startX, startY)
-        if (knight) qualityPath.lineTo(elbowX, elbowY)
-        qualityPath.lineTo(shaftEndX, shaftEndY)
-
-        qualityArrowPaint.color = gold
-        qualityArrowPaint.alpha = (alpha * 0.30f).toInt()
-        qualityArrowPaint.strokeWidth = max(dp(7f), shaftWidth * 2.15f)
-        canvas.drawPath(qualityPath, qualityArrowPaint)
-
-        qualityArrowPaint.alpha = alpha
-        qualityArrowPaint.strokeWidth = shaftWidth
-        canvas.drawPath(qualityPath, qualityArrowPaint)
-
-        val nx = -uy * cell * 0.25f
-        val ny = ux * cell * 0.25f
-        val arrowHead = Path().apply {
-            moveTo(tipX, tipY)
-            lineTo(shaftEndX + nx, shaftEndY + ny)
-            lineTo(shaftEndX - nx, shaftEndY - ny)
-            close()
+        val scale = when (feedback.category) {
+            MoveCategory.BRILLIANT -> 0.48f + 0.62f * pop
+            MoveCategory.BEST -> 0.52f + 0.48f * pop
+            MoveCategory.EXCELLENT -> 0.78f + 0.22f * pop
+            MoveCategory.GOOD -> 0.90f + 0.10f * pop
+            MoveCategory.INACCURACY -> 0.74f + 0.26f * pop
+            MoveCategory.MISTAKE -> 0.54f + 0.52f * pop
+            MoveCategory.BLUNDER -> 0.38f + 0.68f * pop
+            else -> 0.9f + 0.1f * pop
         }
-        qualityFillPaint.color = gold
-        qualityFillPaint.alpha = alpha
-        canvas.drawPath(arrowHead, qualityFillPaint)
-
-        val label = feedback.label
-        val maxPillWidth = cell * 1.32f
-        val horizontalPadding = cell * 0.24f
-        qualityLabelPaint.textSize = max(dp(8f), cell * 0.17f)
-        val initialTextWidth = qualityLabelPaint.measureText(label)
-        val availableTextWidth = (maxPillWidth - horizontalPadding).coerceAtLeast(1f)
-        if (initialTextWidth > availableTextWidth) {
-            qualityLabelPaint.textSize *= availableTextWidth / initialTextWidth
+        val shake = when (feedback.category) {
+            MoveCategory.INACCURACY -> kotlin.math.sin(progress * Math.PI * 3.0).toFloat() * cell * 0.035f * (1f - progress)
+            MoveCategory.MISTAKE -> kotlin.math.sin(progress * Math.PI * 5.0).toFloat() * cell * 0.055f * (1f - progress)
+            MoveCategory.BLUNDER -> kotlin.math.sin(progress * Math.PI * 4.0).toFloat() * cell * 0.04f * (1f - progress)
+            else -> 0f
         }
-        val pillWidth = (qualityLabelPaint.measureText(label) + horizontalPadding).coerceAtMost(maxPillWidth)
-        val pillHeight = cell * 0.44f
-        var pillLeft = endX + cell * 0.12f
-        if (pillLeft + pillWidth > left + boardWidth) pillLeft = endX - pillWidth - cell * 0.12f
-        var pillTop = endY - pillHeight - cell * 0.13f
-        pillLeft = pillLeft.coerceIn(left, (left + boardWidth - pillWidth).coerceAtLeast(left))
-        pillTop = pillTop.coerceIn(top, (top + boardHeight - pillHeight).coerceAtLeast(top))
-        val pill = RectF(pillLeft, pillTop, pillLeft + pillWidth, pillTop + pillHeight)
-        qualityLabelBackground.color = Color.rgb(36, 31, 20)
-        qualityLabelBackground.alpha = (alpha * 0.96f).toInt()
-        canvas.drawRoundRect(pill, dp(7f), dp(7f), qualityLabelBackground)
-        qualityLabelOutline.color = gold
+        val rotation = when (feedback.category) {
+            MoveCategory.BRILLIANT -> -22f * (1f - progress)
+            MoveCategory.BEST -> 34f * (1f - progress)
+            MoveCategory.MISTAKE -> 7f * (1f - progress)
+            MoveCategory.BLUNDER -> -10f * (1f - progress)
+            else -> 0f
+        }
+        val alpha = (effectiveAlpha(246) * progress).toInt().coerceIn(0, 255)
+        if (alpha <= 0) return
+
+        val halfW = badgeWidth * 0.5f
+        val halfH = badgeHeight * 0.5f
+        val badge = RectF(-halfW, -halfH, halfW, halfH)
+        canvas.save()
+        canvas.translate(centerX + shake, centerY)
+        canvas.rotate(rotation)
+        canvas.scale(scale.coerceIn(0.35f, 1.22f), scale.coerceIn(0.35f, 1.22f))
+
+        // Cinematic accents are attached to the symbol, never to the suggestion arrows.
+        if (feedback.category == MoveCategory.BRILLIANT && progress < 0.92f) {
+            qualityLabelOutline.color = color
+            qualityLabelOutline.alpha = (alpha * (1f - progress) * 0.82f).toInt()
+            qualityLabelOutline.strokeWidth = max(dp(1f), cell * 0.022f)
+            val inner = cell * 0.30f
+            val outer = cell * (0.39f + 0.08f * progress)
+            for (ray in 0 until 8) {
+                val angle = ray * (Math.PI / 4.0)
+                canvas.drawLine(
+                    kotlin.math.cos(angle).toFloat() * inner,
+                    kotlin.math.sin(angle).toFloat() * inner,
+                    kotlin.math.cos(angle).toFloat() * outer,
+                    kotlin.math.sin(angle).toFloat() * outer,
+                    qualityLabelOutline
+                )
+            }
+        } else if (feedback.category == MoveCategory.BLUNDER && progress < 0.9f) {
+            qualityLabelOutline.color = color
+            qualityLabelOutline.alpha = (alpha * (1f - progress) * 0.78f).toInt()
+            qualityLabelOutline.strokeWidth = max(dp(1f), cell * 0.028f)
+            val radius = cell * (0.18f + progress * 0.24f)
+            canvas.drawCircle(0f, 0f, radius, qualityLabelOutline)
+        }
+
+        qualityLabelBackground.color = Color.rgb(25, 29, 25)
+        qualityLabelBackground.alpha = (alpha * 0.94f).toInt()
+        canvas.drawRoundRect(badge, cell * 0.085f, cell * 0.085f, qualityLabelBackground)
+
+        qualityLabelOutline.color = color
         qualityLabelOutline.alpha = alpha
         qualityLabelOutline.strokeWidth = max(dp(1f), cell * 0.018f)
-        canvas.drawRoundRect(pill, dp(7f), dp(7f), qualityLabelOutline)
-        qualityLabelPaint.color = Color.rgb(255, 231, 164)
+        canvas.drawRoundRect(badge, cell * 0.085f, cell * 0.085f, qualityLabelOutline)
+
+        qualityLabelPaint.color = color
         qualityLabelPaint.alpha = alpha
+        qualityLabelPaint.textSize = max(dp(8f), cell * 0.28f)
+        val textWidth = qualityLabelPaint.measureText(symbol)
+        val availableWidth = badgeWidth * 0.86f
+        if (textWidth > availableWidth) qualityLabelPaint.textSize *= availableWidth / textWidth
         val metrics = qualityLabelPaint.fontMetrics
-        val baseline = pill.centerY() - (metrics.ascent + metrics.descent) * 0.5f
-        canvas.drawText(label, pill.centerX(), baseline, qualityLabelPaint)
+        val baseline = -(metrics.ascent + metrics.descent) * 0.5f
+        canvas.drawText(symbol, 0f, baseline, qualityLabelPaint)
+        canvas.restore()
     }
 
     private fun drawPromotionBadge(
