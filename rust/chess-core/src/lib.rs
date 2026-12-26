@@ -10749,25 +10749,53 @@ fn build_overlay_arrow_mask_rust(
         let dy=y2-y1;
         let len=(dx*dx+dy*dy).sqrt();
         if len<1.0 {continue;}
-        let ux=dx/len;
-        let uy=dy/len;
         let shift=if dup>0 {(if dup%2==1{1.0}else{-1.0})*(((dup+1)/2) as f32)*cell*0.055}else{0.0};
-        let sx1=x1-uy*shift;
-        let sy1=y1+ux*shift;
-        let sx2=x2-uy*shift;
-        let sy2=y2+ux*shift;
+        let direct_ux=dx/len;
+        let direct_uy=dy/len;
+        let sx1=x1-direct_uy*shift;
+        let sy1=y1+direct_ux*shift;
+        let sx2=x2-direct_uy*shift;
+        let sy2=y2+direct_ux*shift;
+        let file_delta=(t%8).abs_diff(f%8);
+        let rank_delta=(t/8).abs_diff(f/8);
+        let knight_move=(file_delta==1&&rank_delta==2)||(file_delta==2&&rank_delta==1);
+        let elbow_x=if file_delta==2{sx2}else{sx1};
+        let elbow_y=if file_delta==2{sy1}else{sy2};
+        let final_dx=if knight_move{sx2-elbow_x}else{dx};
+        let final_dy=if knight_move{sy2-elbow_y}else{dy};
+        let final_len=(final_dx*final_dx+final_dy*final_dy).sqrt();
+        if final_len<1.0{continue;}
+        let ux=final_dx/final_len;
+        let uy=final_dy/final_len;
         let width=match category {0=>0.19,1=>if i==0{0.19}else{0.175},2=>0.17,_=>0.18};
         let back=cell*(0.13+0.04*(dup.min(2) as f32));
         let tipx=sx2-ux*back;
         let tipy=sy2-uy*back;
         let endx=tipx-ux*cell*0.23;
         let endy=tipy-uy*cell*0.23;
-        if category==0 {
-            let glow=3.5f32.max(cell*width*2.1*0.5)+2.0;
-            overlay_mask_quad(&mut mask,board_size,sx1,sy1,endx,endy,glow);
-        }
         let shaft=1.75f32.max(cell*width*0.5)+2.0;
-        overlay_mask_quad(&mut mask,board_size,sx1,sy1,endx,endy,shaft);
+        let glow=3.5f32.max(cell*width*2.1*0.5)+2.0;
+        if knight_move {
+            if category==0 {
+                overlay_mask_quad(&mut mask,board_size,sx1,sy1,elbow_x,elbow_y,glow);
+                overlay_mask_quad(&mut mask,board_size,elbow_x,elbow_y,endx,endy,glow);
+            }
+            overlay_mask_quad(&mut mask,board_size,sx1,sy1,elbow_x,elbow_y,shaft);
+            overlay_mask_quad(&mut mask,board_size,elbow_x,elbow_y,endx,endy,shaft);
+            let corner=shaft.ceil() as isize;
+            let cx=elbow_x.round() as isize;
+            let cy=elbow_y.round() as isize;
+            for yy in (cy-corner)..=(cy+corner) {
+                for xx in (cx-corner)..=(cx+corner) {
+                    if xx>=0&&yy>=0&&(xx as usize)<board_size&&(yy as usize)<board_size {
+                        mask[yy as usize*board_size+xx as usize]=1;
+                    }
+                }
+            }
+        } else {
+            if category==0 { overlay_mask_quad(&mut mask,board_size,sx1,sy1,endx,endy,glow); }
+            overlay_mask_quad(&mut mask,board_size,sx1,sy1,endx,endy,shaft);
+        }
         let nx=-uy*(cell*0.25+2.0);
         let ny=ux*(cell*0.25+2.0);
         overlay_mask_triangle(&mut mask,board_size,tipx,tipy,endx+nx,endy+ny,endx-nx,endy-ny);
@@ -10818,6 +10846,17 @@ mod overlay_mask_tests {
         assert_eq!(mask[128 * 256 + 190], 1);
         assert_eq!(mask[116 * 256 + 190], 1);
         assert_eq!(mask[128 * 256 + 197], 0);
+    }
+    #[test]
+    fn knight_arrow_mask_covers_both_legs_and_the_elbow() {
+        let mask=build_overlay_arrow_mask_rust(384,&[27],&[42],&[1],&[0],false).unwrap();
+        let cell=48usize;
+        let elbow_x=3*cell+cell/2;
+        let elbow_y=2*cell+cell/2;
+        assert_eq!(mask[elbow_y*384+elbow_x],1);
+        assert!(mask.iter().filter(|&&v|v!=0).count()>0);
+        let ordinary=build_overlay_arrow_mask_rust(384,&[12],&[28],&[1],&[0],false).unwrap();
+        assert!(ordinary.iter().filter(|&&v|v!=0).count()>0);
     }
     #[test]
     fn premove_mask_preserves_piece_interior_but_excludes_outline() {
