@@ -13,6 +13,7 @@ struct VisionPerformance {
     square_cache_misses: AtomicU64,
     square_cache_evictions: AtomicU64,
     square_cache_bytes: AtomicU64,
+    full_recognition_scans: AtomicU64,
     last_jni_copy_us: AtomicU64,
     last_locate_us: AtomicU64,
     last_prepare_us: AtomicU64,
@@ -2380,6 +2381,7 @@ pub mod live {
         }
 
         const SQUARE_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+        const FULL_RECOGNITION_INTERVAL: u64 = 60;
         const CACHEABLE_SQUARE_CONFIDENCE: f32 = 0.72;
         const CACHEABLE_SQUARE_MARGIN: f32 = 0.18;
 
@@ -2455,6 +2457,10 @@ pub mod live {
         static SQUARE_RECOGNITION_CACHE: OnceLock<Mutex<SquareRecognitionCache>> = OnceLock::new();
         static NEXT_SCAN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+        fn should_force_full_recognition(scan_sequence: u64) -> bool {
+            scan_sequence > 0 && scan_sequence % FULL_RECOGNITION_INTERVAL == 0
+        }
+
         struct ScanScratch {
             frame_rgb: Image,
             squares: Vec<Image>,
@@ -2528,13 +2534,14 @@ pub mod live {
         pub(super) fn cache_diagnostics() -> String {
             let perf = vision_performance();
             format!(
-                "trackHit={} fullLocate={} squareHit={} squareMiss={} cacheEvict={} cacheKB={} jniCopyUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={}",
+                "trackHit={} fullLocate={} squareHit={} squareMiss={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={}",
                 perf.board_track_hits.load(Ordering::Relaxed),
                 perf.board_track_full_searches.load(Ordering::Relaxed),
                 perf.square_cache_hits.load(Ordering::Relaxed),
                 perf.square_cache_misses.load(Ordering::Relaxed),
                 perf.square_cache_evictions.load(Ordering::Relaxed),
                 perf.square_cache_bytes.load(Ordering::Relaxed) / 1024,
+                perf.full_recognition_scans.load(Ordering::Relaxed),
                 perf.last_jni_copy_us.load(Ordering::Relaxed),
                 perf.last_locate_us.load(Ordering::Relaxed),
                 perf.last_prepare_us.load(Ordering::Relaxed),
@@ -2678,19 +2685,25 @@ pub mod live {
             vision_performance().last_overlay_us.store(overlay_started.elapsed().as_micros() as u64, Ordering::Relaxed);
 
             let classify_started = Instant::now();
+            let full_recognition_scan = should_force_full_recognition(scan_sequence);
+            if full_recognition_scan {
+                vision_performance().full_recognition_scans.fetch_add(1, Ordering::Relaxed);
+            }
             let mut classified = [(None, 0.0f32, 0.0f32); 64];
             let mut misses = Vec::with_capacity(64);
             {
                 let cache = SQUARE_RECOGNITION_CACHE.get_or_init(|| Mutex::new(SquareRecognitionCache::default()));
                 let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 for index in 0..64 {
-                    if let Some(result) = cache.lookup(index, &scratch.squares[index]) {
-                        classified[index] = result;
-                        vision_performance().square_cache_hits.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        misses.push(index);
-                        vision_performance().square_cache_misses.fetch_add(1, Ordering::Relaxed);
+                    if !full_recognition_scan {
+                        if let Some(result) = cache.lookup(index, &scratch.squares[index]) {
+                            classified[index] = result;
+                            vision_performance().square_cache_hits.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
                     }
+                    misses.push(index);
+                    vision_performance().square_cache_misses.fetch_add(1, Ordering::Relaxed);
                 }
             }
             if !misses.is_empty() {
@@ -2813,6 +2826,14 @@ pub mod live {
                 cache.store(0, &older, (Some('R'), 0.99, 0.7), 10);
                 assert_eq!(cache.lookup(0, &newer), Some((Some('Q'), 0.98, 0.6)));
                 assert_eq!(cache.lookup(0, &older), None);
+            }
+
+            #[test]
+            fn periodic_full_recognition_bypasses_the_square_cache() {
+                assert!(!should_force_full_recognition(59));
+                assert!(should_force_full_recognition(60));
+                assert!(should_force_full_recognition(120));
+                assert!(!should_force_full_recognition(121));
             }
 
             #[test]
@@ -7462,6 +7483,12 @@ struct TrackedBoardGeometry {
 }
 
 static TRACKED_BOARD_GEOMETRY: OnceLock<Mutex<Option<TrackedBoardGeometry>>> = OnceLock::new();
+static TRACKED_BOARD_CALLS: AtomicU64 = AtomicU64::new(0);
+const FULL_BOARD_RELOCALIZE_INTERVAL: u64 = 120;
+
+fn should_force_full_localization(call: u64) -> bool {
+    call > 0 && call % FULL_BOARD_RELOCALIZE_INTERVAL == 0
+}
 
 /// Shared predictive locator used by both the live scan path and the standalone JNI locator.
 /// Every cache hit is validated against the newest frame; failed validation always triggers
@@ -7476,16 +7503,20 @@ fn invalidate_tracked_board_rust() {
 fn locate_board_tracked_rust(
     pixels: &[i32], width: usize, height: usize
 ) -> Option<(usize, usize, usize, f32)> {
+    let call = TRACKED_BOARD_CALLS.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
+    let force_full = should_force_full_localization(call);
     let cache = TRACKED_BOARD_GEOMETRY.get_or_init(|| Mutex::new(None));
     let mut cached = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(previous) = *cached {
-        if previous.width == width && previous.height == height &&
-            verify_cached_region_rust(
-                pixels, width, height, previous.left, previous.top, previous.size
-            ) {
-                vision_performance().board_track_hits.fetch_add(1, Ordering::Relaxed);
-                return Some((previous.left, previous.top, previous.size, previous.confidence));
-            }
+    if !force_full {
+        if let Some(previous) = *cached {
+            if previous.width == width && previous.height == height &&
+                verify_cached_region_rust(
+                    pixels, width, height, previous.left, previous.top, previous.size
+                ) {
+                    vision_performance().board_track_hits.fetch_add(1, Ordering::Relaxed);
+                    return Some((previous.left, previous.top, previous.size, previous.confidence));
+                }
+        }
     }
     vision_performance().board_track_full_searches.fetch_add(1, Ordering::Relaxed);
     *cached = None;
@@ -7496,6 +7527,19 @@ fn locate_board_tracked_rust(
         });
     }
     found
+}
+
+#[cfg(test)]
+mod tracked_board_tests {
+    use super::*;
+
+    #[test]
+    fn periodic_localization_is_forced_after_tracking_hits() {
+        assert!(!should_force_full_localization(119));
+        assert!(should_force_full_localization(120));
+        assert!(should_force_full_localization(240));
+        assert!(!should_force_full_localization(241));
+    }
 }
 
 #[no_mangle]
