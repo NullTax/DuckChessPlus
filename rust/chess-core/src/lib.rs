@@ -2619,8 +2619,9 @@ pub mod live {
             let located = crate::locate_board_tracked_rust(argb, width, height);
             vision_performance().last_locate_us.store(locate_started.elapsed().as_micros() as u64, Ordering::Relaxed);
 
-            let mut scratch = SCAN_SCRATCH.get_or_init(|| Mutex::new(ScanScratch::default()))
+            let mut scratch_guard = SCAN_SCRATCH.get_or_init(|| Mutex::new(ScanScratch::default()))
                 .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let scratch = &mut *scratch_guard;
             let prepare_started = Instant::now();
             let (grid_score, left, top, right, bottom) = if let Some((x, y, side, score)) = located {
                 fill_reused_board_squares(&mut scratch.squares, argb, width, x, y, side);
