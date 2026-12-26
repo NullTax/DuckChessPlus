@@ -425,8 +425,8 @@ class BoardOverlayView(context: Context) : View(context) {
             fileDelta == 2 -> endX to startY
             else -> startX to endY
         }
-        val finalDx = endX - elbowX
-        val finalDy = endY - elbowY
+        val finalDx = if (knight) endX - elbowX else endX - startX
+        val finalDy = if (knight) endY - elbowY else endY - startY
         val finalLength = hypot(finalDx.toDouble(), finalDy.toDouble()).toFloat()
         if (finalLength < 1f) return
         val ux = finalDx / finalLength
