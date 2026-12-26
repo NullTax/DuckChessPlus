@@ -10665,28 +10665,6 @@ fn overlay_mask_circle(mask: &mut [u8], size: usize, cx: f32, cy: f32, radius: f
         }
     }
 }
-fn overlay_mask_capsule(mask: &mut [u8], size: usize, x1: f32, y1: f32, x2: f32, y2: f32, radius: f32) {
-    let dx = x2 - x1;
-    let dy = y2 - y1;
-    let length_sq = dx * dx + dy * dy;
-    if length_sq < 1.0 { overlay_mask_circle(mask, size, x1, y1, radius); return; }
-    let r2 = radius * radius;
-    let min_x = 0.max((x1.min(x2) - radius).floor() as i32) as usize;
-    let max_x = (size as i32 - 1).min((x1.max(x2) + radius).ceil() as i32) as usize;
-    let min_y = 0.max((y1.min(y2) - radius).floor() as i32) as usize;
-    let max_y = (size as i32 - 1).min((y1.max(y2) + radius).ceil() as i32) as usize;
-    if min_x >= size || min_y >= size { return; }
-    for y in min_y..=max_y {
-        for x in min_x..=max_x {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            let t = (((px - x1) * dx + (py - y1) * dy) / length_sq).clamp(0.0, 1.0);
-            let ox = px - (x1 + t * dx);
-            let oy = py - (y1 + t * dy);
-            if ox * ox + oy * oy <= r2 { mask[y * size + x] = 1; }
-        }
-    }
-}
 fn overlay_mask_triangle(mask: &mut [u8], size: usize, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) {
     let min_x = 0.max(ax.min(bx).min(cx).floor() as i32 - 1) as usize;
     let max_x = (size as i32 - 1).min(ax.max(bx).max(cx).ceil() as i32 + 1) as usize;
