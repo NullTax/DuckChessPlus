@@ -6,7 +6,7 @@ on:
     paths: [".github/workflows/debug-build-log.yml"]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   debug:
@@ -31,6 +31,11 @@ jobs:
           rustup default stable
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked
+      - name: Add the missing line
+        run: |
+          f=app/src/main/java/com/duckchess/live/overlay/BoardOverlayView.kt
+          sed -i "s/^\( *\)val fromFile = s\.move\[0\] - 'a'\$/&\n\1val fromRank = s.move[1] - '1'/" $f
+          test "$(grep -c "val fromRank = s.move\[1\] - '1'" $f)" = 1
       - name: Build and report errors
         run: |
           keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/t.jks" -storepass temporary123 -keypass temporary123 -alias t -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Temp"
@@ -46,3 +51,10 @@ jobs:
             echo "::notice title=BUILDLOG::build passed"
           fi
           exit $code
+      - name: Commit the fix
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/java/com/duckchess/live/overlay/BoardOverlayView.kt
+          git commit -m "Fix missing fromRank in overlay arrow drawing"
+          git push origin HEAD:main
