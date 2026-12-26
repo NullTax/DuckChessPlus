@@ -2878,6 +2878,7 @@ pub mod live {
             vision_performance().last_cache_lookup_us.store(
                 cache_lookup_started.elapsed().as_micros() as u64, Ordering::Relaxed
             );
+            vision_performance().last_cnn_us.store(0, Ordering::Relaxed);
             if !misses.is_empty() {
                 let engine = recognizer().ok_or("recognizer_unavailable")?;
                 let model = engine.lock().map_err(|_| "recognizer_lock_poisoned")?;
