@@ -5,6 +5,9 @@ import com.duckchess.live.model.AnalysisSnapshot
 import com.duckchess.live.model.EngineLine
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.EvalType
+import com.duckchess.live.model.MoveCategory
+import com.duckchess.live.model.MoveSuggestion
+import com.duckchess.live.service.NativeLivePipeline
 
 /**
  * Pure-Kotlin tactical alpha-beta fallback (used ONLY on x86_64 emulators or devices
@@ -57,7 +60,17 @@ class FallbackTacticalEngine {
             )
         }
 
-        val suggestions = MoveQualityClassifier.buildMoveSuggestions(pos, lines)
+        val suggestions = NativeLivePipeline.classifyEngineLines(
+            pos.toFen(), lines, multipv.coerceIn(1, 6)
+        ) ?: lines.firstOrNull()?.let { bestLine ->
+            listOf(MoveSuggestion(
+                move = bestLine.move,
+                san = bestLine.san,
+                category = MoveCategory.BEST,
+                evaluation = bestLine.evaluation,
+                depth = bestLine.depth
+            ))
+        }.orEmpty()
         val best = lines.firstOrNull()
         return AnalysisSnapshot(
             fen = pos.toFen(),
