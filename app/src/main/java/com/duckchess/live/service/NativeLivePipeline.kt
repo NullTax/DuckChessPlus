@@ -193,7 +193,9 @@ internal object NativeLivePipeline {
           catch (_: RuntimeException) { null }
     }
 
-    fun classifyPlayedMoveQuality(
+    /** Enqueue played-move grading without running classification on Stockfish's callback thread. */
+    fun submitPlayedMoveQuality(
+        id: Long,
         fenBefore: String,
         move: String,
         fenAfter: String,
@@ -201,22 +203,36 @@ internal object NativeLivePipeline {
         afterEvaluation: EvalScore,
         brilliantHint: Boolean,
         generation: Long
-    ): MoveQualityFeedback? {
-        if (!loaded || fenBefore.isBlank() || fenAfter.isBlank() ||
-            move.length !in 4..5 || generation <= 0L) return null
+    ): Boolean {
+        if (!loaded || id <= 0L || fenBefore.isBlank() || fenAfter.isBlank() ||
+            move.length !in 4..5 || generation <= 0L) return false
         return try {
-            val raw = nativeClassifyPlayedMoveQuality(
-                fenBefore, move, fenAfter,
+            nativeSubmitPlayedMoveQuality(
+                id, generation, fenBefore, move, fenAfter,
                 beforeEvaluation.type.name, beforeEvaluation.value,
                 afterEvaluation.type.name, afterEvaluation.value, brilliantHint
-            ) ?: return null
+            )
+        } catch (_: UnsatisfiedLinkError) { false }
+          catch (_: SecurityException) { false }
+          catch (_: RuntimeException) { false }
+    }
+
+    /** Poll only completed work for the exact current board generation and FEN. */
+    fun pollPlayedMoveQuality(
+        id: Long,
+        generation: Long,
+        fen: String
+    ): MoveQualityFeedback? {
+        if (!loaded || id <= 0L || generation <= 0L || fen.isBlank()) return null
+        return try {
+            val raw = nativePollPlayedMoveQuality(id, generation, fen) ?: return null
             val json = JSONObject(raw)
             MoveQualityFeedback(
-                move = json.optString("move", move),
+                move = json.optString("move"),
                 category = MoveCategory.fromWireName(json.optString("category")),
                 lossCp = json.optInt("loss_cp"),
                 generation = generation
-            )
+            ).takeIf { it.move.length in 4..5 }
         } catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
           catch (_: RuntimeException) { null }
@@ -360,10 +376,13 @@ internal object NativeLivePipeline {
     @JvmStatic private external fun nativeClassifyEngineLines(
         fen: String, linesJson: String, maxSuggestions: Int
     ): String?
-    @JvmStatic private external fun nativeClassifyPlayedMoveQuality(
-        fenBefore: String, move: String, fenAfter: String,
+    @JvmStatic private external fun nativeSubmitPlayedMoveQuality(
+        id: Long, generation: Long, fenBefore: String, move: String, fenAfter: String,
         beforeType: String, beforeValue: Int, afterType: String, afterValue: Int,
         brilliantHint: Boolean
+    ): Boolean
+    @JvmStatic private external fun nativePollPlayedMoveQuality(
+        id: Long, generation: Long, fen: String
     ): String?
     @JvmStatic private external fun nativeAcceptEngineResult(
         id: Long, request: Long, generation: Long, fen: String
