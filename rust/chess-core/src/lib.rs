@@ -2421,8 +2421,11 @@ pub mod live {
                 result: (Option<char>, f32, f32), sequence: u64) {
                 if index >= 64 || image.channels != 1 || image.data.is_empty() ||
                     image.data.len() > SQUARE_CACHE_MAX_BYTES ||
+                    !result.1.is_finite() || !(0.0..=1.0).contains(&result.1) ||
+                    !result.2.is_finite() || !(0.0..=1.0).contains(&result.2) ||
                     result.1 < CACHEABLE_SQUARE_CONFIDENCE ||
-                    result.2 < CACHEABLE_SQUARE_MARGIN {
+                    result.2 < CACHEABLE_SQUARE_MARGIN ||
+                    result.0.is_some_and(|piece| !b".PNBRQKpnbrqk".contains(&(piece as u8))) {
                     return;
                 }
                 if self.entries[index].as_ref().is_some_and(|entry| entry.sequence > sequence) {
@@ -2815,6 +2818,11 @@ pub mod live {
                 assert_eq!(cache.lookup(3, &changed), None);
                 let wrong_dimensions = Image { width: 2, height: 8, channels: 1, data: vec![17; 16] };
                 assert_eq!(cache.lookup(3, &wrong_dimensions), None);
+
+                cache.store(4, &image, (Some('P'), f32::NAN, 0.5), 11);
+                cache.store(5, &image, (Some('P'), 0.99, f32::INFINITY), 12);
+                assert_eq!(cache.lookup(4, &image), None);
+                assert_eq!(cache.lookup(5, &image), None);
             }
 
             #[test]
