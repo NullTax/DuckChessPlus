@@ -1810,14 +1810,18 @@ pub mod live {
             let computed_after = before.apply_uci(movement)?;
             // Never attach a grade to a move unless it legally produces the recognized position.
             if computed_after != observed_after { return None; }
-            let category = if brilliant_hint {
+            let before_score = score_from_white_view(before_type, before_value)?;
+            let after_score = score_from_white_view(after_type, after_value)?;
+            let sign = if before.white_to_move { 1i64 } else { -1i64 };
+            let loss = before_score.saturating_mul(sign)
+                .saturating_sub(after_score.saturating_mul(sign)).max(0);
+            // With MultiPV 1 (Maximum/Ultra), an engine-supported sacrifice that
+            // preserves the evaluation can still be identified as Brilliant without
+            // requiring a second candidate line.
+            let brilliant_sacrifice = loss <= 25 && is_sacrifice(&before, movement);
+            let category = if brilliant_hint || brilliant_sacrifice {
                 "brilliant"
             } else {
-                let before_score = score_from_white_view(before_type, before_value)?;
-                let after_score = score_from_white_view(after_type, after_value)?;
-                let sign = if before.white_to_move { 1i64 } else { -1i64 };
-                let loss = before_score.saturating_mul(sign)
-                    .saturating_sub(after_score.saturating_mul(sign)).max(0);
                 match loss {
                     0..=5 => "best",
                     6..=20 => "excellent",
@@ -1828,13 +1832,7 @@ pub mod live {
                 }
             };
             let label = quality_label(category);
-            let loss_cp = if category == "brilliant" { 0 } else {
-                let before_score = score_from_white_view(before_type, before_value)?;
-                let after_score = score_from_white_view(after_type, after_value)?;
-                let sign = if before.white_to_move { 1i64 } else { -1i64 };
-                before_score.saturating_mul(sign)
-                    .saturating_sub(after_score.saturating_mul(sign)).max(0).min(i32::MAX as i64) as i32
-            };
+            let loss_cp = loss.min(i32::MAX as i64) as i32;
             Some(json!({
                 "move": movement,
                 "category": category,
@@ -1873,6 +1871,42 @@ pub mod live {
                 let parsed: Value = serde_json::from_str(&result).unwrap();
                 assert_eq!(parsed["category"], "excellent");
                 assert_eq!(parsed["loss_cp"], 20);
+            }
+
+            #[test]
+            fn played_move_grades_cover_best_through_blunder_thresholds() {
+                let cases = [
+                    (5, "best"),
+                    (6, "excellent"),
+                    (20, "excellent"),
+                    (21, "good"),
+                    (50, "good"),
+                    (51, "inaccuracy"),
+                    (100, "inaccuracy"),
+                    (101, "mistake"),
+                    (200, "mistake"),
+                    (201, "blunder"),
+                    (600, "blunder"),
+                ];
+                for (loss, expected) in cases {
+                    let result = classify_played_move_quality_json(
+                        START, "e2e4", AFTER_E4, "CP", 100, "CP", 100-loss,
+                        false
+                    ).unwrap();
+                    let parsed: Value = serde_json::from_str(&result).unwrap();
+                    assert_eq!(parsed["category"], expected, "loss={loss}");
+                    assert_eq!(parsed["loss_cp"], loss);
+                }
+            }
+
+            #[test]
+            fn brilliant_hint_keeps_brilliant_label_even_with_a_declining_eval() {
+                let result = classify_played_move_quality_json(
+                    START, "e2e4", AFTER_E4, "CP", 100, "CP", -150, true
+                ).unwrap();
+                let parsed: Value = serde_json::from_str(&result).unwrap();
+                assert_eq!(parsed["category"], "brilliant");
+                assert_eq!(parsed["label"], "Brilliant");
             }
 
             #[test]
