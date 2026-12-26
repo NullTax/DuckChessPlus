@@ -464,8 +464,16 @@ pub mod live {
                 }
                 selected
             };
-            let selected = select(fresh);
-            if selected.is_empty() { select(previous) } else { selected }
+            let mut selected = select(fresh);
+            if selected.len() < cap {
+                for candidate in select(previous) {
+                    if !selected.iter().any(|existing| existing == &candidate) {
+                        selected.push(candidate);
+                        if selected.len() >= cap { break; }
+                    }
+                }
+            }
+            selected
         }
 
         #[derive(Clone, Debug)]
@@ -481,7 +489,8 @@ pub mod live {
             configured_multipv: usize, elo: Option<u16>) -> EngineProfile {
             match thinking_level {
                 "fast" => EngineProfile { movetime_ms: if is_player_turn { 200 } else { 100 },
-                    multipv: 1, target_elo: elo, continuous: false, hash_mb: 128 },
+                    multipv: if is_player_turn { configured_multipv.clamp(1, 6) } else { 1 },
+                    target_elo: elo, continuous: false, hash_mb: 128 },
                 "maximum" => EngineProfile { movetime_ms: 30_000, multipv: 1,
                     target_elo: None, continuous: true, hash_mb: 878 },
                 "ultra" => EngineProfile { movetime_ms: 120_000, multipv: 1,
@@ -495,6 +504,15 @@ pub mod live {
         #[cfg(test)]
         mod tests {
             use super::*;
+            #[test]
+            fn fast_and_balanced_respect_the_configured_candidate_count() {
+                for count in 1..=6 {
+                    assert_eq!(profile("fast", true, 400, count, Some(1600)).multipv, count);
+                    assert_eq!(profile("balanced", true, 400, count, Some(1600)).multipv, count);
+                }
+                assert_eq!(profile("fast", false, 400, 6, Some(1600)).multipv, 1);
+            }
+
             #[test] fn maximum_and_ultra_keep_the_full_native_hash_budget() {
                 assert_eq!(profile("maximum", true, 400, 6, Some(1600)).hash_mb, 878);
                 assert_eq!(profile("ultra", true, 400, 6, Some(1600)).hash_mb, 878);
@@ -689,6 +707,7 @@ pub mod live {
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeResetSession(
             _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
         ) {
+            super::move_quality_worker::worker().invalidate_session(session_id);
             crate::invalidate_tracked_board_rust();
             if let Some(s) = session(session_id) {
                 if let Ok(mut pipeline) = s.lock() { pipeline.reset(); }
@@ -699,6 +718,7 @@ pub mod live {
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeDestroySession(
             _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
         ) {
+            super::move_quality_worker::worker().invalidate_session(session_id);
             remove_session(session_id);
         }
         
@@ -894,6 +914,15 @@ pub mod live {
                 }
                 (decision, changed)
             };
+            if matches!(
+                decision.status,
+                "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" |
+                "ACCEPTED_DUCKFUSION_CORRECTION" | "RECOVERED_UNCHANGED"
+            ) {
+                super::move_quality_worker::worker().set_current_position(
+                    session_id, decision.generation, decision.fen.clone()
+                );
+            }
             let status_message = frame_status_message(
                 decision.status, board_changed, &decision.moves, decision.request_sync
             );
@@ -1316,6 +1345,41 @@ pub mod live {
                 &fen_before, &move_uci, &fen_after,
                 &before_type, before_value, &after_type, after_value,
                 brilliant_hint == JNI_TRUE
+            ) else { return std::ptr::null_mut(); };
+            env.new_string(result).map_or(std::ptr::null_mut(), |value| value.into_raw())
+        }
+
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeSubmitPlayedMoveQuality(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, generation: jlong,
+            fen_before: JString<'_>, move_uci: JString<'_>, fen_after: JString<'_>,
+            before_type: JString<'_>, before_value: jint,
+            after_type: JString<'_>, after_value: jint, brilliant_hint: jboolean
+        ) -> jboolean {
+            if session_id <= 0 || generation <= 0 { return JNI_FALSE; }
+            let (Some(fen_before), Some(move_uci), Some(fen_after), Some(before_type), Some(after_type)) = (
+                read_string(&mut env, &fen_before), read_string(&mut env, &move_uci),
+                read_string(&mut env, &fen_after), read_string(&mut env, &before_type),
+                read_string(&mut env, &after_type)
+            ) else { return JNI_FALSE; };
+            if fen_before.len() > 256 || fen_after.len() > 256 || move_uci.len() > 5 {
+                return JNI_FALSE;
+            }
+            if super::move_quality_worker::worker().submit(
+                session_id, generation as u64, fen_before, move_uci, fen_after,
+                before_type, before_value, after_type, after_value, brilliant_hint == JNI_TRUE
+            ) { JNI_TRUE } else { JNI_FALSE }
+        }
+
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativePollPlayedMoveQuality(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            generation: jlong, fen: JString<'_>
+        ) -> jstring {
+            if session_id <= 0 || generation <= 0 { return std::ptr::null_mut(); }
+            let Some(fen) = read_string(&mut env, &fen) else { return std::ptr::null_mut(); };
+            let Some(result) = super::move_quality_worker::worker().poll(
+                session_id, generation as u64, &fen
             ) else { return std::ptr::null_mut(); };
             env.new_string(result).map_or(std::ptr::null_mut(), |value| value.into_raw())
         }
@@ -1945,6 +2009,297 @@ pub mod live {
                 assert!(classify_best_line(&position, &deep_lines).is_some());
                 assert_eq!(serde_json::from_str::<Value>(&classify_engine_lines_json(fen, &shallow, 6).unwrap()).unwrap()["suggestions"][0]["category"], "best");
                 assert_eq!(serde_json::from_str::<Value>(&classify_engine_lines_json(fen, &deep, 6).unwrap()).unwrap()["suggestions"][0]["category"], "brilliant");
+            }
+        }
+    }
+
+    pub mod move_quality_worker {
+        use super::quality;
+        use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct PositionKey {
+            session_id: i64,
+            generation: u64,
+            fen: String,
+        }
+
+        #[derive(Clone, Debug)]
+        struct Request {
+            key: PositionKey,
+            fen_before: String,
+            movement: String,
+            before_type: String,
+            before_value: i32,
+            after_type: String,
+            after_value: i32,
+            brilliant_hint: bool,
+        }
+
+        #[derive(Clone, Debug)]
+        struct Job {
+            token: u64,
+            request: Request,
+        }
+
+        #[derive(Clone, Debug)]
+        struct Completed {
+            key: PositionKey,
+            json: String,
+        }
+
+        #[derive(Default)]
+        struct QueueState {
+            current: Option<PositionKey>,
+            pending: Option<Job>,
+            completed: Option<Completed>,
+            next_token: u64,
+            latest_token: u64,
+            submitted: u64,
+            replaced: u64,
+            discarded: u64,
+            processed: u64,
+            rejected: u64,
+            running: bool,
+        }
+
+        impl QueueState {
+            fn advance_token(&mut self) -> u64 {
+                self.next_token = self.next_token.wrapping_add(1).max(1);
+                self.latest_token = self.next_token;
+                self.latest_token
+            }
+
+            fn set_position(&mut self, key: PositionKey) {
+                if self.current.as_ref() == Some(&key) { return; }
+                self.current = Some(key);
+                self.advance_token();
+                if self.pending.take().is_some() { self.discarded = self.discarded.saturating_add(1); }
+                if self.completed.take().is_some() { self.discarded = self.discarded.saturating_add(1); }
+            }
+
+            fn submit(&mut self, request: Request) -> bool {
+                if !self.running || self.current.as_ref() != Some(&request.key) ||
+                    request.key.generation == 0 || request.movement.len() < 4 {
+                    return false;
+                }
+                let token = self.advance_token();
+                if self.pending.take().is_some() { self.replaced = self.replaced.saturating_add(1); }
+                if self.completed.take().is_some() { self.replaced = self.replaced.saturating_add(1); }
+                self.submitted = self.submitted.saturating_add(1);
+                self.pending = Some(Job { token, request });
+                true
+            }
+
+            fn complete(&mut self, job: Job, result: Option<String>) {
+                let still_current = self.latest_token == job.token &&
+                    self.current.as_ref() == Some(&job.request.key);
+                if !still_current {
+                    self.discarded = self.discarded.saturating_add(1);
+                    return;
+                }
+                match result {
+                    Some(json) => {
+                        self.processed = self.processed.saturating_add(1);
+                        self.completed = Some(Completed { key: job.request.key, json });
+                    }
+                    None => {
+                        self.rejected = self.rejected.saturating_add(1);
+                    }
+                }
+            }
+
+            fn poll(&mut self, key: &PositionKey) -> Option<String> {
+                if self.current.as_ref() != Some(key) { return None; }
+                let completed = self.completed.take()?;
+                if completed.key == *key { Some(completed.json) } else {
+                    self.discarded = self.discarded.saturating_add(1);
+                    None
+                }
+            }
+        }
+
+        struct Shared {
+            state: Mutex<QueueState>,
+            wake: Condvar,
+        }
+
+        pub struct Worker {
+            shared: Arc<Shared>,
+        }
+
+        impl Worker {
+            fn new() -> Self {
+                let shared = Arc::new(Shared {
+                    state: Mutex::new(QueueState { running: true, ..QueueState::default() }),
+                    wake: Condvar::new(),
+                });
+                let background = Arc::clone(&shared);
+                if std::thread::Builder::new()
+                    .name("duckchess-move-quality".to_owned())
+                    .spawn(move || loop {
+                        let job = {
+                            let mut state = background.state.lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            while state.pending.is_none() && state.running {
+                                state = background.wake.wait(state)
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            }
+                            if !state.running { break; }
+                            state.pending.take()
+                        };
+                        let Some(job) = job else { continue; };
+                        let request = &job.request;
+                        let result = quality::classify_played_move_quality_json(
+                            &request.fen_before,
+                            &request.movement,
+                            &request.key.fen,
+                            &request.before_type,
+                            request.before_value,
+                            &request.after_type,
+                            request.after_value,
+                            request.brilliant_hint,
+                        );
+                        let mut state = background.state.lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        state.complete(job, result);
+                    })
+                    .is_err()
+                {
+                    shared.state.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .running = false;
+                }
+                Self { shared }
+            }
+
+            pub fn set_current_position(&self, session_id: i64, generation: u64, fen: String) {
+                if session_id <= 0 || generation == 0 || fen.is_empty() { return; }
+                let key = PositionKey { session_id, generation, fen };
+                let mut state = self.shared.state.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.set_position(key);
+            }
+
+            pub fn invalidate_session(&self, session_id: i64) {
+                let mut state = self.shared.state.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if state.current.as_ref().is_some_and(|key| key.session_id == session_id) {
+                    state.current = None;
+                    state.advance_token();
+                    if state.pending.take().is_some() { state.discarded = state.discarded.saturating_add(1); }
+                    if state.completed.take().is_some() { state.discarded = state.discarded.saturating_add(1); }
+                }
+            }
+
+            #[allow(clippy::too_many_arguments)]
+            pub fn submit(
+                &self, session_id: i64, generation: u64, fen_before: String, movement: String,
+                fen_after: String, before_type: String, before_value: i32,
+                after_type: String, after_value: i32, brilliant_hint: bool
+            ) -> bool {
+                if session_id <= 0 || generation == 0 || fen_before.is_empty() ||
+                    fen_after.is_empty() || movement.len() < 4 || movement.len() > 5 {
+                    return false;
+                }
+                let request = Request {
+                    key: PositionKey { session_id, generation, fen: fen_after },
+                    fen_before, movement, before_type, before_value,
+                    after_type, after_value, brilliant_hint,
+                };
+                let mut state = self.shared.state.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let accepted = state.submit(request);
+                if accepted { self.shared.wake.notify_one(); }
+                accepted
+            }
+
+            pub fn poll(&self, session_id: i64, generation: u64, fen: &str) -> Option<String> {
+                if session_id <= 0 || generation == 0 || fen.is_empty() { return None; }
+                let key = PositionKey { session_id, generation, fen: fen.to_owned() };
+                self.shared.state.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .poll(&key)
+            }
+
+            pub fn diagnostics(&self) -> String {
+                let state = self.shared.state.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                format!(
+                    "qualitySubmitted={} qualityReplaced={} qualityProcessed={} qualityDiscarded={} qualityRejected={} qualityPending={} qualityReady={}",
+                    state.submitted, state.replaced, state.processed, state.discarded,
+                    state.rejected, state.pending.is_some() as u8, state.completed.is_some() as u8
+                )
+            }
+        }
+
+        static WORKER: OnceLock<Worker> = OnceLock::new();
+
+        pub fn worker() -> &'static Worker {
+            WORKER.get_or_init(Worker::new)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            fn request(key: PositionKey, movement: &str) -> Request {
+                Request {
+                    key,
+                    fen_before: "before".to_owned(),
+                    movement: movement.to_owned(),
+                    before_type: "CP".to_owned(),
+                    before_value: 20,
+                    after_type: "CP".to_owned(),
+                    after_value: 10,
+                    brilliant_hint: false,
+                }
+            }
+
+            #[test]
+            fn newest_request_replaces_older_pending_job() {
+                let key = PositionKey {
+                    session_id: 1, generation: 4, fen: "after".to_owned()
+                };
+                let mut state = QueueState { running: true, ..QueueState::default() };
+                state.set_position(key.clone());
+                assert!(state.submit(request(key.clone(), "e2e4")));
+                assert!(state.submit(request(key.clone(), "d2d4")));
+                assert_eq!(state.pending.as_ref().unwrap().request.movement, "d2d4");
+                assert_eq!(state.replaced, 1);
+            }
+
+            #[test]
+            fn result_from_superseded_job_is_discarded() {
+                let key = PositionKey {
+                    session_id: 1, generation: 4, fen: "after".to_owned()
+                };
+                let mut state = QueueState { running: true, ..QueueState::default() };
+                state.set_position(key.clone());
+                state.submit(request(key.clone(), "e2e4"));
+                let old = state.pending.take().unwrap();
+                state.submit(request(key.clone(), "d2d4"));
+                state.complete(old, Some("{\"move\":\"e2e4\"}".to_owned()));
+                assert!(state.completed.is_none());
+                assert_eq!(state.discarded, 1);
+            }
+
+            #[test]
+            fn position_change_discards_pending_and_completed_results() {
+                let first = PositionKey {
+                    session_id: 1, generation: 4, fen: "after".to_owned()
+                };
+                let second = PositionKey {
+                    session_id: 1, generation: 5, fen: "reply".to_owned()
+                };
+                let mut state = QueueState { running: true, ..QueueState::default() };
+                state.set_position(first.clone());
+                state.submit(request(first, "e2e4"));
+                let old = state.pending.take().unwrap();
+                state.set_position(second);
+                state.complete(old, Some("{\"move\":\"e2e4\"}".to_owned()));
+                assert!(state.completed.is_none());
+                assert_eq!(state.discarded, 1);
             }
         }
     }
@@ -11279,6 +11634,20 @@ fn build_overlay_arrow_mask_rust(
         let quality_label=promotions[i]==2;
         let (x1,y1)=overlay_mask_square_center(f,board_size,black);
         let (x2,y2)=overlay_mask_square_center(t,board_size,black);
+        if quality_label {
+            // The persistent feedback is a small symbol badge only, never a move arrow.
+            let badge_width=cell*0.46;
+            let badge_height=cell*0.34;
+            let badge_center_x=x2+cell*0.25;
+            let badge_center_y=y2-cell*0.25;
+            let left=(badge_center_x-badge_width*0.5).clamp(0.0,(board_size as f32-badge_width).max(0.0));
+            let top=(badge_center_y-badge_height*0.5).clamp(0.0,(board_size as f32-badge_height).max(0.0));
+            overlay_mask_rectangle(
+                &mut mask,board_size,left-2.0,top-2.0,
+                left+badge_width+2.0,top+badge_height+2.0
+            );
+            continue;
+        }
         let fv=if black {(f/8)*8+7-f%8}else{(7-f/8)*8+f%8};
         let tv=if black {(t/8)*8+7-t%8}else{(7-t/8)*8+t%8};
         let dup=if promotion {(0..i).filter(|&j|from[j]==from[i]&&to[j]==to[i]).count()}else{0};
@@ -11315,12 +11684,7 @@ fn build_overlay_arrow_mask_rust(
         let endx=tipx-ux*cell*0.23;
         let endy=tipy-uy*cell*0.23;
         let shaft=1.75f32.max(cell*width*0.5)+2.0;
-        let glow=3.5f32.max(cell*width*2.1*0.5)+2.0;
         if knight_move {
-            if category==0 {
-                overlay_mask_quad(&mut mask,board_size,sx1,sy1,elbow_x,elbow_y,glow);
-                overlay_mask_quad(&mut mask,board_size,elbow_x,elbow_y,endx,endy,glow);
-            }
             overlay_mask_quad(&mut mask,board_size,sx1,sy1,elbow_x,elbow_y,shaft);
             overlay_mask_quad(&mut mask,board_size,elbow_x,elbow_y,endx,endy,shaft);
             let corner=shaft.ceil() as isize;
@@ -11334,7 +11698,6 @@ fn build_overlay_arrow_mask_rust(
                 }
             }
         } else {
-            if category==0 { overlay_mask_quad(&mut mask,board_size,sx1,sy1,endx,endy,glow); }
             overlay_mask_quad(&mut mask,board_size,sx1,sy1,endx,endy,shaft);
         }
         let nx=-uy*(cell*0.25+2.0);
@@ -11344,21 +11707,6 @@ fn build_overlay_arrow_mask_rust(
             let badge_shift=if dup>0 {(if dup%2==1{-1.0}else{1.0})*cell*0.045}else{0.0};
             let radius=if dup>0{cell*0.16}else{cell*0.195};
             overlay_mask_circle(&mut mask,board_size,x2+cell*0.21+badge_shift,y2-cell*0.21,radius+2.5);
-        } else if quality_label {
-            // Match the rectangular quality-label pill rendered near the move destination.
-            let pill_width=cell*1.32;
-            let pill_height=cell*0.44;
-            let mut pill_left=x2+cell*0.12;
-            if pill_left+pill_width>board_size as f32 {
-                pill_left=x2-pill_width-cell*0.12;
-            }
-            let mut pill_top=y2-pill_height-cell*0.13;
-            pill_left=pill_left.clamp(0.0,(board_size as f32-pill_width).max(0.0));
-            pill_top=pill_top.clamp(0.0,(board_size as f32-pill_height).max(0.0));
-            overlay_mask_rectangle(
-                &mut mask,board_size,pill_left,pill_top,
-                pill_left+pill_width,pill_top+pill_height
-            );
         }
     }
     Some(mask)
@@ -11430,12 +11778,18 @@ mod overlay_mask_tests {
         assert!(mask.iter().filter(|&&v|v!=0).count()<384*384/5);
     }
     #[test]
-    fn move_quality_arrow_mask_covers_rectangular_feedback_label() {
+    fn move_quality_symbol_mask_covers_badge_without_masking_an_arrow() {
         let mask=build_overlay_arrow_mask_rust(384,&[27],&[42],&[0],&[2],false).unwrap();
+        let cell=48.0f32;
         let (cx,cy)=overlay_mask_square_center(42,384,false);
-        let label_center_x=(cx+48.0*0.12+48.0*0.66) as usize;
-        let label_center_y=(cy-48.0*0.13-48.0*0.22) as usize;
-        assert_eq!(mask[label_center_y*384+label_center_x],1);
+        let badge_center_x=cx+cell*0.25;
+        let badge_center_y=cy-cell*0.25;
+        let badge_center=(badge_center_y as usize)*384+badge_center_x as usize;
+        assert_eq!(mask[badge_center],1);
+        let (from_x,from_y)=overlay_mask_square_center(27,384,false);
+        let shaft_mid_x=((from_x+cx)*0.5) as usize;
+        let shaft_mid_y=((from_y+cy)*0.5) as usize;
+        assert_eq!(mask[shaft_mid_y*384+shaft_mid_x],0);
         assert!(mask.iter().filter(|&&v|v!=0).count()<384*384/4);
     }
 
