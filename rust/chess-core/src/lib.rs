@@ -783,22 +783,6 @@ pub mod live {
         }
         
         #[no_mangle]
-        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeBeginEngineSearch(
-            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
-            board_generation: jlong, fen: JString<'_>
-        ) -> jlong {
-            if board_generation <= 0 { return 0; }
-            let Some(fen) = read_string(&mut env, &fen) else { return 0; };
-            let Some(s) = session(session_id) else { return 0; };
-            let Ok(mut pipeline) = s.lock() else { return 0; };
-            let current = &pipeline.state.snapshot;
-            if current.board_generation != board_generation as u64 ||
-                current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) { return 0; }
-            pipeline.engine.begin_if_changed(board_generation as u64, &fen)
-                .map(|request| request.request_generation as jlong).unwrap_or(0)
-        }
-        
-        #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeAcceptEngineResult(
             mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
             request_generation: jlong, board_generation: jlong, fen: JString<'_>
@@ -812,56 +796,6 @@ pub mod live {
                 current.board_generation, current.position.as_ref().map(Position::fen).as_deref().unwrap_or("")) {
                 JNI_TRUE
             } else { JNI_FALSE }
-        }
-        
-        #[no_mangle]
-        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeEngineProfile(
-            mut env: JNIEnv<'_>, _class: JClass<'_>,
-            session_id: jlong, board_generation: jlong, fen: JString<'_>,
-            thinking_level: JString<'_>, player_side: JString<'_>, orientation: JString<'_>,
-            configured_movetime_ms: jlong, configured_multipv: jint, elo: jint
-        ) -> jintArray {
-            if board_generation <= 0 || configured_movetime_ms < 0 { return std::ptr::null_mut(); }
-            let (Some(fen), Some(level), Some(side), Some(orientation)) = (
-                read_string(&mut env, &fen), read_string(&mut env, &thinking_level),
-                read_string(&mut env, &player_side), read_string(&mut env, &orientation)
-            ) else { return std::ptr::null_mut(); };
-            let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
-            let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
-            let state = &pipeline.state.snapshot;
-            let Some(position) = state.position.as_ref() else { return std::ptr::null_mut(); };
-            if state.board_generation != board_generation as u64 || position.fen() != fen {
-                return std::ptr::null_mut();
-            }
-            let player_white = match side.as_str() {
-                "white" => true,
-                "black" => false,
-                _ => orientation != "black",
-            };
-            let is_player_turn = position.white_to_move == player_white;
-            let target_elo = if elo < 0 { None } else { Some(elo.clamp(100, 3200) as u16) };
-            let profile = super::engine::profile(
-                &level,
-                is_player_turn,
-                configured_movetime_ms.clamp(0, 600_000) as u64,
-                (configured_multipv.max(1) as usize).clamp(1, 6),
-                target_elo,
-            );
-            let values = [
-                if is_player_turn { 1 } else { 0 },
-                profile.movetime_ms.min(i32::MAX as u64) as i32,
-                profile.multipv.clamp(1, 6) as i32,
-                profile.target_elo.map(|v| v as i32).unwrap_or(-1),
-                if profile.continuous { 1 } else { 0 },
-                profile.hash_mb.min(i32::MAX as usize) as i32,
-            ];
-            let output = match env.new_int_array(values.len() as i32) {
-                Ok(array) => array, Err(_) => return std::ptr::null_mut(),
-            };
-            if env.set_int_array_region(&output, 0, &values).is_err() {
-                return std::ptr::null_mut();
-            }
-            output.into_raw()
         }
         
         #[no_mangle]
