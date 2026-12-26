@@ -606,11 +606,18 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     generation = result.generation
                 )
             } else null
+            val preservesPendingGradeForOpponentReply = !userMadeMove &&
+                !isDuckFusionCorrection && result.boardChanged &&
+                result.status == "ACCEPTED_MOVE" && result.moves.size == 1 &&
+                pendingMoveQuality?.afterFen == previousSnapshot.fen
             if (userMadeMove) {
                 pendingMoveQuality = newPendingQuality
                 submittedMoveQualityGeneration = -1L
-            } else if (pendingMoveQuality?.afterFen != result.fen) {
-                // A reply that arrives before grading completes makes the old request stale.
+            } else if (!preservesPendingGradeForOpponentReply &&
+                pendingMoveQuality?.afterFen != result.fen
+            ) {
+                // Only a single opponent reply preserves a pending grade; a new player
+                // move, correction, or resync invalidates it.
                 pendingMoveQuality = null
                 submittedMoveQualityGeneration = -1L
             }
@@ -707,31 +714,28 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun pollMoveQualityResult() {
         val pending = pendingMoveQuality ?: return
-        val generation = currentBoardGeneration
-        val fen = currentFen
-        if (generation != pending.generation || fen != pending.afterFen) return
-
-        val feedback = NativeLivePipeline.pollPlayedMoveQuality(sessionId, generation, fen) ?: return
+        // The grading key is the player's completed move, not necessarily the latest
+        // board: one opponent reply is allowed while that result finishes in the worker.
+        val feedback = NativeLivePipeline.pollPlayedMoveQuality(
+            sessionId, pending.generation, pending.afterFen
+        ) ?: return
         if (feedback.generation != pending.generation || feedback.move != pending.move ||
             pendingMoveQuality != pending) return
 
         pendingMoveQuality = null
         submittedMoveQualityGeneration = -1L
-        var applied = false
         LiveStateRepository.update {
-            if (it.fen != fen) it else {
-                applied = true
-                it.copy(moveQualityFeedback = feedback)
-            }
+            it.copy(moveQualityFeedback = feedback)
         }
-        if (!applied) return
 
+        val displayGeneration = currentBoardGeneration
+        val displayFen = currentFen
         val latest = LiveStateRepository.current
-        val suggestions = latest.analysis?.takeIf { it.fen == fen }?.suggestions.orEmpty()
+        val suggestions = latest.analysis?.takeIf { it.fen == displayFen }?.suggestions.orEmpty()
         NativeLivePipeline.arrowCoordinates(
             sessionId,
-            generation,
-            fen,
+            displayGeneration,
+            displayFen,
             currentOrientation == "black",
             suggestions.map { it.move }.toTypedArray(),
             arrowMaskCategories(suggestions),
@@ -739,7 +743,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             replaceEmpty = suggestions.isEmpty() && !settingsStore.settings.showMoveQualityFeedback
         )
         mainHandler.post {
-            if (currentBoardGeneration != generation || currentFen != fen) return@post
+            if (currentBoardGeneration != displayGeneration || currentFen != displayFen ||
+                LiveStateRepository.current.moveQualityFeedback != feedback) return@post
             val enabled = settingsStore.settings.showMoveQualityFeedback
             boardOverlayView?.setMoveQualityFeedback(feedback, enabled)
             floatingHudView?.render(LiveStateRepository.current)
