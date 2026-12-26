@@ -1413,7 +1413,10 @@ pub mod live {
                 }
         
                 if self.snapshot.position.is_none() {
-                    if obs.overall_confidence < 0.88 || !position_is_plausible(&obs.board) {
+                    // A single plausible, readable full-board observation can initialize
+                    // live state. Background verification observes it afterward; it is not
+                    // a prerequisite for publishing the first board generation.
+                    if obs.overall_confidence < 0.82 || !position_is_plausible(&obs.board) {
                         self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
                         let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
                         return self.decision("DISPUTED", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
@@ -1473,7 +1476,12 @@ pub mod live {
                     return self.decision("DISPUTED", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
                 }
                 let min_conf = changed.iter().map(|sq| obs.square_confidences[*sq]).fold(1.0f32, f32::min);
-                if !min_conf.is_finite() || min_conf < 0.93 {
+                let min_margin = changed.iter().map(|sq| obs.square_margins[*sq]).fold(1.0f32, f32::min);
+                // Legal-continuation matching below is the main identity guard. Requiring
+                // 0.93 CNN probability on every changed square rejected too many real moves;
+                // retain a meaningful confidence + top-two margin floor instead.
+                if !min_conf.is_finite() || min_conf < 0.76 ||
+                    !min_margin.is_finite() || min_margin < 0.06 {
                     self.snapshot.disputed_squares = changed.clone();
                     let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
                     return self.decision("LOW_CHANGED_SQUARE_CONFIDENCE", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
@@ -1613,6 +1621,66 @@ pub mod live {
                 let (sync, _) = owner.note_dispute(1_050);
                 assert!(sync);
                 assert!(owner.snapshot.position.is_none());
+            }
+
+            #[test]
+            fn one_confident_legal_observation_publishes_initial_board_immediately() {
+                let position = Position::parse(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                ).unwrap();
+                let mut owner = StateOwner::default();
+                let ticket = owner.begin_frame(1, 100, false).unwrap();
+                let observation = super::super::vision::VisionObservation {
+                    board: position.board,
+                    square_confidences: [0.84; 64],
+                    square_margins: [0.12; 64],
+                    overall_confidence: 0.84,
+                    grid_score: 1.0,
+                    orientation: "white".into(),
+                    left: 10, top: 10, size: 640,
+                };
+                let decision = owner.apply_observation(ticket, Some(observation));
+                assert_eq!(decision.status, "ACCEPTED_SYNC");
+                assert_eq!(decision.generation, 1);
+            }
+
+            #[test]
+            fn legal_move_is_not_rejected_only_for_sub_093_square_probability() {
+                let start = Position::parse(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                ).unwrap();
+                let moved = start.apply_uci("e2e4").unwrap();
+                let mut owner = StateOwner::default();
+                let first = owner.begin_frame(1, 100, false).unwrap();
+                let initial = super::super::vision::VisionObservation {
+                    board: start.board,
+                    square_confidences: [0.95; 64],
+                    square_margins: [0.20; 64],
+                    overall_confidence: 0.95,
+                    grid_score: 1.0,
+                    orientation: "white".into(),
+                    left: 10, top: 10, size: 640,
+                };
+                assert_eq!(owner.apply_observation(first, Some(initial)).status, "ACCEPTED_SYNC");
+                let second = owner.begin_frame(2, 200, false).unwrap();
+                let mut confidences = [0.95; 64];
+                let mut margins = [0.20; 64];
+                confidences[12] = 0.78;
+                confidences[28] = 0.78;
+                margins[12] = 0.08;
+                margins[28] = 0.08;
+                let observation = super::super::vision::VisionObservation {
+                    board: moved.board,
+                    square_confidences: confidences,
+                    square_margins: margins,
+                    overall_confidence: 0.90,
+                    grid_score: 1.0,
+                    orientation: "white".into(),
+                    left: 10, top: 10, size: 640,
+                };
+                let decision = owner.apply_observation(second, Some(observation));
+                assert_eq!(decision.status, "ACCEPTED_MOVE");
+                assert_eq!(decision.moves, vec!["e2e4"]);
             }
         }
         
