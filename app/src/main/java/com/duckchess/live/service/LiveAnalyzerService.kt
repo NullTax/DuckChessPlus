@@ -41,6 +41,8 @@ import com.duckchess.live.engine.StockfishUciEngine
 import com.duckchess.live.model.AnalysisSnapshot
 import com.duckchess.live.model.LiveSettings
 import com.duckchess.live.model.LiveStateRepository
+import com.duckchess.live.model.MoveCategory
+import com.duckchess.live.model.MoveQualityFeedback
 import com.duckchess.live.model.MoveSuggestion
 import com.duckchess.live.model.NormalizedRect
 import com.duckchess.live.overlay.BoardOverlayView
@@ -99,6 +101,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var reusableCaptureRowBytes = ByteArray(0)
     private var activeAutoPlaySignature: String? = null
 
+    private data class PendingMoveQuality(
+        val beforeFen: String,
+        val move: String,
+        val afterFen: String,
+        val beforeEvaluation: com.duckchess.live.model.EvalScore,
+        val brilliantHint: Boolean,
+        val generation: Long
+    )
+
+    @Volatile private var pendingMoveQuality: PendingMoveQuality? = null
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -148,7 +161,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 hasProjection = false,
                 isModalOccluded = false,
                 statusMessage = "Waiting for screen-capture permission…",
-                captureDiagnostics = NativeLivePipeline.diagnostics(sessionId)
+                captureDiagnostics = NativeLivePipeline.diagnostics(sessionId),
+                moveQualityFeedback = null
             )
         }
     }
@@ -214,6 +228,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 showEvalBar = settings.showOverlayEvalBar,
                 arrowOpacityPercent = settings.arrowOpacityPercent,
                 nativeCoordinates = coordinates
+            )
+            boardOverlayView?.setMoveQualityFeedback(
+                snapshot.moveQualityFeedback, settings.showMoveQualityFeedback
             )
             floatingHudView?.render(snapshot)
         }
@@ -541,6 +558,48 @@ class LiveAnalyzerService : Service(), SettingsListener {
         } else currentBoardRect
 
         if (result.accepted && result.fen.isNotBlank()) {
+            val previousSnapshot = LiveStateRepository.current
+            val qualitySettings = settingsStore.settings
+            val isDuckFusionCorrection = result.status == "ACCEPTED_DUCKFUSION_CORRECTION"
+            val playerIsWhite = when (qualitySettings.playerSide) {
+                "white" -> true
+                "black" -> false
+                else -> previousSnapshot.orientation != "black"
+            }
+            var moverIsWhite = previousSnapshot.whiteToMove
+            var userMoveIndex = -1
+            if (result.boardChanged && !isDuckFusionCorrection) {
+                result.moves.forEachIndexed { index, _ ->
+                    if (moverIsWhite == playerIsWhite) userMoveIndex = index
+                    moverIsWhite = !moverIsWhite
+                }
+            }
+            val userMadeMove = userMoveIndex >= 0
+            val newPendingQuality = if (
+                userMadeMove && result.moves.size == 1 && userMoveIndex == 0 &&
+                previousSnapshot.analysis?.fen == previousSnapshot.fen &&
+                previousSnapshot.analysis?.evaluation != null
+            ) {
+                val playedMove = result.moves[0]
+                val brilliant = previousSnapshot.analysis?.suggestions?.any {
+                    it.move == playedMove && it.category == MoveCategory.BRILLIANT
+                } == true
+                PendingMoveQuality(
+                    beforeFen = previousSnapshot.fen,
+                    move = playedMove,
+                    afterFen = result.fen,
+                    beforeEvaluation = previousSnapshot.analysis!!.evaluation!!,
+                    brilliantHint = brilliant,
+                    generation = result.generation
+                )
+            } else null
+            if (userMadeMove) {
+                pendingMoveQuality = newPendingQuality
+            } else if (pendingMoveQuality?.afterFen != result.fen) {
+                // A reply changes the position on which the pending grade was based.
+                pendingMoveQuality = null
+            }
+
             currentFen = result.fen
             currentBoardGeneration = result.generation
             currentOrientation = if (result.orientation == "black") "black" else "white"
@@ -568,12 +627,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         result.moves.lastOrNull() ?: it.lastMoveUci
                     },
                     analysis = if (result.boardChanged) null else it.analysis,
+                    moveQualityFeedback = if (userMadeMove) null else it.moveQualityFeedback,
                     statusMessage = result.statusMessage,
                     captureDiagnostics = result.diagnostics,
                     boardNormRect = rect
                 )
             }
-            mainHandler.post { boardOverlayView?.setBoardNormRect(rect) }
+            mainHandler.post {
+                boardOverlayView?.setBoardNormRect(rect)
+                if (userMadeMove) {
+                    boardOverlayView?.setMoveQualityFeedback(
+                        null, settingsStore.settings.showMoveQualityFeedback
+                    )
+                }
+            }
             runEngineForCurrentPosition(result.fen, result.generation)
         } else {
             if (rect != null) {
@@ -629,8 +696,28 @@ class LiveAnalyzerService : Service(), SettingsListener {
     ) {
         if (snapshot.fen != fen) return
         val settings = settingsStore.settings
-        val previousSuggestions = LiveStateRepository.current.analysis
+        val repositorySnapshot = LiveStateRepository.current
+        val previousSuggestions = repositorySnapshot.analysis
             ?.takeIf { it.fen == fen }?.suggestions.orEmpty()
+        val pendingQuality = pendingMoveQuality?.takeIf {
+            it.generation == generation && it.afterFen == fen && snapshot.depth >= 8
+        }
+        val newMoveQualityFeedback = if (
+            pendingQuality != null && snapshot.evaluation != null
+        ) {
+            NativeLivePipeline.classifyPlayedMoveQuality(
+                pendingQuality.beforeFen,
+                pendingQuality.move,
+                fen,
+                pendingQuality.beforeEvaluation,
+                snapshot.evaluation,
+                pendingQuality.brilliantHint,
+                generation
+            )
+        } else null
+        if (newMoveQualityFeedback != null && pendingMoveQuality == pendingQuality) {
+            pendingMoveQuality = null
+        }
         val publication = NativeLivePipeline.prepareEnginePublication(
             sessionId, request, generation, fen, settings.playerSide, currentOrientation,
             settings.thinkingLevel, settings.moveCount, snapshot.depth, finalResult,
@@ -639,7 +726,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         ) ?: return
         if (!publication.accepted) return
         val availableSuggestions = (snapshot.suggestions + previousSuggestions).associateBy { it.move }
-        val suggestions = publication.selectedMoves.mapNotNull { availableSuggestions[it] }
+        val maxVisibleLines = if (
+            settings.thinkingLevel == "maximum" || settings.thinkingLevel == "ultra"
+        ) 1 else 6
+        val suggestions = publication.selectedMoves.take(maxVisibleLines)
+            .mapNotNull { availableSuggestions[it] }
         val nativeCoordinates = NativeLivePipeline.arrowCoordinates(
             sessionId, generation, fen, currentOrientation == "black",
             suggestions.map { it.move }.toTypedArray()
@@ -657,6 +748,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             publicationStillCurrent = true
             it.copy(
                 analysis = visibleSnapshot,
+                moveQualityFeedback = newMoveQualityFeedback ?: it.moveQualityFeedback,
                 engineStatus = stockfish.engineStatus,
                 statusMessage = publication.statusMessage
             )
@@ -673,7 +765,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 arrowOpacityPercent = settings.arrowOpacityPercent,
                 nativeCoordinates = nativeCoordinates
             )
-            floatingHudView?.render(LiveStateRepository.current)
+            val latestState = LiveStateRepository.current
+            boardOverlayView?.setMoveQualityFeedback(
+                latestState.moveQualityFeedback, settings.showMoveQualityFeedback
+            )
+            floatingHudView?.render(latestState)
         }
         if (finalResult && publication.isPlayerTurn && settings.autoPlayEnabled) {
             scheduleAutoPlay(suggestions.firstOrNull(), generation, fen)
