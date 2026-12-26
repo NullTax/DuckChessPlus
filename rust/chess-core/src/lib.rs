@@ -1926,6 +1926,7 @@ pub mod live {
             #[test]
             fn brilliant_classifier_keeps_depth_and_sacrifice_requirements() {
                 let fen = "r1bq1rk1/pppn1ppp/4pn2/3p4/2PP4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 8";
+                assert!(is_sacrifice(&Position::parse(fen).unwrap(), "d3h7"));
                 let shallow = json!([
                     {"rank":1,"move":"d3h7","san":"Bxh7+","score_type":"CP","score_value":260,"depth":8,"pv":["d3h7","g8h7"]},
                     {"rank":2,"move":"e1g1","san":"O-O","score_type":"CP","score_value":30,"depth":8,"pv":["e1g1"]}
