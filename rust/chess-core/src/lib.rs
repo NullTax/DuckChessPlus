@@ -2381,6 +2381,8 @@ pub mod live {
         }
 
         const SQUARE_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+        // Bump when the embedded CNN or its preprocessing/class mapping changes.
+        const SQUARE_RECOGNITION_MODEL_VERSION: u32 = 1;
         const FULL_RECOGNITION_INTERVAL: u64 = 60;
         const CACHEABLE_SQUARE_CONFIDENCE: f32 = 0.72;
         const CACHEABLE_SQUARE_MARGIN: f32 = 0.18;
@@ -2390,6 +2392,7 @@ pub mod live {
             width: usize,
             height: usize,
             channels: usize,
+            model_version: u32,
             pixels: Vec<u8>,
             result: (Option<char>, f32, f32),
             sequence: u64,
@@ -2410,7 +2413,9 @@ pub mod live {
             fn lookup(&self, index: usize, image: &Image) -> Option<(Option<char>, f32, f32)> {
                 let entry = self.entries.get(index)?.as_ref()?;
                 if entry.width == image.width && entry.height == image.height &&
-                    entry.channels == image.channels && entry.pixels == image.data {
+                    entry.channels == image.channels &&
+                    entry.model_version == SQUARE_RECOGNITION_MODEL_VERSION &&
+                    entry.pixels == image.data {
                     Some(entry.result)
                 } else {
                     None
@@ -2449,6 +2454,7 @@ pub mod live {
                 if self.bytes.saturating_add(needed) <= SQUARE_CACHE_MAX_BYTES {
                     self.entries[index] = Some(SquareCacheEntry {
                         width: image.width, height: image.height, channels: image.channels,
+                        model_version: SQUARE_RECOGNITION_MODEL_VERSION,
                         pixels: image.data.clone(), result, sequence
                     });
                     self.bytes += needed;
@@ -2813,6 +2819,9 @@ pub mod live {
                 let result = (Some('N'), 0.95, 0.42);
                 cache.store(3, &image, result, 10);
                 assert_eq!(cache.lookup(3, &image), Some(result));
+                cache.entries[3].as_mut().unwrap().model_version += 1;
+                assert_eq!(cache.lookup(3, &image), None);
+                cache.store(3, &image, result, 10);
                 let mut changed = image.clone();
                 changed.data[7] = 18;
                 assert_eq!(cache.lookup(3, &changed), None);
