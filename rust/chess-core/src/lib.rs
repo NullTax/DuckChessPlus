@@ -13,6 +13,7 @@ struct VisionPerformance {
     square_cache_misses: AtomicU64,
     square_cache_evictions: AtomicU64,
     square_cache_bytes: AtomicU64,
+    last_jni_copy_us: AtomicU64,
     last_locate_us: AtomicU64,
     last_prepare_us: AtomicU64,
     last_overlay_us: AtomicU64,
@@ -679,8 +680,29 @@ pub mod live {
                 Some(n) if n <= 16_000_000 => n, _ => return std::ptr::null_mut()
             };
             if env.get_array_length(&pixels).unwrap_or(-1) as usize != count { return std::ptr::null_mut(); }
-            let mut argb = vec![0i32; count];
-            if env.get_int_array_region(&pixels, 0, &mut argb).is_err() { return std::ptr::null_mut(); }
+            const MAX_REUSED_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
+            static LIVE_CAPTURE_BUFFER: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
+            let mut reusable_capture = LIVE_CAPTURE_BUFFER.get_or_init(|| Mutex::new(Vec::new()))
+                .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let copy_started = std::time::Instant::now();
+            let mut temporary_capture = None;
+            let argb: &[i32] = if count.saturating_mul(std::mem::size_of::<i32>()) <= MAX_REUSED_CAPTURE_BYTES {
+                reusable_capture.resize(count, 0);
+                if env.get_int_array_region(&pixels, 0, &mut reusable_capture[..count]).is_err() {
+                    return std::ptr::null_mut();
+                }
+                &reusable_capture[..count]
+            } else {
+                let mut frame = vec![0i32; count];
+                if env.get_int_array_region(&pixels, 0, &mut frame).is_err() {
+                    return std::ptr::null_mut();
+                }
+                temporary_capture = Some(frame);
+                temporary_capture.as_deref().unwrap_or(&[])
+            };
+            vision_performance().last_jni_copy_us.store(
+                copy_started.elapsed().as_micros() as u64, Ordering::Relaxed
+            );
         
             let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
             let force = force_sync == JNI_TRUE;
@@ -2505,13 +2527,14 @@ pub mod live {
         pub(super) fn cache_diagnostics() -> String {
             let perf = vision_performance();
             format!(
-                "trackHit={} fullLocate={} squareHit={} squareMiss={} cacheEvict={} cacheKB={} locateUs={} prepareUs={} overlayUs={} classifyUs={}",
+                "trackHit={} fullLocate={} squareHit={} squareMiss={} cacheEvict={} cacheKB={} jniCopyUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={}",
                 perf.board_track_hits.load(Ordering::Relaxed),
                 perf.board_track_full_searches.load(Ordering::Relaxed),
                 perf.square_cache_hits.load(Ordering::Relaxed),
                 perf.square_cache_misses.load(Ordering::Relaxed),
                 perf.square_cache_evictions.load(Ordering::Relaxed),
                 perf.square_cache_bytes.load(Ordering::Relaxed) / 1024,
+                perf.last_jni_copy_us.load(Ordering::Relaxed),
                 perf.last_locate_us.load(Ordering::Relaxed),
                 perf.last_prepare_us.load(Ordering::Relaxed),
                 perf.last_overlay_us.load(Ordering::Relaxed),
