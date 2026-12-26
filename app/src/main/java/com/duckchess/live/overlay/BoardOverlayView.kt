@@ -436,7 +436,7 @@ class BoardOverlayView(context: Context) : View(context) {
         val tipY = endY - uy * tipBack
         val shaftEndX = tipX - ux * cell * 0.22f
         val shaftEndY = tipY - uy * cell * 0.22f
-        val shaftWidth = max(dp(3.5f), cell * 0.16f)
+        val shaftWidth = max(dp(3.5f), cell * 0.175f)
         val gold = Color.rgb(245, 198, 66)
         val alpha = (effectiveAlpha(238) * qualityFeedbackAlpha).toInt().coerceIn(0, 255)
 
