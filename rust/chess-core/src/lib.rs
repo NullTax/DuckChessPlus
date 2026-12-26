@@ -755,10 +755,13 @@ pub mod live {
             mut env: JNIEnv<'_>, _class: JClass<'_>,
             session_id: jlong, pixels: JIntArray<'_>, width: jint, height: jint,
             frame_sequence: jlong, timestamp_ms: jlong, force_sync: jboolean,
-            _preferred_orientation: JString<'_>
+            preferred_side: JString<'_>
         ) -> jstring {
             if width < 160 || height < 160 || width > 4096 || height > 4096 ||
                 frame_sequence <= 0 || timestamp_ms < 0 { return std::ptr::null_mut(); }
+            let Some(preferred_side) = read_string(&mut env, &preferred_side) else {
+                return std::ptr::null_mut();
+            };
             let count = match (width as usize).checked_mul(height as usize) {
                 Some(n) if n <= 16_000_000 => n, _ => return std::ptr::null_mut()
             };
@@ -878,7 +881,7 @@ pub mod live {
             // before taking the state lock or publishing any board/engine decisions.
             drop(reusable_capture);
             let vision_cache_diagnostics = super::vision::cache_diagnostics();
-            let (decision, board_changed) = {
+            let (decision, board_changed, preserve_quality) = {
                 let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 let previous_position = pipeline.state.snapshot.position.clone();
                 let previous_fen = previous_position.as_ref().map(Position::fen).unwrap_or_default();
@@ -911,6 +914,18 @@ pub mod live {
                 );
                 let changed = accepted_position &&
                     (decision.generation != previous_generation || decision.fen != previous_fen);
+                let player_white = match preferred_side.as_str() {
+                    "white" => true,
+                    "black" => false,
+                    _ => decision.orientation != "black",
+                };
+                let preserve_quality = !changed || (
+                    decision.status == "ACCEPTED_MOVE" &&
+                    decision.moves.len() == 1 &&
+                    previous_position.as_ref().is_some_and(|position|
+                        position.white_to_move != player_white
+                    )
+                );
                 if accepted_position && changed {
                     pipeline.invalidate_after_board_change();
                     pipeline.watchdog.reset();
@@ -925,7 +940,7 @@ pub mod live {
                 if decision.request_sync {
                     pipeline.scheduler.request_force_sync();
                 }
-                (decision, changed)
+                (decision, changed, preserve_quality)
             };
             if matches!(
                 decision.status,
@@ -933,7 +948,7 @@ pub mod live {
                 "ACCEPTED_DUCKFUSION_CORRECTION" | "RECOVERED_UNCHANGED"
             ) {
                 super::move_quality_worker::worker().set_current_position(
-                    session_id, decision.generation, decision.fen.clone()
+                    session_id, decision.generation, decision.fen.clone(), preserve_quality
                 );
             }
             // Read worker counters independently after releasing the RIBS session lock.
@@ -2092,12 +2107,16 @@ pub mod live {
                 self.latest_token
             }
 
-            fn set_position(&mut self, key: PositionKey) {
+            fn set_position(&mut self, key: PositionKey, preserve_previous_work: bool) {
                 if self.current.as_ref() == Some(&key) { return; }
                 self.current = Some(key);
-                self.advance_token();
-                if self.pending.take().is_some() { self.discarded = self.discarded.saturating_add(1); }
-                if self.completed.take().is_some() { self.discarded = self.discarded.saturating_add(1); }
+                // A single opponent reply preserves the preceding player's grade.
+                // A new player move, sync, or correction invalidates it.
+                if !preserve_previous_work {
+                    self.advance_token();
+                    if self.pending.take().is_some() { self.discarded = self.discarded.saturating_add(1); }
+                    if self.completed.take().is_some() { self.discarded = self.discarded.saturating_add(1); }
+                }
             }
 
             fn submit(&mut self, request: Request) -> bool {
@@ -2114,8 +2133,7 @@ pub mod live {
             }
 
             fn complete(&mut self, job: Job, result: Option<String>) {
-                let still_current = self.latest_token == job.token &&
-                    self.current.as_ref() == Some(&job.request.key);
+                let still_current = self.latest_token == job.token;
                 if !still_current {
                     self.discarded = self.discarded.saturating_add(1);
                     return;
@@ -2132,7 +2150,6 @@ pub mod live {
             }
 
             fn poll(&mut self, key: &PositionKey) -> Option<String> {
-                if self.current.as_ref() != Some(key) { return None; }
                 let completed = self.completed.take()?;
                 if completed.key == *key { Some(completed.json) } else {
                     self.discarded = self.discarded.saturating_add(1);
@@ -2195,12 +2212,14 @@ pub mod live {
                 Self { shared }
             }
 
-            pub fn set_current_position(&self, session_id: i64, generation: u64, fen: String) {
+            pub fn set_current_position(
+                &self, session_id: i64, generation: u64, fen: String, preserve_previous_work: bool
+            ) {
                 if session_id <= 0 || generation == 0 || fen.is_empty() { return; }
                 let key = PositionKey { session_id, generation, fen };
                 let mut state = self.shared.state.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                state.set_position(key);
+                state.set_position(key, preserve_previous_work);
             }
 
             pub fn invalidate_session(&self, session_id: i64) {
@@ -2284,7 +2303,7 @@ pub mod live {
                     session_id: 1, generation: 4, fen: "after".to_owned()
                 };
                 let mut state = QueueState { running: true, ..QueueState::default() };
-                state.set_position(key.clone());
+                state.set_position(key.clone(), false);
                 assert!(state.submit(request(key.clone(), "e2e4")));
                 assert!(state.submit(request(key.clone(), "d2d4")));
                 assert_eq!(state.pending.as_ref().unwrap().request.movement, "d2d4");
@@ -2297,7 +2316,7 @@ pub mod live {
                     session_id: 1, generation: 4, fen: "after".to_owned()
                 };
                 let mut state = QueueState { running: true, ..QueueState::default() };
-                state.set_position(key.clone());
+                state.set_position(key.clone(), false);
                 state.submit(request(key.clone(), "e2e4"));
                 let old = state.pending.take().unwrap();
                 state.submit(request(key.clone(), "d2d4"));
@@ -2315,10 +2334,10 @@ pub mod live {
                     session_id: 1, generation: 5, fen: "reply".to_owned()
                 };
                 let mut state = QueueState { running: true, ..QueueState::default() };
-                state.set_position(first.clone());
+                state.set_position(first.clone(), false);
                 state.submit(request(first, "e2e4"));
                 let old = state.pending.take().unwrap();
-                state.set_position(second);
+                state.set_position(second, false);
                 state.complete(old, Some("{\"move\":\"e2e4\"}".to_owned()));
                 assert!(state.completed.is_none());
                 assert_eq!(state.discarded, 1);
@@ -2333,14 +2352,37 @@ pub mod live {
                     session_id: 1, generation: 5, fen: "reply".to_owned()
                 };
                 let mut state = QueueState { running: true, ..QueueState::default() };
-                state.set_position(first.clone());
+                state.set_position(first.clone(), false);
                 state.submit(request(first, "e2e4"));
                 let job = state.pending.take().unwrap();
                 state.complete(job, Some("{\"move\":\"e2e4\"}".to_owned()));
                 assert!(state.completed.is_some());
-                state.set_position(second);
+                state.set_position(second, false);
                 assert!(state.completed.is_none());
                 assert_eq!(state.discarded, 1);
+            }
+
+            #[test]
+            fn opponent_reply_preserves_pending_work_and_its_result() {
+                let after_user_move = PositionKey {
+                    session_id: 1, generation: 4, fen: "after-user-move".to_owned()
+                };
+                let after_opponent_reply = PositionKey {
+                    session_id: 1, generation: 5, fen: "after-opponent-reply".to_owned()
+                };
+                let mut state = QueueState { running: true, ..QueueState::default() };
+                state.set_position(after_user_move.clone(), false);
+                assert!(state.submit(request(after_user_move.clone(), "e2e4")));
+                let in_flight = state.pending.take().unwrap();
+
+                state.set_position(after_opponent_reply, true);
+                state.complete(in_flight, Some("{\"move\":\"e2e4\"}".to_owned()));
+
+                assert_eq!(
+                    state.poll(&after_user_move).as_deref(),
+                    Some("{\"move\":\"e2e4\"}")
+                );
+                assert_eq!(state.discarded, 0);
             }
 
             #[test]
@@ -2349,7 +2391,7 @@ pub mod live {
                     session_id: 1, generation: 4, fen: "after".to_owned()
                 };
                 let mut state = QueueState { running: true, ..QueueState::default() };
-                state.set_position(key.clone());
+                state.set_position(key.clone(), false);
                 state.submit(request(key.clone(), "e2e4"));
                 let job = state.pending.take().unwrap();
                 state.complete(job, Some("{\"move\":\"e2e4\"}".to_owned()));
