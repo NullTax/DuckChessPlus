@@ -467,9 +467,16 @@ class BoardOverlayView(context: Context) : View(context) {
         canvas.drawPath(arrowHead, qualityFillPaint)
 
         val label = feedback.label
-        qualityLabelPaint.textSize = max(dp(10f), cell * 0.19f)
-        val pillWidth = qualityLabelPaint.measureText(label) + dp(18f)
-        val pillHeight = max(dp(23f), cell * 0.39f)
+        val maxPillWidth = cell * 1.32f
+        val horizontalPadding = cell * 0.24f
+        qualityLabelPaint.textSize = max(dp(8f), cell * 0.17f)
+        val initialTextWidth = qualityLabelPaint.measureText(label)
+        val availableTextWidth = (maxPillWidth - horizontalPadding).coerceAtLeast(1f)
+        if (initialTextWidth > availableTextWidth) {
+            qualityLabelPaint.textSize *= availableTextWidth / initialTextWidth
+        }
+        val pillWidth = (qualityLabelPaint.measureText(label) + horizontalPadding).coerceAtMost(maxPillWidth)
+        val pillHeight = cell * 0.44f
         var pillLeft = endX + cell * 0.12f
         if (pillLeft + pillWidth > left + boardWidth) pillLeft = endX - pillWidth - cell * 0.12f
         var pillTop = endY - pillHeight - cell * 0.13f
