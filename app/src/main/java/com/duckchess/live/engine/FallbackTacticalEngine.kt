@@ -42,7 +42,7 @@ class FallbackTacticalEngine {
         scored.sortByDescending { it.second }
 
         val sign = if (pos.whiteToMove) 1 else -1
-        val lines = scored.take(multipv.coerceIn(1, 4)).mapIndexed { idx, (mv, s) ->
+        val lines = scored.take(multipv.coerceIn(1, 6)).mapIndexed { idx, (mv, s) ->
             val whiteCp = s * sign
             val eval = if (kotlin.math.abs(whiteCp) > 90_000) {
                 EvalScore(EvalType.MATE, if (whiteCp > 0) 1 else -1)
