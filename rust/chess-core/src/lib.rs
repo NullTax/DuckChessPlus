@@ -74,11 +74,19 @@ pub mod live {
             pub fn publish(
                 &mut self, generation: u64, fen: &str, orientation_black: bool, arrows: &[Arrow]
             ) -> Option<ArrowSnapshot> {
+                self.publish_with_clear(generation, fen, orientation_black, arrows, false)
+            }
+
+            pub fn publish_with_clear(
+                &mut self, generation: u64, fen: &str, orientation_black: bool,
+                arrows: &[Arrow], replace_empty: bool
+            ) -> Option<ArrowSnapshot> {
                 if generation == 0 { return self.current.clone(); }
                 if let Some(old) = &self.current {
                     if generation < old.generation { return self.current.clone(); }
                     // Transient empty engine/recognition publications do not erase trusted arrows.
-                    if arrows.is_empty() && !old.coordinates.is_empty() && fen == old.fen {
+                    // Explicit UI clears (such as dismissing the last feedback arrow) may replace them.
+                    if !replace_empty && arrows.is_empty() && !old.coordinates.is_empty() && fen == old.fen {
                         return self.current.clone();
                     }
                 }
@@ -131,6 +139,30 @@ pub mod live {
                 out.extend_from_slice(&[x1, y1, x2, y2]);
             }
             out
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn transient_empty_keeps_arrows_but_explicit_clear_removes_them() {
+                let mut publisher = ArrowPublisher::default();
+                let arrow = Arrow { from: 12, to: 28, category: 1, promotion: 0 };
+                let first = publisher.publish_with_clear(
+                    7, "position", false, &[arrow], false
+                ).unwrap();
+                assert_eq!(first.arrows.len(), 1);
+
+                let transient = publisher.publish(7, "position", false, &[]).unwrap();
+                assert_eq!(transient.arrows.len(), 1);
+
+                let cleared = publisher.publish_with_clear(
+                    7, "position", false, &[], true
+                ).unwrap();
+                assert!(cleared.arrows.is_empty());
+                assert!(cleared.coordinates.is_empty());
+            }
         }
         
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11224,9 +11256,7 @@ fn build_overlay_arrow_mask_rust(
             let badge_shift=if dup>0 {(if dup%2==1{-1.0}else{1.0})*cell*0.045}else{0.0};
             let radius=if dup>0{cell*0.16}else{cell*0.195};
             overlay_mask_circle(&mut mask,board_size,x2+cell*0.21+badge_shift,y2-cell*0.21,radius+2.5);
-        } else if category!=3 {
-            overlay_mask_circle(&mut mask,board_size,x2+cell*0.21,y2-cell*0.21,7.0f32.max(cell*0.17)+3.0);
-        }
+
     }
     Some(mask)
 }
