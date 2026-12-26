@@ -39,7 +39,7 @@
 
 ### Improvements
 
-- Added diagnostics for fingerprint rejects, exact cache checks, geometry invalidations, capture/workspace lock wait, and APR candidates, accepted results, fallbacks, and processing time.
+- Added diagnostics for fingerprint rejects, exact cache checks, geometry invalidations, cache-lookup and CNN-inference time, capture/workspace lock wait, and APR candidates, accepted results, fallbacks, and processing time.
 - Kept primary Live Vision on original captured pixels; APR is isolated to the separate ChessTal secondary scanning bridge.
 
 ## v4.0
