@@ -316,9 +316,8 @@ internal object NativeLivePipeline {
             if (coordinates.size != expectedCoordinates || coordinates.any { !it.isFinite() }) {
                 null
             } else {
-                // The extra feedback arrow is retained in Rust's ArrowPublisher for
-                // recognition masking, but Kotlin's visible suggestion renderer only
-                // consumes the candidate-coordinate prefix.
+                // The extra quality-symbol badge marker is retained in Rust's
+                // ArrowPublisher for recognition masking only; Kotlin renders no feedback arrow.
                 coordinates.copyOfRange(0, moves.size * 4)
             }
         } catch (_: UnsatisfiedLinkError) { null }
