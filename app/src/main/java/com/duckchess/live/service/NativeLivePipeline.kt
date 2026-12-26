@@ -161,7 +161,7 @@ internal object NativeLivePipeline {
                     .put("score_type", line.evaluation?.type?.name)
                     .put("score_value", line.evaluation?.value)
                 val pv = JSONArray()
-                line.pv.take(64).forEach(pv::put)
+                line.pv.take(64).forEach { pv.put(it) }
                 item.put("pv", pv)
                 payload.put(item)
             }
