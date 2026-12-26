@@ -2,11 +2,20 @@ package com.duckchess.live.model
 
 import java.util.concurrent.CopyOnWriteArrayList
 
-enum class MoveCategory(val wireName: String) {
-    BRILLIANT("brilliant"),
-    BEST("best"),
-    GOOD("good"),
-    PREMOVE("premove");
+enum class MoveCategory(val wireName: String, val displayLabel: String) {
+    BRILLIANT("brilliant", "Brilliant"),
+    BEST("best", "Best"),
+    EXCELLENT("excellent", "Excellent"),
+    GOOD("good", "Good"),
+    INACCURACY("inaccuracy", "Inaccuracy"),
+    MISTAKE("mistake", "Mistake"),
+    BLUNDER("blunder", "Blunder"),
+    PREMOVE("premove", "Premove");
+
+    companion object {
+        fun fromWireName(value: String?): MoveCategory =
+            values().firstOrNull { it.wireName == value?.lowercase() } ?: BEST
+    }
 }
 
 enum class EvalType {
@@ -98,6 +107,17 @@ data class AnalysisSnapshot(
     val isPremove: Boolean = false
 )
 
+/** Move-quality result for the player's most recently completed move. */
+data class MoveQualityFeedback(
+    val move: String,
+    val category: MoveCategory,
+    val lossCp: Int,
+    val generation: Long
+) {
+    val label: String get() = category.displayLabel
+}
+
+
 data class NormalizedRect(
     val left: Float,
     val top: Float,
@@ -118,6 +138,7 @@ data class LiveSettings(
     val arrowOpacityPercent: Int = 88,
     val showOverlayArrows: Boolean = true,
     val showOverlayEvalBar: Boolean = true,
+    val showMoveQualityFeedback: Boolean = true,
     val inAppChessUrl: String = "https://www.chess.com/play/online",
     val engineMode: String = "lite",
     val nativeEngineVersion: String = "stable",
@@ -158,6 +179,7 @@ data class LiveStatusSnapshot(
     val engineStatus: String = "Engine idle",
     val captureDiagnostics: String = "",
     val analysis: AnalysisSnapshot? = null,
+    val moveQualityFeedback: MoveQualityFeedback? = null,
     val learnedThemeCount: Int = 0,
     val boardNormRect: NormalizedRect? = null
 )
