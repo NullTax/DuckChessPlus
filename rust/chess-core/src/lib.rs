@@ -11720,7 +11720,7 @@ fn build_overlay_arrow_mask_rust(
         if final_len<1.0{continue;}
         let ux=final_dx/final_len;
         let uy=final_dy/final_len;
-        let width=match category {0=>0.19,1=>if i==0{0.19}else{0.175},2=>0.17,_=>0.18};
+        let width=match category {0=>0.19,1=>0.19,2=>0.17,_=>0.18};
         let back=cell*(0.13+0.04*(dup.min(2) as f32));
         let tipx=sx2-ux*back;
         let tipy=sy2-uy*back;
