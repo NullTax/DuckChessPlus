@@ -113,7 +113,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private var analysisThread: HandlerThread? = null
     private var analysisHandler: Handler? = null
     private val analysisBusy = AtomicBoolean(false)
-    private val engineReqGen = AtomicLong(0L)
     private val captureScrubGen = AtomicLong(0L)
     private var lastAppliedSettings: LiveSettings? = null
 
@@ -306,7 +305,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     override fun onDestroy() {
         activityResumed = false
-        engineReqGen.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
         LiveStateRepository.removeThemeClearListener(themeClearListener)
         settingsStore.removeListener(this)
@@ -385,6 +383,8 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     !modalOccludedActive &&
                     !currentPosition.isGameOver()
                 ) {
+                    NativeLivePipeline.invalidateEngine(nativeSessionId)
+                    stockfish.stopCurrentSearch()
                     runEngineForCurrentPosition()
                 }
             }
@@ -1074,7 +1074,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         detectedNormRect = null
         
         currentSuggestions = emptyList()
-        engineReqGen.incrementAndGet()
         stockfish.stopCurrentSearch()
         resetLiveTrackingCache(clearEvaluatedThumb = true)
         pendingSync = true
@@ -1150,7 +1149,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         pendingManualSync = true
         pendingSync = true
         pendingScrollRelocate = true
-        engineReqGen.incrementAndGet()
         NativeLivePipeline.forceSync(nativeSessionId, true)
         NativeLivePipeline.invalidateEngine(nativeSessionId)
         stockfish.stopCurrentSearch()
@@ -1208,7 +1206,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         detectedNormRect = null
         
         currentSuggestions = emptyList()
-        engineReqGen.incrementAndGet()
+        NativeLivePipeline.invalidateEngine(nativeSessionId)
         if (this::stockfish.isInitialized) {
             stockfish.stopCurrentSearch()
         }
@@ -1377,7 +1375,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             needsFollowUpCheck = true
             return
         }
-        if (result.status == "STALE") return
+        if (result.stale) return
 
         val norm = if (result.size > 0) {
             NormalizedRect(
@@ -1394,16 +1392,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 needsFollowUpCheck = true
                 return
             }
-            val changed = currentPosition.toFen() != result.fen
-            val generationChanged = currentBoardGeneration != result.generation
-            if (changed || generationChanged) {
-                engineReqGen.incrementAndGet()
-                NativeLivePipeline.invalidateEngine(nativeSessionId)
+            if (result.engineInvalidated) {
                 stockfish.stopCurrentSearch()
                 currentSuggestions = emptyList()
-                activeEngineRequestGeneration = 0L
-                activeEngineBoardGeneration = 0L
-                activeEngineFen = ""
                 lastMoveUci = result.moves.lastOrNull() ?: lastMoveUci
             }
             currentPosition = parsed
@@ -1416,16 +1407,14 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             pendingManualSync = false
             pendingScrollRelocate = false
             needsFollowUpCheck = false
-            val message = when {
-                changed && result.moves.size == 1 -> "Đã nhận nước đi " + result.moves.first()
-                changed && result.moves.size == 2 -> "Đã đồng bộ hai nước đi · " + result.moves.joinToString(" ")
-                changed -> "Đã đồng bộ bàn cờ"
-                else -> "Bàn cờ ổn định · Đang theo dõi"
-            }
-            publishPositionUpdate(norm ?: NormalizedRect(0f, 0f, 1f, 1f), message)
-            if (changed || generationChanged || activeEngineBoardGeneration != result.generation) {
-                runEngineForCurrentPosition()
-            }
+            publishPositionUpdate(
+                norm ?: NormalizedRect(0f, 0f, 1f, 1f),
+                result.statusMessage,
+                result.boardChanged
+            )
+            // Rust deduplicates the unchanged board generation/FEN and only dispatches
+            // a new request after a real board or settings generation change.
+            runEngineForCurrentPosition()
             return
         }
 
@@ -1457,25 +1446,20 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 )
             }
         }
-        val message = when (result.status) {
-            "NO_BOARD" -> "Đang tìm bàn cờ trong trang web…"
-            "LOW_CONFIDENCE" -> "Độ tin cậy nhận dạng thấp · Đang lấy khung hình mới"
-            "LOW_CHANGED_SQUARE_CONFIDENCE" -> "Ô cờ đang tranh chấp · Chờ điểm ảnh rõ hơn"
-            "UNCHANGED_DISPUTED" -> "Ô cờ chưa rõ · Đang phục hồi đồng bộ"
-            "AMBIGUOUS" -> "Nước đi chưa rõ · Giữ nguyên vị trí đã xác nhận"
-            "DISPUTED" -> "Phát hiện bất đồng · Giữ vị trí đáng tin cậy"
-            else -> "Nhận dạng · " + result.status.lowercase().replace('_', ' ')
-        }
         LiveStateRepository.update {
             it.copy(
-                statusMessage = message,
+                statusMessage = result.statusMessage,
                 captureDiagnostics = result.diagnostics,
                 boardNormRect = norm ?: it.boardNormRect
             )
         }
     }
 
-    private fun publishPositionUpdate(norm: NormalizedRect, statusMsg: String) {
+    private fun publishPositionUpdate(
+        norm: NormalizedRect,
+        statusMsg: String,
+        boardChanged: Boolean
+    ) {
         val position = currentPosition
         mainHandler.post {
             boardOverlayView.setBoardNormRect(norm)
@@ -1506,7 +1490,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     fullmoveNumber = position.fullmoveNumber,
                     lastMoveUci = lastMoveUci,
                     checkSquare = null,
-                    analysis = null,
+                    analysis = if (boardChanged) null else it.analysis,
                     statusMessage = statusMsg,
                     boardNormRect = norm
                 )
@@ -1515,10 +1499,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
     }
 
-    private var activeEngineRequestGeneration = 0L
-    private var activeEngineBoardGeneration = 0L
-    private var activeEngineFen = ""
-
     private fun runEngineForCurrentPosition() {
         if (modalOccludedActive || !hasValidBoardSync) return
         val position = currentPosition
@@ -1526,29 +1506,22 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val boardGeneration = currentBoardGeneration
         if (boardGeneration <= 0L) return
         val cfg = settingsStore.settings
-        val profile = NativeLivePipeline.engineProfile(
+        val dispatch = NativeLivePipeline.scheduleEngine(
             nativeSessionId, boardGeneration, expectedFen, cfg.thinkingLevel, cfg.playerSide,
             currentOrientation, cfg.movetimeMs.toLong(), cfg.moveCount, cfg.elo ?: -1
         ) ?: return
-        val playerTurn = profile.isPlayerTurn
-        val request = NativeLivePipeline.beginEngineSearch(nativeSessionId, boardGeneration, expectedFen)
-        if (request <= 0L) return
-        val localGeneration = engineReqGen.incrementAndGet()
-        activeEngineRequestGeneration = request
-        activeEngineBoardGeneration = boardGeneration
-        activeEngineFen = expectedFen
 
         stockfish.analyzeAsync(
             pos = position,
-            movetimeMs = profile.movetimeMs.toInt(),
-            multipv = profile.multipv,
-            elo = profile.elo,
-            continuous = profile.continuous,
-            onUpdate = { snap ->
-                publishNativeEngineSnapshot(snap, request, localGeneration, boardGeneration, expectedFen, playerTurn, false)
+            movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
+            multipv = dispatch.multipv,
+            elo = dispatch.elo,
+            continuous = dispatch.continuous,
+            onUpdate = { snapshot ->
+                publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
             },
-            onResult = { snap ->
-                publishNativeEngineSnapshot(snap, request, localGeneration, boardGeneration, expectedFen, playerTurn, true)
+            onResult = { snapshot ->
+                publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
             }
         )
     }
@@ -1556,45 +1529,43 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private fun publishNativeEngineSnapshot(
         raw: AnalysisSnapshot,
         request: Long,
-        localGeneration: Long,
         boardGeneration: Long,
         fen: String,
-        playerTurn: Boolean,
         finalResult: Boolean
     ) {
-        if (localGeneration != engineReqGen.get() || currentPosition.toFen() != fen ||
-            currentBoardGeneration != boardGeneration ||
-            !NativeLivePipeline.acceptsEngineResult(nativeSessionId, request, boardGeneration, fen)
-        ) return
+        if (raw.fen != fen) return
         val cfg = settingsStore.settings
-        val fresh = if (playerTurn) raw.suggestions.take(cfg.moveCount.coerceIn(1, 6)) else emptyList()
         val previous = LiveStateRepository.current.analysis?.takeIf { it.fen == fen }?.suggestions.orEmpty()
-        val suggestions = if (playerTurn && fresh.isEmpty() && previous.isNotEmpty()) previous else fresh
-        currentSuggestions = suggestions
+        val publication = NativeLivePipeline.prepareEnginePublication(
+            nativeSessionId, request, boardGeneration, fen, cfg.playerSide, currentOrientation,
+            cfg.thinkingLevel, cfg.moveCount, raw.depth, finalResult,
+            raw.suggestions.map { it.move }.toTypedArray(),
+            previous.map { it.move }.toTypedArray()
+        ) ?: return
+        if (!publication.accepted) return
+        val available = (raw.suggestions + previous).associateBy { it.move }
+        val suggestions = publication.selectedMoves.mapNotNull { available[it] }
         val coordinates = NativeLivePipeline.arrowCoordinates(
             nativeSessionId, boardGeneration, fen, currentOrientation == "black",
             suggestions.map { it.move }.toTypedArray()
         )
         val snapshot = raw.copy(
-            bestMove = if (playerTurn) suggestions.firstOrNull()?.move ?: raw.bestMove else "Waiting for opponent",
-            bestSan = if (playerTurn) suggestions.firstOrNull()?.san ?: raw.bestSan else "Waiting for opponent",
+            bestMove = if (publication.isPlayerTurn) suggestions.firstOrNull()?.move ?: raw.bestMove
+                else "Waiting for opponent",
+            bestSan = if (publication.isPlayerTurn) suggestions.firstOrNull()?.san ?: raw.bestSan
+                else "Waiting for opponent",
             suggestions = suggestions
         )
-        val status = when {
-            !playerTurn && cfg.thinkingLevel in setOf("maximum", "ultra") -> "Đang phân tích liên tục · Depth " + raw.depth
-            !playerTurn -> "Đến lượt đối thủ · Đang theo dõi"
-            cfg.thinkingLevel in setOf("maximum", "ultra") -> "Đang phân tích liên tục · Depth " + raw.depth
-            finalResult -> "Đã có gợi ý · Depth " + raw.depth
-            else -> "Đang phân tích · Depth " + raw.depth
-        }
+        var publicationStillCurrent = false
         LiveStateRepository.update {
-            it.copy(analysis = snapshot, statusMessage = status, engineStatus = stockfish.engineStatus)
+            if (!NativeLivePipeline.acceptsEngineResult(nativeSessionId, request, boardGeneration, fen)) return@update it
+            currentSuggestions = suggestions
+            publicationStillCurrent = true
+            it.copy(analysis = snapshot, statusMessage = publication.statusMessage, engineStatus = stockfish.engineStatus)
         }
+        if (!publicationStillCurrent) return
         mainHandler.post {
-            if (localGeneration != engineReqGen.get() || currentPosition.toFen() != fen ||
-                currentBoardGeneration != boardGeneration ||
-                !NativeLivePipeline.acceptsEngineResult(nativeSessionId, request, boardGeneration, fen)
-            ) return@post
+            if (!NativeLivePipeline.acceptsEngineResult(nativeSessionId, request, boardGeneration, fen)) return@post
             boardOverlayView.updateDisplay(
                 suggestions = suggestions,
                 evaluation = raw.evaluation,

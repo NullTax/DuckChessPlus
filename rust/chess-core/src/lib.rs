@@ -375,6 +375,33 @@ pub mod live {
             }
         }
         
+        /// Select only legal and unique UCI moves; retain previous legal suggestions
+        /// only while the current engine request has not produced a usable PV.
+        pub fn select_suggestions(
+            position: &super::position::Position,
+            is_player_turn: bool,
+            fresh: &[String],
+            previous: &[String],
+            limit: usize,
+        ) -> Vec<String> {
+            if !is_player_turn { return Vec::new(); }
+            let legal = position.legal_uci();
+            let cap = limit.clamp(1, 6);
+            let select = |source: &[String]| {
+                let mut selected: Vec<String> = Vec::with_capacity(cap);
+                for candidate in source {
+                    if legal.iter().any(|move_uci| move_uci == candidate) &&
+                        !selected.iter().any(|existing| existing == candidate) {
+                        selected.push(candidate.clone());
+                        if selected.len() >= cap { break; }
+                    }
+                }
+                selected
+            };
+            let selected = select(fresh);
+            if selected.is_empty() { select(previous) } else { selected }
+        }
+
         #[derive(Clone, Debug)]
         pub struct EngineProfile {
             pub movetime_ms: u64,
@@ -413,6 +440,32 @@ pub mod live {
                 let req = c.begin(4, "a");
                 let _new = c.begin(5, "b");
                 assert!(!c.accepts(req.request_generation, 4, "a", 5, "b"));
+            }
+
+            #[test]
+            fn suggestion_policy_filters_illegal_moves_and_falls_back_to_previous_legal_moves() {
+                let position = super::super::position::Position::parse(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                ).unwrap();
+                let fresh = vec!["e2e5".to_owned()];
+                let previous = vec!["d2d4".to_owned(), "e2e4".to_owned()];
+                assert_eq!(
+                    select_suggestions(&position, true, &fresh, &previous, 2),
+                    vec!["d2d4".to_owned(), "e2e4".to_owned()]
+                );
+                assert!(select_suggestions(&position, false, &previous, &previous, 2).is_empty());
+            }
+
+            #[test]
+            fn suggestion_policy_keeps_fresh_legal_order_without_duplicates() {
+                let position = super::super::position::Position::parse(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                ).unwrap();
+                let fresh = vec!["e2e4".to_owned(), "d2d4".to_owned(), "e2e4".to_owned()];
+                assert_eq!(
+                    select_suggestions(&position, true, &fresh, &[], 2),
+                    vec!["e2e4".to_owned(), "d2d4".to_owned()]
+                );
             }
         }
         
@@ -523,6 +576,42 @@ pub mod live {
         fn read_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
             env.get_string(value).ok().map(|s| s.into())
         }
+
+        fn read_string_array(env: &mut JNIEnv<'_>, array: &JObjectArray<'_>) -> Option<Vec<String>> {
+            let len = env.get_array_length(array).ok()?;
+            if len < 0 || len > 24 { return None; }
+            let mut values = Vec::with_capacity(len as usize);
+            for index in 0..len {
+                let object = env.get_object_array_element(array, index).ok()?;
+                let value = JString::from(object);
+                values.push(read_string(env, &value)?);
+            }
+            Some(values)
+        }
+
+        fn frame_status_message(status: &str, board_changed: bool, moves: &[String], request_sync: bool) -> String {
+            if request_sync {
+                return "Vision disagreement · recovering with a fresh full-board scan".to_owned();
+            }
+            if board_changed {
+                return match moves {
+                    [one] => format!("Move confirmed · {}", one),
+                    [one, two] => format!("Two-ply update confirmed · {} {}", one, two),
+                    _ => "Board synchronized".to_owned(),
+                };
+            }
+            match status {
+                "UNCHANGED" | "RECOVERED_UNCHANGED" => "Board stable · monitoring".to_owned(),
+                "UNCHANGED_DISPUTED" => "Unchanged disputed square · requesting fresh pixels".to_owned(),
+                "LOW_CHANGED_SQUARE_CONFIDENCE" => "Disputed square · waiting for clearer pixels".to_owned(),
+                "AMBIGUOUS" => "Ambiguous move · preserving last trusted board".to_owned(),
+                "DISPUTED" => "Board disagreement · preserving last trusted board".to_owned(),
+                "NO_BOARD" => "Searching for chessboard…".to_owned(),
+                "LOW_CONFIDENCE" => "Low vision confidence · requesting a fresh frame".to_owned(),
+                "STALE" => "Discarded an obsolete capture".to_owned(),
+                _ => format!("Vision · {}", status.to_ascii_lowercase().replace('_', " ")),
+            }
+        }
         
         #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeResetSession(
@@ -588,6 +677,11 @@ pub mod live {
                         pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
                         return json_string(&mut env, json!({
                             "status":"UNCHANGED",
+                            "accepted":false,
+                            "stale":false,
+                            "boardChanged":false,
+                            "engineInvalidated":false,
+                            "statusMessage":"Board stable · monitoring",
                             "generation":pipeline.state.snapshot.board_generation,
                             "frameSequence":frame_sequence,
                             "fen":pipeline.state.snapshot.position.as_ref().map(Position::fen).unwrap_or_default(),
@@ -609,7 +703,10 @@ pub mod live {
             };
             let Some(ticket) = ticket else {
                 return json_string(&mut env, json!({
-                    "status":"STALE", "generation":0, "frameSequence":frame_sequence,
+                    "status":"STALE", "accepted":false, "stale":true,
+                    "boardChanged":false, "engineInvalidated":false,
+                    "statusMessage":"Discarded an obsolete capture",
+                    "generation":0, "frameSequence":frame_sequence,
                     "requestSync":false, "requestNudge":false, "diagnostics":"out-of-order capture dropped"
                 }));
             };
@@ -627,15 +724,24 @@ pub mod live {
                 Ok(observation) => (Some(observation), None),
                 Err(reason) => (None, Some(reason)),
             };
-            let decision = {
+            let (decision, board_changed) = {
                 let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                let previous_fen = pipeline.state.snapshot.position.as_ref()
+                    .map(Position::fen).unwrap_or_default();
+                let previous_generation = pipeline.state.snapshot.board_generation;
                 pipeline.observe_verification(frame_sequence as u64, observation.as_ref());
                 let mut decision = pipeline.state.apply_observation(ticket, observation);
                 if let Some(reason) = scan_failure {
                     decision.diagnostics = format!("{} scanFailure={}", decision.diagnostics, reason);
                 }
                 pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
-                if decision.status == "ACCEPTED_SYNC" || decision.status == "ACCEPTED_MOVE" {
+                let accepted_position = matches!(
+                    decision.status,
+                    "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY"
+                );
+                let changed = accepted_position &&
+                    (decision.generation != previous_generation || decision.fen != previous_fen);
+                if accepted_position {
                     pipeline.invalidate_after_board_change();
                     pipeline.watchdog.reset();
                     pipeline.queue_verification(frame_sequence as u64);
@@ -643,11 +749,22 @@ pub mod live {
                 if decision.request_sync {
                     pipeline.scheduler.request_force_sync();
                 }
-                decision
+                (decision, changed)
             };
-        
+            let status_message = frame_status_message(
+                decision.status, board_changed, &decision.moves, decision.request_sync
+            );
+
             json_string(&mut env, json!({
                 "status":decision.status,
+                "accepted":matches!(
+                    decision.status,
+                    "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" | "RECOVERED_UNCHANGED"
+                ),
+                "stale":decision.status == "STALE",
+                "boardChanged":board_changed,
+                "engineInvalidated":board_changed,
+                "statusMessage":status_message,
                 "generation":decision.generation,
                 "frameSequence":decision.frame_sequence,
                 "fen":decision.fen,
@@ -663,22 +780,6 @@ pub mod live {
                 "requestNudge":decision.request_nudge,
                 "diagnostics":decision.diagnostics
             }))
-        }
-        
-        #[no_mangle]
-        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeBeginEngineSearch(
-            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
-            board_generation: jlong, fen: JString<'_>
-        ) -> jlong {
-            if board_generation <= 0 { return 0; }
-            let Some(fen) = read_string(&mut env, &fen) else { return 0; };
-            let Some(s) = session(session_id) else { return 0; };
-            let Ok(mut pipeline) = s.lock() else { return 0; };
-            let current = &pipeline.state.snapshot;
-            if current.board_generation != board_generation as u64 ||
-                current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) { return 0; }
-            pipeline.engine.begin_if_changed(board_generation as u64, &fen)
-                .map(|request| request.request_generation as jlong).unwrap_or(0)
         }
         
         #[no_mangle]
@@ -698,24 +799,28 @@ pub mod live {
         }
         
         #[no_mangle]
-        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeEngineProfile(
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeScheduleEngine(
             mut env: JNIEnv<'_>, _class: JClass<'_>,
             session_id: jlong, board_generation: jlong, fen: JString<'_>,
             thinking_level: JString<'_>, player_side: JString<'_>, orientation: JString<'_>,
             configured_movetime_ms: jlong, configured_multipv: jint, elo: jint
-        ) -> jintArray {
+        ) -> jstring {
             if board_generation <= 0 || configured_movetime_ms < 0 { return std::ptr::null_mut(); }
             let (Some(fen), Some(level), Some(side), Some(orientation)) = (
                 read_string(&mut env, &fen), read_string(&mut env, &thinking_level),
                 read_string(&mut env, &player_side), read_string(&mut env, &orientation)
             ) else { return std::ptr::null_mut(); };
             let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
-            let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
-            let state = &pipeline.state.snapshot;
-            let Some(position) = state.position.as_ref() else { return std::ptr::null_mut(); };
-            if state.board_generation != board_generation as u64 || position.fen() != fen {
-                return std::ptr::null_mut();
-            }
+            let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+            let position = {
+                let state = &pipeline.state.snapshot;
+                if state.board_generation != board_generation as u64 ||
+                    state.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) {
+                    return std::ptr::null_mut();
+                }
+                let Some(position) = state.position.as_ref() else { return std::ptr::null_mut(); };
+                position.clone()
+            };
             let player_white = match side.as_str() {
                 "white" => true,
                 "black" => false,
@@ -724,29 +829,86 @@ pub mod live {
             let is_player_turn = position.white_to_move == player_white;
             let target_elo = if elo < 0 { None } else { Some(elo.clamp(100, 3200) as u16) };
             let profile = super::engine::profile(
-                &level,
-                is_player_turn,
+                &level, is_player_turn,
                 configured_movetime_ms.clamp(0, 600_000) as u64,
                 (configured_multipv.max(1) as usize).clamp(1, 6),
                 target_elo,
             );
-            let values = [
-                if is_player_turn { 1 } else { 0 },
-                profile.movetime_ms.min(i32::MAX as u64) as i32,
-                profile.multipv.clamp(1, 6) as i32,
-                profile.target_elo.map(|v| v as i32).unwrap_or(-1),
-                if profile.continuous { 1 } else { 0 },
-                profile.hash_mb.min(i32::MAX as usize) as i32,
-            ];
-            let output = match env.new_int_array(values.len() as i32) {
-                Ok(array) => array, Err(_) => return std::ptr::null_mut(),
-            };
-            if env.set_int_array_region(&output, 0, &values).is_err() {
+            let Some(request) = pipeline.engine.begin_if_changed(board_generation as u64, &fen) else {
                 return std::ptr::null_mut();
-            }
-            output.into_raw()
+            };
+            json_string(&mut env, json!({
+                "requestGeneration": request.request_generation,
+                "boardGeneration": request.board_generation,
+                "fen": request.fen,
+                "isPlayerTurn": is_player_turn,
+                "movetimeMs": profile.movetime_ms,
+                "multipv": profile.multipv,
+                "elo": profile.target_elo.map(|value| value as i32).unwrap_or(-1),
+                "continuous": profile.continuous,
+                "hashMb": profile.hash_mb
+            }))
         }
-        
+
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativePrepareEnginePublication(
+            mut env: JNIEnv<'_>, _class: JClass<'_>,
+            session_id: jlong, request_generation: jlong, board_generation: jlong,
+            fen: JString<'_>, player_side: JString<'_>, orientation: JString<'_>,
+            thinking_level: JString<'_>, move_count: jint, depth: jint, final_result: jboolean,
+            fresh_moves: JObjectArray<'_>, previous_moves: JObjectArray<'_>
+        ) -> jstring {
+            if request_generation <= 0 || board_generation <= 0 { return std::ptr::null_mut(); }
+            let (Some(fen), Some(side), Some(orientation), Some(level)) = (
+                read_string(&mut env, &fen), read_string(&mut env, &player_side),
+                read_string(&mut env, &orientation), read_string(&mut env, &thinking_level)
+            ) else { return std::ptr::null_mut(); };
+            let Some(fresh) = read_string_array(&mut env, &fresh_moves) else { return std::ptr::null_mut(); };
+            let Some(previous) = read_string_array(&mut env, &previous_moves) else { return std::ptr::null_mut(); };
+            let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+            let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+            let current = &pipeline.state.snapshot;
+            let Some(position) = current.position.as_ref() else { return std::ptr::null_mut(); };
+            if !pipeline.engine.accepts(
+                request_generation as u64, board_generation as u64, &fen,
+                current.board_generation, &position.fen()
+            ) {
+                return json_string(&mut env, json!({
+                    "accepted": false, "isPlayerTurn": false, "selectedMoves": [],
+                    "statusKind": "stale", "statusMessage": "Discarded stale engine result"
+                }));
+            }
+            let player_white = match side.as_str() {
+                "white" => true,
+                "black" => false,
+                _ => orientation != "black",
+            };
+            let is_player_turn = position.white_to_move == player_white;
+            let selected = super::engine::select_suggestions(
+                position, is_player_turn, &fresh, &previous, (move_count.max(1) as usize).clamp(1, 6)
+            );
+            let status_kind = if !is_player_turn {
+                if level == "maximum" || level == "ultra" { "opponent_live" } else { "opponent_wait" }
+            } else if level == "maximum" || level == "ultra" {
+                "live"
+            } else if final_result == JNI_TRUE {
+                "ready"
+            } else {
+                "analyzing"
+            };
+            let status_message = match status_kind {
+                "opponent_live" => format!("Opponent's turn · Live search · Depth {}", depth.max(0)),
+                "opponent_wait" => "Opponent's turn · Monitoring".to_owned(),
+                "live" => format!("Live search · Depth {}", depth.max(0)),
+                "ready" => format!("Suggestion ready · Depth {}", depth.max(0)),
+                _ => format!("Analyzing · Depth {}", depth.max(0)),
+            };
+            json_string(&mut env, json!({
+                "accepted": true, "isPlayerTurn": is_player_turn,
+                "selectedMoves": selected, "statusKind": status_kind, "statusMessage": status_message
+            }))
+        }
+
         #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeInvalidateEngine(
             _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
