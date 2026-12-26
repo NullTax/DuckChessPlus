@@ -703,7 +703,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             it.generation == generation && it.afterFen == fen && snapshot.depth >= 8
         }
         val newMoveQualityFeedback = if (
-            pendingQuality != null && snapshot.evaluation != null
+            pendingQuality != null && snapshot.evaluation != null &&
+            (snapshot.depth >= 8 || (finalResult && snapshot.depth >= 5))
         ) {
             NativeLivePipeline.classifyPlayedMoveQuality(
                 pendingQuality.beforeFen,
