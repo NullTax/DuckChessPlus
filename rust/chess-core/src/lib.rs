@@ -638,6 +638,7 @@ pub mod live {
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeResetSession(
             _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
         ) {
+            crate::invalidate_tracked_board_rust();
             if let Some(s) = session(session_id) {
                 if let Ok(mut pipeline) = s.lock() { pipeline.reset(); }
             }
@@ -654,6 +655,7 @@ pub mod live {
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeForceSync(
             _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, _manual: jboolean
         ) {
+            crate::invalidate_tracked_board_rust();
             if let Some(s) = session(session_id) {
                 if let Ok(mut pipeline) = s.lock() {
                     pipeline.scheduler.request_force_sync();
@@ -685,6 +687,7 @@ pub mod live {
             let ticket = {
                 let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 let forced = force || pipeline.scheduler.force_sync;
+                if forced { crate::invalidate_tracked_board_rust(); }
                 let disputed = pipeline.state.snapshot.disputed_since_ms > 0;
                 let ticket = pipeline.state.begin_frame(frame_sequence as u64, timestamp_ms as u64, forced);
                 if let Some(ticket) = ticket {
@@ -7440,6 +7443,13 @@ static TRACKED_BOARD_GEOMETRY: OnceLock<Mutex<Option<TrackedBoardGeometry>>> = O
 /// Shared predictive locator used by both the live scan path and the standalone JNI locator.
 /// Every cache hit is validated against the newest frame; failed validation always triggers
 /// the full multiscale detector before any geometry is returned.
+fn invalidate_tracked_board_rust() {
+    if let Some(cache) = TRACKED_BOARD_GEOMETRY.get() {
+        let mut cached = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cached = None;
+    }
+}
+
 fn locate_board_tracked_rust(
     pixels: &[i32], width: usize, height: usize
 ) -> Option<(usize, usize, usize, f32)> {
