@@ -24,7 +24,8 @@ import kotlin.math.min
 
 /**
  * Full-screen transparent overlay that draws:
- * - Stockfish arrows (!! glowing cyan, ★ lime, ✓ emerald, red premove)
+ * - Primary recommendation in green; alternative engine lines in yellow; premoves in red
+ * - Animated yellow move-quality arrow and label for the player's latest move
  * - Promotion piece callout badges (=Q / =N / =R / =B)
  * - Adaptive EvalBar (vertical when margin >= 22dp, sleek horizontal when board is full-width)
  *
