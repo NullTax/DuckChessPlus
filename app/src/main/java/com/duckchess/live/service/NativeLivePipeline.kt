@@ -1,6 +1,13 @@
 package com.duckchess.live.service
 
+import org.json.JSONArray
 import org.json.JSONObject
+import com.duckchess.live.model.EngineLine
+import com.duckchess.live.model.EvalScore
+import com.duckchess.live.model.EvalType
+import com.duckchess.live.model.MoveCategory
+import com.duckchess.live.model.MoveQualityFeedback
+import com.duckchess.live.model.MoveSuggestion
 
 internal data class NativeLiveFrameResult(
     val status: String, val generation: Long, val frameSequence: Long,
@@ -138,6 +145,83 @@ internal object NativeLivePipeline {
           catch (_: RuntimeException) { null }
     }
 
+    /** Engine-line interpretation and move-quality classification live in Rust. */
+    fun classifyEngineLines(
+        fen: String, lines: List<EngineLine>, maxSuggestions: Int
+    ): List<MoveSuggestion>? {
+        if (!loaded || fen.isBlank() || lines.isEmpty()) return null
+        return try {
+            val payload = JSONArray()
+            lines.take(24).forEachIndexed { index, line ->
+                val item = JSONObject()
+                    .put("rank", line.rank.takeIf { it > 0 } ?: index + 1)
+                    .put("move", line.move)
+                    .put("san", line.san)
+                    .put("depth", line.depth)
+                    .put("score_type", line.evaluation?.type?.name)
+                    .put("score_value", line.evaluation?.value)
+                val pv = JSONArray()
+                line.pv.take(64).forEach(pv::put)
+                item.put("pv", pv)
+                payload.put(item)
+            }
+            val raw = nativeClassifyEngineLines(fen, payload.toString(), maxSuggestions.coerceIn(1, 6))
+                ?: return null
+            val array = JSONObject(raw).optJSONArray("suggestions") ?: return emptyList()
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                val type = when (item.optString("evaluation_type")) {
+                    "MATE" -> EvalType.MATE
+                    "CP" -> EvalType.CP
+                    else -> null
+                }
+                val score = type?.let {
+                    EvalScore(it, item.optInt("evaluation_value"))
+                }
+                MoveSuggestion(
+                    move = item.optString("move"),
+                    san = item.optString("san"),
+                    category = MoveCategory.fromWireName(item.optString("category")),
+                    evaluation = score,
+                    depth = item.optInt("depth"),
+                    lossCp = item.optInt("loss_cp"),
+                    reason = item.optString("reason").takeIf { value -> value.isNotBlank() && value != "null" }
+                )
+            }.filter { it.move.length in 4..5 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun classifyPlayedMoveQuality(
+        fenBefore: String,
+        move: String,
+        fenAfter: String,
+        beforeEvaluation: EvalScore,
+        afterEvaluation: EvalScore,
+        brilliantHint: Boolean,
+        generation: Long
+    ): MoveQualityFeedback? {
+        if (!loaded || fenBefore.isBlank() || fenAfter.isBlank() ||
+            move.length !in 4..5 || generation <= 0L) return null
+        return try {
+            val raw = nativeClassifyPlayedMoveQuality(
+                fenBefore, move, fenAfter,
+                beforeEvaluation.type.name, beforeEvaluation.value,
+                afterEvaluation.type.name, afterEvaluation.value, brilliantHint
+            ) ?: return null
+            val json = JSONObject(raw)
+            MoveQualityFeedback(
+                move = json.optString("move", move),
+                category = MoveCategory.fromWireName(json.optString("category")),
+                lossCp = json.optInt("loss_cp"),
+                generation = generation
+            )
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
     fun acceptsEngineResult(id: Long, request: Long, generation: Long, fen: String): Boolean {
         if (!loaded || request <= 0 || generation <= 0) return false
         return try { nativeAcceptEngineResult(id, request, generation, fen) }
@@ -244,6 +328,14 @@ internal object NativeLivePipeline {
         id: Long, request: Long, generation: Long, fen: String, playerSide: String,
         orientation: String, thinkingLevel: String, moveCount: Int, depth: Int,
         finalResult: Boolean, freshMoves: Array<String>, previousMoves: Array<String>
+    ): String?
+    @JvmStatic private external fun nativeClassifyEngineLines(
+        fen: String, linesJson: String, maxSuggestions: Int
+    ): String?
+    @JvmStatic private external fun nativeClassifyPlayedMoveQuality(
+        fenBefore: String, move: String, fenAfter: String,
+        beforeType: String, beforeValue: Int, afterType: String, afterValue: Int,
+        brilliantHint: Boolean
     ): String?
     @JvmStatic private external fun nativeAcceptEngineResult(
         id: Long, request: Long, generation: Long, fen: String
