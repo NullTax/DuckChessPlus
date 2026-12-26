@@ -227,7 +227,7 @@ pub mod live {
         }
         
         #[cfg(test)]
-        mod tests {
+        mod geometry_tests {
             use super::*;
             #[test]
             fn arrow_geometry_rotates_for_black_orientation() {
