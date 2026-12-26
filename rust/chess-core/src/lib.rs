@@ -10854,6 +10854,8 @@ mod overlay_mask_tests {
         let elbow_x=3*cell+cell/2;
         let elbow_y=2*cell+cell/2;
         assert_eq!(mask[elbow_y*384+elbow_x],1);
+        assert_eq!(mask[(elbow_y+48)*384+elbow_x],1);
+        assert_eq!(mask[elbow_y*384+(elbow_x-18)],1);
         assert!(mask.iter().filter(|&&v|v!=0).count()>0);
         let ordinary=build_overlay_arrow_mask_rust(384,&[12],&[28],&[1],&[0],false).unwrap();
         assert!(ordinary.iter().filter(|&&v|v!=0).count()>0);
