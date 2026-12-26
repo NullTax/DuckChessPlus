@@ -165,6 +165,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 moveQualityFeedback = null
             )
         }
+        mainHandler.post {
+            boardOverlayView?.setMoveQualityFeedback(
+                null, settingsStore.settings.showMoveQualityFeedback
+            )
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
