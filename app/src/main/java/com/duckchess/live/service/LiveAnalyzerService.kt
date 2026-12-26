@@ -214,14 +214,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
         mainHandler.post {
             val snapshot = LiveStateRepository.current
             val analysis = snapshot.analysis
-            val coordinates = analysis?.let {
+            val suggestions = analysis?.suggestions.orEmpty()
+            val moves = suggestions.map { it.move }.toTypedArray()
+            val categories = arrowMaskCategories(suggestions)
+            val maskOnlyMove = snapshot.moveQualityFeedback?.move
+                ?.takeIf { settings.showMoveQualityFeedback }
+            val coordinates = if (currentBoardGeneration > 0L && snapshot.fen.isNotBlank()) {
                 NativeLivePipeline.arrowCoordinates(
-                    sessionId, currentBoardGeneration, it.fen, currentOrientation == "black",
-                    it.suggestions.map { move -> move.move }.toTypedArray()
+                    sessionId, currentBoardGeneration, snapshot.fen, currentOrientation == "black",
+                    moves, categories, maskOnlyMove,
+                    replaceEmpty = moves.isEmpty() && maskOnlyMove == null
                 )
-            }
+            } else null
             boardOverlayView?.updateDisplay(
-                suggestions = analysis?.suggestions.orEmpty(),
+                suggestions = suggestions,
                 evaluation = analysis?.evaluation,
                 orientation = currentOrientation,
                 showArrows = settings.showOverlayArrows,
@@ -633,11 +639,28 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     boardNormRect = rect
                 )
             }
+            val retainedSuggestions = if (result.boardChanged) {
+                emptyList()
+            } else previousSnapshot.analysis?.suggestions.orEmpty()
+            val retainedMoves = retainedSuggestions.map { it.move }.toTypedArray()
+            val retainedCategories = arrowMaskCategories(retainedSuggestions)
+            val feedbackForMask = if (userMadeMove) null else previousSnapshot.moveQualityFeedback?.move
+                ?.takeIf { qualitySettings.showMoveQualityFeedback }
+            NativeLivePipeline.arrowCoordinates(
+                sessionId, result.generation, result.fen, currentOrientation == "black",
+                retainedMoves, retainedCategories, feedbackForMask,
+                replaceEmpty = retainedMoves.isEmpty() && feedbackForMask == null
+            )
+
             mainHandler.post {
                 boardOverlayView?.setBoardNormRect(rect)
                 if (userMadeMove) {
                     boardOverlayView?.setMoveQualityFeedback(
                         null, settingsStore.settings.showMoveQualityFeedback
+                    )
+                } else {
+                    boardOverlayView?.setMoveQualityFeedback(
+                        previousSnapshot.moveQualityFeedback, settingsStore.settings.showMoveQualityFeedback
                     )
                 }
             }
@@ -663,6 +686,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
         mainHandler.post { floatingHudView?.render(LiveStateRepository.current) }
     }
+
+    private fun arrowMaskCategories(suggestions: List<MoveSuggestion>): IntArray =
+        IntArray(suggestions.size) { index ->
+            when (suggestions[index].category) {
+                MoveCategory.BRILLIANT -> 0
+                MoveCategory.PREMOVE -> 3
+                else -> 1
+            }
+        }
 
     private fun runEngineForCurrentPosition(fen: String, boardGeneration: Long) {
         if (!alive || fen.isBlank() || boardGeneration <= 0L) return
@@ -729,9 +761,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
         ) 1 else 6
         val suggestions = publication.selectedMoves.take(maxVisibleLines)
             .mapNotNull { availableSuggestions[it] }
+        val candidateMoves = suggestions.map { it.move }.toTypedArray()
+        val candidateCategories = arrowMaskCategories(suggestions)
+        val feedbackForMask = (newMoveQualityFeedback ?: repositorySnapshot.moveQualityFeedback)
+            ?.move?.takeIf { settings.showMoveQualityFeedback }
         val nativeCoordinates = NativeLivePipeline.arrowCoordinates(
             sessionId, generation, fen, currentOrientation == "black",
-            suggestions.map { it.move }.toTypedArray()
+            candidateMoves, candidateCategories, feedbackForMask,
+            replaceEmpty = candidateMoves.isEmpty() && feedbackForMask == null
         ) ?: FloatArray(0)
         val visibleSnapshot = snapshot.copy(
             bestMove = if (publication.isPlayerTurn) suggestions.firstOrNull()?.move ?: snapshot.bestMove
