@@ -11304,8 +11304,8 @@ fn build_overlay_arrow_mask_rust(
             overlay_mask_circle(&mut mask,board_size,x2+cell*0.21+badge_shift,y2-cell*0.21,radius+2.5);
         } else if quality_label {
             // Match the rectangular quality-label pill rendered near the move destination.
-            let pill_width=cell*1.68;
-            let pill_height=cell*0.50;
+            let pill_width=cell*1.32;
+            let pill_height=cell*0.44;
             let mut pill_left=x2+cell*0.12;
             if pill_left+pill_width>board_size as f32 {
                 pill_left=x2-pill_width-cell*0.12;
@@ -11391,8 +11391,8 @@ mod overlay_mask_tests {
     fn move_quality_arrow_mask_covers_rectangular_feedback_label() {
         let mask=build_overlay_arrow_mask_rust(384,&[27],&[42],&[0],&[2],false).unwrap();
         let (cx,cy)=overlay_mask_square_center(42,384,false);
-        let label_center_x=(cx+48.0*0.12+48.0*0.84) as usize;
-        let label_center_y=(cy-48.0*0.13-48.0*0.25) as usize;
+        let label_center_x=(cx+48.0*0.12+48.0*0.66) as usize;
+        let label_center_y=(cy-48.0*0.13-48.0*0.22) as usize;
         assert_eq!(mask[label_center_y*384+label_center_x],1);
         assert!(mask.iter().filter(|&&v|v!=0).count()<384*384/4);
     }
