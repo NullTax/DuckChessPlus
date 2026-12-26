@@ -20,26 +20,71 @@
 ## v4.0
 
 ### New
-- **Major Rust live-core rewrite:** expands the native Rust core and JNI integration for performance-critical live analysis, recognition-state handling, and engine-result coordination.
-- **Vision 4.0 performance overhaul:** fast Rust board localization and direct cropping, predictive board tracking, bounded square-recognition caching, periodic full-recognition refreshes, batched CNN inference, and reusable capture/JNI/image/overlay buffers.
-- **Rust-owned live engine scheduling:** unified Stockfish scheduling, position deduplication, latest-board-generation prioritization, cancellation of obsolete searches, and stale-result rejection.
-- **Stockfish 19 Full/Lite and thinking profiles:** Fast, Balanced, Maximum, and Ultra remain available, with Maximum and Ultra configured for continuous live searching.
+
+- **Unified Rust live-analysis core:** expanded the native Rust core from selected chess/vision helpers into the central live-analysis coordinator, connected to Android through JNI.
+- **Rust-owned live pipeline:** added native ownership of board observations, position reconciliation, recognition recovery, move matching, verification generations, engine scheduling/results, arrow publication, and Auto Play authorization.
+- **Native live vision and state orchestration:** brought capture-driven board processing, trusted-position state, recovery decisions, and live publication policies into the Rust pipeline.
+- **Predictive board tracking:** added Rust-side board-geometry tracking and per-square recovery planning so ordinary frames can reuse the tracked board instead of repeatedly running full-screen localization.
+- **ChessTal-RS secondary recognition:** integrated the CNN-based recognizer and its image processing, board finding, grid slicing, and FEN support into the unified Rust crate. The embedded model is provisioned and verified during the build.
+- **DuckFusion evidence validation:** combined primary Vision 4.0 recognition with ChessTal per-square class probability and top-two margin, including orientation normalization and arrow-obscured-square handling.
+- **Fast provisional screen reads:** added an immediate legal-read path for clean, unambiguous board changes, with background verification kept separate from the live capture path.
+- **Optional Wireless Debugging mode:** added a dedicated Android Wireless Debugging setup and connection flow, including pairing assistance, device-local discovery, and a Rust-backed ADB/TLS bridge.
+- **Rust live-state and idle controller:** added native board-presence, Unclear Protection, deep-idle scheduling, overlay revision, and live-diagnostics state policies.
+- **Native theme learning support:** added a built-in and learned theme bank for board and piece appearance adaptation.
+- **Expanded live diagnostics:** added stage-level timing and counters for capture, frame copies, localization, recognition, verification, engine startup/results, dropped frames, and overlay publication.
 
 ### Changes
-- Moves performance-sensitive live pipeline decisions into Rust while retaining Kotlin for Android platform integration, lifecycle, process I/O, HUD/UI, Accessibility dispatch, and rendering.
-- Keeps the Rust implementation in `rust/chess-core/src/lib.rs` using inline modules.
-- Adds bounded cache and buffer policies, periodic full localization/CNN passes, and native performance diagnostics.
-- Preserves existing Stockfish engine choices, strength settings, and resource profiles while optimizing the live vision pipeline.
+
+- **Rust becomes the decision-making owner:** live board acceptance, generation ordering, engine invalidation, arrow snapshots, and Auto Play tap authorization are decided in Rust. Kotlin remains the Android adapter for MediaProjection, lifecycle, process I/O, Accessibility dispatch, HUD/UI, and drawing.
+- **Single Rust source layout:** consolidated Rust implementation into `rust/chess-core/src/lib.rs` with inline modules, removing the separate live Rust source files and keeping the native crate organized internally.
+- **Capture cadence and geometry:** moved in-app capture-interval decisions and overlay-arrow coordinate calculation into Rust while preserving Android-side capture and rendering.
+- **Engine scheduling:** unified live search requests, deduplicated repeated positions, prioritized the newest board generation, and canceled obsolete searches rather than allowing stale work to accumulate.
+- **Engine result publication:** moved acceptance and stale-result decisions into Rust; Kotlin receives the accepted result and transports it to the HUD/overlay without duplicating the policy.
+- **Session isolation:** gave independent vision sessions their own persistent Rust motion-tracking state and reset/released that state at the correct service or activity lifecycle boundaries.
+- **Vision evidence policy:** applied independent same-frame recognition evidence across opening sync, mid-game sync, force sync, alternate-orientation recovery, live moves, and in-app chess synchronization.
+- **Three-frame trusted sync:** made changed-position synchronization use distinct fresh captures and evidence checks, while retaining the trusted position when a candidate is uncertain or rejected.
+- **Fast clean-read path:** allowed clean, legal, single-ply observations to reconcile immediately while retaining the confirmed baseline for uncertain observations and rapid move chains.
+- **Background verification:** moved expensive secondary checks away from the live capture path and ran them against immutable snapshots. Newer requests supersede older verification work.
+- **Auto Play execution boundary:** Rust validates the active board generation and move ticket before each tap; Accessibility remains a dispatcher rather than a source of chess-position truth.
+- **Wireless Debugging controls:** added a separate debugging mode with pairing and connection phases, secure key persistence, local-address discovery, manual port fallbacks, bounded retries, automatic reconnect supervision, and clearer recovery/status reporting.
+- **Deep-idle behavior:** introduced adaptive capture pacing, lightweight board-presence probes, bounded occlusion handling, and wake signals when Android window state changes.
+- **Unclear Protection lifecycle:** connected the setting to a Rust verification controller with board-presence gating, confidence-aware full-board checks, timeout/cooldown handling, and trusted-position agreement before rearming.
+- **Stockfish recovery:** strengthened native Full startup/retry supervision, latest-position prioritization, serialized UCI command handling, fallback reporting, and recovery diagnostics without changing the established thinking-level choices.
+- **Memory management:** added explicit bounds for reusable frame, JNI, image, overlay, and recognition-cache storage; idle paths release large buffers when they are no longer needed.
+- **Overlay publication:** introduced revision/generation-aware arrow snapshots and stable capture-to-view geometry, keeping the renderer focused on drawing the latest accepted state.
+- **Build integration:** consolidated native model provisioning and verification into the Rust build, and updated Android CI setup and native-library checks.
 
 ### Fixes
-- Adds generation-aware protection so older verification and engine results cannot overwrite newer board states or revive stale suggestions.
-- Improves recognition recovery and validation while protecting the latest trusted board state from temporary uncertainty.
-- Adds bounds and input validation around reusable native and capture buffers.
+
+- **Out-of-order verification protection:** an older background verification result cannot overwrite a newer board, apply stale corrections, or restore obsolete engine suggestions.
+- **Stale engine-result protection:** newer board generations invalidate searches and results from superseded positions; UI publication is guarded against concurrent board advances.
+- **Rapid-move reconciliation:** improved handling of consecutive moves, captures, castling, promotions, premoves, and multi-ply visual transitions without letting an older observation roll back a newer state.
+- **Trusted-board preservation:** rejected or uncertain frames no longer replace the last trusted position or feed an unverified position to Stockfish.
+- **Arrow-mask correctness:** squares obscured by suggestion arrows are excluded from secondary-recognizer agreement unless independently supported by clean visual evidence.
+- **Orientation consistency:** corrected and tested board-index mapping and secondary-recognition normalization for both White and Black orientations.
+- **Force Sync recovery:** fixed recovery and confirmation paths so manual sync can obtain fresh frames, retain the prior trusted game on failure, and avoid stale confirmation counts.
+- **Board-location recovery:** improved fallback behavior after native locator misses and added periodic geometry relocation to recover from scrolling or board movement.
+- **Capture recovery:** added bounded fresh-frame and capture-surface recovery for stalled or missing frames, with safeguards against repeated retries.
+- **Recognition-cache safety:** invalidated cached evidence when theme prototypes or model inputs change; rejected invalid confidence values and bounded cache retention.
+- **Auto Play safety:** restricted execution to explicitly identified bot games, canceled pending actions when the board/session changes or the feature stops, and required a current Rust authorization ticket before dispatch.
+- **Wireless Debugging reliability:** serialized helper launches, replaced stale helpers safely, bounded discovery/retry behavior, hardened pairing/key handling, and corrected connection-state recovery.
+- **Deep-idle and occlusion recovery:** prevented stale arrows or unclear-state activation when the board is absent or covered, and ensured capture probing resumes when fresh frames or relevant window changes arrive.
+- **Overlay and HUD correctness:** fixed invisible or stale floating arrows, restored retained arrows when the overlay returns, preserved manual HUD placement during dragging, and corrected capture-to-overlay coordinate mapping.
+- **Native build and CI issues:** fixed Rust/JNI imports and compile errors, Kotlin/JNI bridge mismatches, native packaging checks, Android SDK setup warnings, and compiler warnings identified during build troubleshooting.
 
 ### Improvements
-- Reduces repeated work and allocation across capture conversion, JNI transfer, localization, image preparation, CNN classification, and overlay cleanup.
-- Improves live board tracking and responsiveness while retaining periodic full scans to guard against tracking or cache drift.
-- Avoids unnecessary overlay redraws and keeps suggestion updates aligned with the newest accepted board generation.
+
+- **Vision 4.0 throughput:** added direct cropping from the located board, predictive tracking, bounded square-result caching, periodic full localization and full CNN passes, and batched inference for cache misses.
+- **Reduced per-frame allocation:** reused MediaProjection pixel buffers, JNI frame buffers, image-processing scratch space, and overlay-mask/inpainting buffers, with explicit memory caps.
+- **Lower repeated recognition work:** reused trusted unchanged-square observations and skipped repeated classification of identical rejected pixels while retaining periodic full recognition to detect drift.
+- **Faster live updates:** reduced unnecessary full-screen work and repeated image conversion while keeping live capture updates responsive.
+- **Stable arrows:** avoided unnecessary redraws when arrow geometry is unchanged, retained valid suggestions through temporary uncertainty, and tied publication to the newest accepted board generation.
+- **Responsive verification:** background verification no longer acts as a gate for clean live updates; pending verification is coalesced toward the newest frame.
+- **Better observability:** exposed stage-specific timing, cache hits/misses/evictions, board-tracking refreshes, frame-copy latency, dropped-frame counts, and engine recovery/result timing.
+- **Deep-idle efficiency:** uses lightweight probes while the board is absent or occluded and releases large vision buffers and an idle native Stockfish process after sustained inactivity, without changing the configured engine strength.
+- **Safer resource use:** applies bounded retries, cache sizes, buffer capacities, and recovery intervals to avoid unbounded background work.
+- **Regression coverage:** expanded Rust and Android tests for board tracking, recognition confidence, generation ordering, sync consensus, orientation mapping, capture pacing, Auto Play authorization, overlay geometry, and recovery behavior.
+- **Preserved engine configuration:** Stockfish 19 Lite/Full selection, Fast/Balanced/Maximum/Ultra modes, Elo control, and the established native/WASM resource profiles remain part of the app; the v4.0 vision and orchestration work is not intended to weaken engine strength.
 
 ## v3.13
 
