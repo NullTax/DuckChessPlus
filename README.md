@@ -9,13 +9,38 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v4.0-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v4.1-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v4.1
+
+### New
+
+- **Adaptive Piece Rendering (APR):** added a secondary-recognizer-only adaptive contrast pass for uncertain ChessTal square crops. APR transforms bounded grayscale tile copies, never draws synthetic piece glyphs, never changes the captured source frame, and is not part of primary Live Vision.
+- **Versioned Visual Caching (V-Caching):** added explicit board-geometry, model, and preprocessing versions to cached square classifications, plus sampled visual fingerprints as a fast rejection filter before exact pixel verification.
+
+### Changes
+
+- Replaced the process-wide JNI capture buffer with reusable per-session capture storage and released its lock immediately after native vision processing.
+- Moved reusable Live Vision scan scratch and square-cache state into per-session workspaces to avoid cross-session contention.
+- Updated square-cache eviction to least-recently-used ordering while retaining the existing 2 MiB cache budget and periodic full-recognition scans.
+- Limited APR to at most 16 uncertain secondary square crops per scan and reused its enhancement buffers between scans.
+
+### Fixes
+
+- A board-size, board-position, extraction-mode, model-version, or preprocessing-version change now invalidates cached square results before reuse.
+- A matching sampled fingerprint is never treated as proof of visual equality; exact pixel bytes remain the final cache-hit check.
+- APR keeps the original classification whenever the transformed crop does not produce a sufficiently strong confidence and margin improvement.
+
+### Improvements
+
+- Added diagnostics for fingerprint rejects, exact cache checks, geometry invalidations, capture/workspace lock wait, and APR candidates, accepted results, fallbacks, and processing time.
+- Kept primary Live Vision on original captured pixels; APR is isolated to the separate ChessTal secondary scanning bridge.
 
 ## v4.0
 
