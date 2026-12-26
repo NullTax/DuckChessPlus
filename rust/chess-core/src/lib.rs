@@ -621,13 +621,19 @@ pub mod live {
                 let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 pipeline.arrows.current_arrow_context()
             };
-            let observation = super::vision::scan_frame(
+            let (observation, scan_failure) = match super::vision::scan_frame(
                 &argb, width as usize, height as usize, &overlay_arrows, overlay_orientation_black
-            );
+            ) {
+                Ok(observation) => (Some(observation), None),
+                Err(reason) => (None, Some(reason)),
+            };
             let decision = {
                 let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 pipeline.observe_verification(frame_sequence as u64, observation.as_ref());
-                let decision = pipeline.state.apply_observation(ticket, observation);
+                let mut decision = pipeline.state.apply_observation(ticket, observation);
+                if let Some(reason) = scan_failure {
+                    decision.diagnostics = format!("{} scanFailure={}", decision.diagnostics, reason);
+                }
                 pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
                 if decision.status == "ACCEPTED_SYNC" || decision.status == "ACCEPTED_MOVE" {
                     pipeline.invalidate_after_board_change();
@@ -1407,7 +1413,10 @@ pub mod live {
                 }
         
                 if self.snapshot.position.is_none() {
-                    if obs.overall_confidence < 0.88 || !position_is_plausible(&obs.board) {
+                    // A single plausible, readable full-board observation can initialize
+                    // live state. Background verification observes it afterward; it is not
+                    // a prerequisite for publishing the first board generation.
+                    if obs.overall_confidence < 0.82 || !position_is_plausible(&obs.board) {
                         self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
                         let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
                         return self.decision("DISPUTED", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
@@ -1467,7 +1476,12 @@ pub mod live {
                     return self.decision("DISPUTED", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
                 }
                 let min_conf = changed.iter().map(|sq| obs.square_confidences[*sq]).fold(1.0f32, f32::min);
-                if !min_conf.is_finite() || min_conf < 0.93 {
+                let min_margin = changed.iter().map(|sq| obs.square_margins[*sq]).fold(1.0f32, f32::min);
+                // Legal-continuation matching below is the main identity guard. Requiring
+                // 0.93 CNN probability on every changed square rejected too many real moves;
+                // retain a meaningful confidence + top-two margin floor instead.
+                if !min_conf.is_finite() || min_conf < 0.76 ||
+                    !min_margin.is_finite() || min_margin < 0.06 {
                     self.snapshot.disputed_squares = changed.clone();
                     let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
                     return self.decision("LOW_CHANGED_SQUARE_CONFIDENCE", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
@@ -1607,6 +1621,66 @@ pub mod live {
                 let (sync, _) = owner.note_dispute(1_050);
                 assert!(sync);
                 assert!(owner.snapshot.position.is_none());
+            }
+
+            #[test]
+            fn one_confident_legal_observation_publishes_initial_board_immediately() {
+                let position = Position::parse(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                ).unwrap();
+                let mut owner = StateOwner::default();
+                let ticket = owner.begin_frame(1, 100, false).unwrap();
+                let observation = super::super::vision::VisionObservation {
+                    board: position.board,
+                    square_confidences: [0.84; 64],
+                    square_margins: [0.12; 64],
+                    overall_confidence: 0.84,
+                    grid_score: 1.0,
+                    orientation: "white".into(),
+                    left: 10, top: 10, size: 640,
+                };
+                let decision = owner.apply_observation(ticket, Some(observation));
+                assert_eq!(decision.status, "ACCEPTED_SYNC");
+                assert_eq!(decision.generation, 1);
+            }
+
+            #[test]
+            fn legal_move_is_not_rejected_only_for_sub_093_square_probability() {
+                let start = Position::parse(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                ).unwrap();
+                let moved = start.apply_uci("e2e4").unwrap();
+                let mut owner = StateOwner::default();
+                let first = owner.begin_frame(1, 100, false).unwrap();
+                let initial = super::super::vision::VisionObservation {
+                    board: start.board,
+                    square_confidences: [0.95; 64],
+                    square_margins: [0.20; 64],
+                    overall_confidence: 0.95,
+                    grid_score: 1.0,
+                    orientation: "white".into(),
+                    left: 10, top: 10, size: 640,
+                };
+                assert_eq!(owner.apply_observation(first, Some(initial)).status, "ACCEPTED_SYNC");
+                let second = owner.begin_frame(2, 200, false).unwrap();
+                let mut confidences = [0.95; 64];
+                let mut margins = [0.20; 64];
+                confidences[12] = 0.78;
+                confidences[28] = 0.78;
+                margins[12] = 0.08;
+                margins[28] = 0.08;
+                let observation = super::super::vision::VisionObservation {
+                    board: moved.board,
+                    square_confidences: confidences,
+                    square_margins: margins,
+                    overall_confidence: 0.90,
+                    grid_score: 1.0,
+                    orientation: "white".into(),
+                    left: 10, top: 10, size: 640,
+                };
+                let decision = owner.apply_observation(second, Some(observation));
+                assert_eq!(decision.status, "ACCEPTED_MOVE");
+                assert_eq!(decision.moves, vec!["e2e4"]);
             }
         }
         
@@ -2154,10 +2228,11 @@ pub mod live {
             height: usize,
             overlay_arrows: &[Arrow],
             overlay_orientation_black: bool,
-        ) -> Option<VisionObservation> {
+        ) -> Result<VisionObservation, &'static str> {
             if width < 160 || height < 160 || width > 4096 || height > 4096 ||
-                width.checked_mul(height)? != argb.len() || argb.len() > 16_000_000 { return None; }
-            let mut rgba = Vec::with_capacity(argb.len().checked_mul(4)?);
+                width.checked_mul(height).ok_or("frame_size_overflow")? != argb.len() || argb.len() > 16_000_000 { return Err("invalid_frame_dimensions"); }
+            let rgba_capacity = argb.len().checked_mul(4).ok_or("rgba_size_overflow")?;
+            let mut rgba = Vec::with_capacity(rgba_capacity);
             for px in argb {
                 let v = *px as u32;
                 rgba.push(((v >> 16) & 0xff) as u8);
@@ -2165,16 +2240,16 @@ pub mod live {
                 rgba.push((v & 0xff) as u8);
                 rgba.push(((v >> 24) & 0xff) as u8);
             }
-            let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width as u32, height as u32, rgba)?;
+            let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width as u32, height as u32, rgba).ok_or("rgba_buffer_invalid")?;
             let dynamic = DynamicImage::ImageRgba8(image);
             let mut sliced = slice_board(&Image::from_dynamic(&dynamic));
-            if sliced.squares.len() != 64 { return None; }
+            if sliced.squares.len() != 64 { return Err("board_slicing_failed"); }
             erase_overlay_mask_from_squares(&mut sliced.squares, overlay_arrows, overlay_orientation_black);
         
-            let engine = recognizer()?;
-            let model = engine.lock().ok()?;
-            let classified = model.classify_board_with_confidence(&sliced.squares).ok()?;
-            if classified.len() != 64 { return None; }
+            let engine = recognizer().ok_or("recognizer_unavailable")?;
+            let model = engine.lock().map_err(|_| "recognizer_lock_poisoned")?;
+            let classified = model.classify_board_with_confidence(&sliced.squares).map_err(|_| "piece_classifier_failed")?;
+            if classified.len() != 64 { return Err("classifier_returned_wrong_square_count"); }
         
             // The CNN labels are in screen row-major order. Infer which army occupies the
             // lower ranks before converting to canonical a1..h8 square indexing.
@@ -2209,25 +2284,25 @@ pub mod live {
                 let internal = rank * 8 + file;
                 let (piece, confidence, margin) = classified[screen_index];
                 let piece = piece.unwrap_or('.');
-                if !b".PNBRQKpnbrqk".contains(&(piece as u8)) { return None; }
+                if !b".PNBRQKpnbrqk".contains(&(piece as u8)) { return Err("invalid_piece_label"); }
                 board[internal] = piece as u8;
                 if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) ||
-                    !margin.is_finite() || !(0.0..=1.0).contains(&margin) { return None; }
+                    !margin.is_finite() || !(0.0..=1.0).contains(&margin) { return Err("invalid_piece_confidence"); }
                 confidences[internal] = confidence;
                 margins[internal] = margin;
                 confidence_sum += confidence;
             }
-            if !crate::plausible_position(&board) { return None; }
+            if !crate::plausible_position(&board) { return Err("implausible_recognized_board"); }
         
-            let top = *sliced.grid.0.first()? as i32;
-            let bottom = *sliced.grid.0.last()? as i32;
-            let left = *sliced.grid.1.first()? as i32;
-            let right = *sliced.grid.1.last()? as i32;
+            let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
+            let bottom = *sliced.grid.0.last().ok_or("missing_horizontal_grid")? as i32;
+            let left = *sliced.grid.1.first().ok_or("missing_vertical_grid")? as i32;
+            let right = *sliced.grid.1.last().ok_or("missing_vertical_grid")? as i32;
             let size = (right - left).min(bottom - top);
             if left < 0 || top < 0 || size < 120 || left + size > width as i32 ||
-                top + size > height as i32 { return None; }
+                top + size > height as i32 { return Err("invalid_board_bounds"); }
         
-            Some(VisionObservation {
+            Ok(VisionObservation {
                 board,
                 square_confidences: confidences,
                 square_margins: margins,
@@ -2246,7 +2321,7 @@ pub mod live {
         
             #[test]
             fn dimensions_are_checked_before_allocating() {
-                assert!(scan_frame(&[], 100, 100, &[], false).is_none());
+                assert!(scan_frame(&[], 100, 100, &[], false).is_err());
                 assert!(scan_frame(&[0; 10], 160, 160, &[], false).is_none());
             }
         
