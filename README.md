@@ -21,7 +21,7 @@
 
 ### New
 
-- **Rust-native move-quality classification:** moved engine-candidate evaluation, Brilliant-satisfaction checks, and played-move grading into `rust/chess-core/src/lib.rs`. Kotlin now transports engine lines and renders Rust's classifications.
+- **Rust-native move-quality classification:** moved engine-candidate evaluation, Brilliant-sacrifice checks, and played-move grading into `rust/chess-core/src/lib.rs`. Kotlin now transports engine lines and renders Rust's classifications.
 - **Full move-quality feedback set:** added Best, Excellent, Good, Inaccuracy, Mistake, Blunder, and Brilliant result categories for the player's completed move.
 - **Move Quality Feedback setting:** added a persistent ON/OFF control. Turning feedback off hides its presentation without disabling Stockfish analysis or candidate arrows.
 
