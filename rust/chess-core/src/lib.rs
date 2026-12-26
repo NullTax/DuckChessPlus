@@ -4389,30 +4389,33 @@ impl PieceRecognizer {
         &self, squares: &[&Image]
     ) -> Result<Vec<(Option<char>, f32, f32)>, RecognizerError> {
         if squares.is_empty() { return Ok(Vec::new()); }
-        let mut data = Vec::with_capacity(BATCH * IMG_SIZE * IMG_SIZE);
-        for square in squares { Self::preprocess(square, &mut data); }
-        data.resize(BATCH * IMG_SIZE * IMG_SIZE, 0.0);
-        let input = Tensor::from_shape(&[BATCH, IMG_SIZE, IMG_SIZE, 1], &data)?;
-        let output = self.plan.run(tvec!(input.into_tvalue()))?;
-        let probabilities = output[0].to_plain_array_view::<f32>()?;
         let mut result = Vec::with_capacity(squares.len());
-        for row in probabilities.outer_iter().take(squares.len()) {
-            let (mut best_index, mut best, mut second) = (0usize, f32::NEG_INFINITY, f32::NEG_INFINITY);
-            for (index, score) in row.iter().copied().enumerate() {
-                if !score.is_finite() { continue; }
-                if score > best {
-                    second = best;
-                    best = score;
-                    best_index = index;
-                } else if score > second {
-                    second = score;
+        for chunk in squares.chunks(BATCH) {
+            let mut data = Vec::with_capacity(BATCH * IMG_SIZE * IMG_SIZE);
+            for square in chunk { Self::preprocess(square, &mut data); }
+            data.resize(BATCH * IMG_SIZE * IMG_SIZE, 0.0);
+            let input = Tensor::from_shape(&[BATCH, IMG_SIZE, IMG_SIZE, 1], &data)?;
+            let output = self.plan.run(tvec!(input.into_tvalue()))?;
+            let probabilities = output[0].to_plain_array_view::<f32>()?;
+            for row in probabilities.outer_iter().take(chunk.len()) {
+                let (mut best_index, mut best, mut second) = (0usize, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                for (index, score) in row.iter().copied().enumerate() {
+                    if !score.is_finite() { continue; }
+                    if score > best {
+                        second = best;
+                        best = score;
+                        best_index = index;
+                    } else if score > second {
+                        second = score;
+                    }
                 }
+                if !best.is_finite() || !second.is_finite() {
+                    return Err(RecognizerError("CNN returned fewer than two finite class scores".into()));
+                }
+                let class = self.classes.get(best_index).map(String::as_str).unwrap_or("empty");
+                result.push((class_to_fen(class), best.clamp(0.0, 1.0),
+                    (best - second).clamp(0.0, 1.0)));
             }
-            if !best.is_finite() || !second.is_finite() {
-                return Err(RecognizerError("CNN returned fewer than two finite class scores".into()));
-            }
-            let class = self.classes.get(best_index).map(String::as_str).unwrap_or("empty");
-            result.push((class_to_fen(class), best.clamp(0.0, 1.0), (best - second).clamp(0.0, 1.0)));
         }
         Ok(result)
     }
