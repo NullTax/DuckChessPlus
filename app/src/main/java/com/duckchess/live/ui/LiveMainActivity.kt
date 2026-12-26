@@ -996,7 +996,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         box.addView(makeInfoLabel(
             "ENGINE",
-            "Lite uses the compact Stockfish 19 engine. Select Full to use the packaged Native ARM64 engine in Fast and Balanced too; a downloaded Stockfish 19 Full WASM fallback is used when Native Full is not packaged or cannot run. Maximum and Ultra always request Full. Full PR is an optional ARM64 development build."
+            "Lite uses the compact Stockfish 19 engine. Select Full to use the packaged Native ARM64 engine in Fast and Balanced too. Maximum and Ultra always request Full. If Native Full is unavailable, DuckChess+ reports that instead of silently switching to Lite. Full PR is an optional ARM64 development build."
         ))
         val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
         val nativeFullPackaged = hasNativeArm64 && StockfishEngineAssets.isNativeFullPackaged(this)
