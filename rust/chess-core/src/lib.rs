@@ -1188,24 +1188,50 @@ pub mod live {
         #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeArrowCoordinates(
             mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
-            board_generation: jlong, fen: JString<'_>, orientation_black: jboolean, moves: JObjectArray<'_>
+            board_generation: jlong, fen: JString<'_>, orientation_black: jboolean,
+            moves: JObjectArray<'_>, categories: JIntArray<'_>,
+            mask_only_move: JString<'_>, replace_empty: jboolean
         ) -> jfloatArray {
             let Some(fen) = read_string(&mut env, &fen) else { return std::ptr::null_mut(); };
-            let length = env.get_array_length(&moves).unwrap_or(0).clamp(0, 24);
-            let mut parsed = Vec::with_capacity(length as usize);
+            let length = env.get_array_length(&moves).unwrap_or(-1);
+            if length < 0 || length > 24 || env.get_array_length(&categories).unwrap_or(-1) != length {
+                return std::ptr::null_mut();
+            }
+            let mut category_values = vec![0i32; length as usize];
+            if env.get_int_array_region(&categories, 0, &mut category_values).is_err() ||
+                category_values.iter().any(|value| !(0..=3).contains(value)) {
+                return std::ptr::null_mut();
+            }
+            let mut parsed = Vec::with_capacity(length as usize + 1);
             for index in 0..length {
                 let object = match env.get_object_array_element(&moves, index) { Ok(v) => v, Err(_) => continue };
                 let item = JString::from(object);
                 let Some(text) = read_string(&mut env, &item) else { continue; };
-                if text.len() < 4 { continue; }
+                if !(4..=5).contains(&text.len()) { continue; }
                 let Some(from) = parse_square(&text[0..2]) else { continue; };
                 let Some(to) = parse_square(&text[2..4]) else { continue; };
                 parsed.push(Arrow {
                     from: from as u8, to: to as u8,
-                    category: 1,
+                    category: category_values[index] as u8,
                     promotion: if text.len() >= 5 { text.as_bytes()[4] } else { 0 }
                 });
             }
+            if let Some(text) = read_string(&mut env, &mask_only_move)
+                .filter(|value| (4..=5).contains(&value.len()) && !parsed.iter().any(|arrow| {
+                    parse_square(&value[0..2]).map(|from| from as u8) == Some(arrow.from) &&
+                    parse_square(&value[2..4]).map(|to| to as u8) == Some(arrow.to)
+                })) {
+                if let (Some(from), Some(to)) = (parse_square(&text[0..2]), parse_square(&text[2..4])) {
+                    parsed.push(Arrow {
+                        from: from as u8, to: to as u8,
+                        // The displayed quality arrow has a soft outer glow; request the
+                        // matching wider Rust mask without treating it as a candidate category.
+                        category: 0,
+                        promotion: 0
+                    });
+                }
+            }
+            if parsed.len() > 24 { return std::ptr::null_mut(); }
             let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
             let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
             let current = &pipeline.state.snapshot;
@@ -1213,8 +1239,10 @@ pub mod live {
                 current.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) {
                 return std::ptr::null_mut();
             }
-            let snapshot = pipeline.arrows.publish(board_generation as u64, &fen,
-                orientation_black == JNI_TRUE, &parsed);
+            let snapshot = pipeline.arrows.publish_with_clear(
+                board_generation as u64, &fen, orientation_black == JNI_TRUE,
+                &parsed, replace_empty == JNI_TRUE
+            );
             let coordinates = snapshot.map(|s| s.coordinates).unwrap_or_default();
             let out = match env.new_float_array(coordinates.len() as i32) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
             if env.set_float_array_region(&out, 0, &coordinates).is_err() { return std::ptr::null_mut(); }
