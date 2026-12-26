@@ -52,6 +52,21 @@ internal object NativeEngineStopPolicy {
         searchActive && pendingBestMoves > 0 && activeSearchGeneration >= 0L && activeSearchGeneration != currentGeneration
 }
 
+internal object NativeEngineSelectionPolicy {
+    fun selectedMode(thinkingLevel: String, configuredEngineMode: String): String {
+        return if (thinkingLevel == "maximum" || thinkingLevel == "ultra" ||
+            configuredEngineMode == "full") "full" else "lite"
+    }
+
+    fun thinkingLevelLabel(thinkingLevel: String): String = when (thinkingLevel) {
+        "fast" -> "Fast"
+        "balanced" -> "Balanced"
+        "maximum" -> "Maximum"
+        "ultra" -> "Ultra"
+        else -> "Analysis"
+    }
+}
+
 /**
  * Stockfish native ARM64 Universal UCI executable launched from app-private storage or nativeLibraryDir.
  * If native execution is unavailable or fails, analysis falls back to the Stockfish.js WebView engine
@@ -198,11 +213,7 @@ class StockfishUciEngine(private val context: Context) {
     }
     private fun nativeBackendLabel(profile: Pair<Int, Int>): String {
         val level = SettingsStore.get(context).settings.thinkingLevel
-        val levelLabel = when (level) {
-            "ultra" -> "Ultra"
-            "maximum" -> "Maximum"
-            else -> "Analysis"
-        }
+        val levelLabel = NativeEngineSelectionPolicy.thinkingLevelLabel(level)
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val thermalLimited = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
@@ -319,13 +330,11 @@ class StockfishUciEngine(private val context: Context) {
         }
         val currentSettings = SettingsStore.get(context).settings
         val thinkingLevel = currentSettings.thinkingLevel
-        // Maximum and Ultra are full-strength modes. They use the selected native Full build
-        // on ARM64 even when the saved lightweight preference is Lite.
-        val selectedMode = if (thinkingLevel == "maximum" || thinkingLevel == "ultra") {
-            "full"
-        } else {
-            currentSettings.engineMode
-        }
+        // Full remains explicitly selectable in Fast and Balanced too. Maximum and Ultra
+        // keep their established Full-strength override even when Lite is selected.
+        val selectedMode = NativeEngineSelectionPolicy.selectedMode(
+            thinkingLevel, currentSettings.engineMode
+        )
         val selectedEngineKey = selectedMode + ":" + currentSettings.nativeEngineVersion
         wasmEngine.setPreferFullEngine(selectedMode == "full")
         if (selectedEngineKey != activeEngineMode) {
@@ -410,11 +419,7 @@ class StockfishUciEngine(private val context: Context) {
                 ?: NativeEngineRecoveryPolicy.remainingDelayMs(retryNowMs, nextNativeRetryAtMs)
             " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
         } else ""
-        val levelLabel = when (thinkingLevel) {
-            "ultra" -> "Ultra"
-            "maximum" -> "Maximum"
-            else -> "Analysis"
-        }
+        val levelLabel = NativeEngineSelectionPolicy.thinkingLevelLabel(thinkingLevel)
         // Native Full is authoritative for every Full/Maximum/Ultra selection.
         // Never silently publish Lite/WASM moves when the native process is unavailable.
         if (selectedMode == "full") {
