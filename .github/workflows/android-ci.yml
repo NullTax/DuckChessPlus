@@ -62,10 +62,12 @@ jobs:
           test -s "$KEYSTORE_PATH"
           echo "Signing keystore prepared and validated."
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4.0.4
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: false
+          # Package installation is handled below by the supported Android CLI.
+          packages: ""
 
       - name: Install Rust and Android targets
         shell: bash
