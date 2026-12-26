@@ -2326,6 +2326,7 @@ pub mod live {
 
     pub mod vision {
         use std::sync::{Mutex, OnceLock};
+        use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::Instant;
         
         use crate::chesstal::{Image, PieceRecognizer, slice_board};
