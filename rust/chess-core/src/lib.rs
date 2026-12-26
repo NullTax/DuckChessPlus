@@ -7508,18 +7508,23 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateB
     let (w,h)=(width as usize,height as usize);
     let expected=match w.checked_mul(h) {Some(n) if n<=32_000_000=>n,_=>return std::ptr::null_mut()};
     if (env.get_array_length(&pixels).unwrap_or(-1) as usize) < expected {return std::ptr::null_mut();}
-    // Capture is serialized by the Android vision worker. Reuse the native frame
-    // allocation as well as the Kotlin Bitmap pixel buffer to avoid per-frame Vec churn.
+    // Keep the retained native frame buffer bounded; larger one-off captures use a temporary.
+    const MAX_REUSED_LOCATOR_BYTES: usize = 8 * 1024 * 1024;
     static FRAME_BUFFER: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
     let frame_lock = FRAME_BUFFER.get_or_init(|| Mutex::new(Vec::new()));
-    let result = {
+    let result = if expected.saturating_mul(std::mem::size_of::<i32>()) <= MAX_REUSED_LOCATOR_BYTES {
         let mut raw = frame_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         raw.resize(expected, 0);
         if env.get_int_array_region(&pixels, 0, &mut raw[..expected]).is_err() {
             return std::ptr::null_mut();
         }
-
         locate_board_tracked_rust(&raw[..expected], w, h)
+    } else {
+        let mut raw = vec![0i32; expected];
+        if env.get_int_array_region(&pixels, 0, &mut raw).is_err() {
+            return std::ptr::null_mut();
+        }
+        locate_board_tracked_rust(&raw, w, h)
     };
     let values:Vec<jint>=match result {
         Some((x,y,size,confidence))=>vec![x as jint,y as jint,size as jint,confidence.to_bits() as i32],
