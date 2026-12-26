@@ -178,11 +178,10 @@ class ChessPreviewView @JvmOverloads constructor(
             val endX = tipX - ux * (cell * 0.23f)
             val endY = tipY - uy * (cell * 0.23f)
 
-            val color = when (s.category) {
-                MoveCategory.BRILLIANT -> Color.argb(230, 38, 194, 163)
-                MoveCategory.BEST -> if (idx == 0) Color.argb(230, 217, 255, 72) else Color.argb(215, 91, 207, 106)
-                MoveCategory.GOOD -> Color.argb(210, 91, 207, 106)
-                MoveCategory.PREMOVE -> Color.argb(230, 255, 92, 85)
+            val color = when {
+                s.category == MoveCategory.PREMOVE -> Color.argb(230, 255, 92, 85)
+                idx == 0 -> Color.argb(230, 91, 207, 106)
+                else -> Color.argb(225, 255, 213, 79)
             }
             linePaint.color = color
             linePaint.strokeWidth = max(dp(3f), cell * 0.11f)
