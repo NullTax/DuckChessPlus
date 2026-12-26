@@ -17,6 +17,9 @@ jobs:
     if: inputs.build_release
     runs-on: ubuntu-latest
     steps:
+      - name: Configure Git default branch
+        run: git config --global init.defaultBranch main
+
       - name: Checkout DuckChessPlus main branch
         uses: actions/checkout@v7
         with:
