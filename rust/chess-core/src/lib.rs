@@ -16,6 +16,8 @@ struct VisionPerformance {
     square_cache_fingerprint_rejects: AtomicU64,
     square_cache_exact_checks: AtomicU64,
     square_cache_geometry_invalidations: AtomicU64,
+    last_cache_lookup_us: AtomicU64,
+    last_cnn_us: AtomicU64,
     full_recognition_scans: AtomicU64,
     last_jni_copy_us: AtomicU64,
     last_capture_buffer_wait_us: AtomicU64,
@@ -2658,7 +2660,7 @@ pub mod live {
         pub(super) fn cache_diagnostics() -> String {
             let perf = vision_performance();
             format!(
-                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
+                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
                 perf.board_track_hits.load(Ordering::Relaxed),
                 perf.board_track_full_searches.load(Ordering::Relaxed),
                 perf.square_cache_hits.load(Ordering::Relaxed),
@@ -2666,6 +2668,8 @@ pub mod live {
                 perf.square_cache_fingerprint_rejects.load(Ordering::Relaxed),
                 perf.square_cache_exact_checks.load(Ordering::Relaxed),
                 perf.square_cache_geometry_invalidations.load(Ordering::Relaxed),
+                perf.last_cache_lookup_us.load(Ordering::Relaxed),
+                perf.last_cnn_us.load(Ordering::Relaxed),
                 perf.square_cache_evictions.load(Ordering::Relaxed),
                 perf.square_cache_bytes.load(Ordering::Relaxed) / 1024,
                 perf.full_recognition_scans.load(Ordering::Relaxed),
@@ -2854,6 +2858,7 @@ pub mod live {
             if full_recognition_scan {
                 vision_performance().full_recognition_scans.fetch_add(1, Ordering::Relaxed);
             }
+            let cache_lookup_started = Instant::now();
             let mut classified = [(None, 0.0f32, 0.0f32); 64];
             let mut misses: Vec<(usize, u64)> = Vec::with_capacity(64);
             for index in 0..64 {
@@ -2870,13 +2875,20 @@ pub mod live {
                 misses.push((index, fingerprint));
                 vision_performance().square_cache_misses.fetch_add(1, Ordering::Relaxed);
             }
+            vision_performance().last_cache_lookup_us.store(
+                cache_lookup_started.elapsed().as_micros() as u64, Ordering::Relaxed
+            );
             if !misses.is_empty() {
                 let engine = recognizer().ok_or("recognizer_unavailable")?;
                 let model = engine.lock().map_err(|_| "recognizer_lock_poisoned")?;
                 let uncached_squares: Vec<&Image> = misses.iter()
                     .map(|(index, _)| &scratch.squares[*index]).collect();
+                let cnn_started = Instant::now();
                 let fresh = model.classify_board_refs_with_confidence(&uncached_squares)
                     .map_err(|_| "piece_classifier_failed")?;
+                vision_performance().last_cnn_us.store(
+                    cnn_started.elapsed().as_micros() as u64, Ordering::Relaxed
+                );
                 if fresh.len() != misses.len() { return Err("classifier_returned_wrong_square_count"); }
                 for ((index, fingerprint), result) in misses.into_iter().zip(fresh) {
                     classified[index] = result;
