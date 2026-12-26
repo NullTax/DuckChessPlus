@@ -10707,6 +10707,26 @@ fn overlay_mask_triangle(mask: &mut [u8], size: usize, ax: f32, ay: f32, bx: f32
         }
     }
 }
+fn overlay_mask_quad(
+    mask: &mut [u8], size: usize, x1: f32, y1: f32, x2: f32, y2: f32, half_width: f32
+) {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1.0 || !half_width.is_finite() || half_width <= 0.0 { return; }
+    let nx = -dy / len * half_width;
+    let ny = dx / len * half_width;
+    let ax = x1 + nx;
+    let ay = y1 + ny;
+    let bx = x2 + nx;
+    let by = y2 + ny;
+    let cx = x2 - nx;
+    let cy = y2 - ny;
+    let ex = x1 - nx;
+    let ey = y1 - ny;
+    overlay_mask_triangle(mask, size, ax, ay, bx, by, cx, cy);
+    overlay_mask_triangle(mask, size, ax, ay, cx, cy, ex, ey);
+}
 fn overlay_mask_square_border(mask: &mut [u8], size: usize, visual: usize, cell: f32) {
     let col = visual % 8;
     let row = visual / 8;
@@ -10758,7 +10778,7 @@ fn build_overlay_arrow_mask_rust(
         let sy1=y1+ux*shift;
         let sx2=x2-uy*shift;
         let sy2=y2+ux*shift;
-        let width=match category {0=>0.125,1=>if i==0{0.12}else{0.105},2=>0.10,_=>0.12};
+        let width=match category {0=>0.19,1=>if i==0{0.19}else{0.175},2=>0.17,_=>0.18};
         let back=cell*(0.13+0.04*(dup.min(2) as f32));
         let tipx=sx2-ux*back;
         let tipy=sy2-uy*back;
@@ -10766,12 +10786,12 @@ fn build_overlay_arrow_mask_rust(
         let endy=tipy-uy*cell*0.23;
         if category==0 {
             let glow=3.5f32.max(cell*width*2.1*0.5)+2.0;
-            overlay_mask_capsule(&mut mask,board_size,sx1,sy1,endx,endy,glow);
+            overlay_mask_quad(&mut mask,board_size,sx1,sy1,endx,endy,glow);
         }
         let shaft=1.75f32.max(cell*width*0.5)+2.0;
-        overlay_mask_capsule(&mut mask,board_size,sx1,sy1,endx,endy,shaft);
-        let nx=-uy*cell*0.20;
-        let ny=ux*cell*0.20;
+        overlay_mask_quad(&mut mask,board_size,sx1,sy1,endx,endy,shaft);
+        let nx=-uy*cell*0.25;
+        let ny=ux*cell*0.25;
         overlay_mask_triangle(&mut mask,board_size,tipx,tipy,endx+nx,endy+ny,endx-nx,endy-ny);
         if promotion {
             let badge_shift=if dup>0 {(if dup%2==1{-1.0}else{1.0})*cell*0.045}else{0.0};
