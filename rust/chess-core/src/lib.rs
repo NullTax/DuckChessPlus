@@ -541,6 +541,19 @@ pub mod live {
             }
 
             #[test]
+            fn suggestion_policy_merges_previous_legal_lines_while_new_multipv_arrives() {
+                let position = super::super::position::Position::parse(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                ).unwrap();
+                let fresh = vec!["e2e4".to_owned()];
+                let previous = vec!["d2d4".to_owned(), "g1f3".to_owned(), "c2c4".to_owned()];
+                assert_eq!(
+                    select_suggestions(&position, true, &fresh, &previous, 4),
+                    vec!["e2e4".to_owned(), "d2d4".to_owned(), "g1f3".to_owned(), "c2c4".to_owned()]
+                );
+            }
+
+            #[test]
             fn suggestion_policy_keeps_fresh_legal_order_without_duplicates() {
                 let position = super::super::position::Position::parse(
                     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -1805,9 +1818,21 @@ pub mod live {
                 let Some(best) = best_score else { continue; };
                 let Some(score) = score else { continue; };
                 let loss = if index == 0 { 0 } else { best.saturating_sub(score).max(0).min(100_000) as i32 };
-                if loss > 100 { continue; }
 
-                let mut category = if index == 0 { "best" } else if loss <= 25 { "excellent" } else { "good" };
+                // Candidate arrows show the requested legal MultiPV set even when an
+                // alternative is materially worse; evaluation quality is metadata,
+                // not a reason to silently hide otherwise valid candidate lines.
+                let mut category = if index == 0 {
+                    "best"
+                } else {
+                    match loss {
+                        0..=20 => "excellent",
+                        21..=50 => "good",
+                        51..=100 => "inaccuracy",
+                        101..=200 => "mistake",
+                        _ => "blunder",
+                    }
+                };
                 let mut reason: Option<String> = None;
                 if index == 0 {
                     if let Some(message) = &best_brilliant_reason {
@@ -1985,6 +2010,24 @@ pub mod live {
                 assert_eq!(items[0]["category"], "best");
                 assert_eq!(items[1]["category"], "excellent");
                 assert_eq!(items[2]["category"], "good");
+            }
+
+            #[test]
+            fn all_requested_legal_multipv_lines_survive_large_evaluation_gaps() {
+                let lines = json!([
+                    {"rank":1,"move":"e2e4","san":"e4","score_type":"CP","score_value":30,"depth":16,"pv":["e2e4"]},
+                    {"rank":2,"move":"d2d4","san":"d4","score_type":"CP","score_value":-260,"depth":16,"pv":["d2d4"]},
+                    {"rank":3,"move":"g1f3","san":"Nf3","score_type":"CP","score_value":-430,"depth":16,"pv":["g1f3"]},
+                    {"rank":4,"move":"c2c4","san":"c4","score_type":"CP","score_value":-610,"depth":16,"pv":["c2c4"]},
+                    {"rank":5,"move":"b1c3","san":"Nc3","score_type":"CP","score_value":-840,"depth":16,"pv":["b1c3"]},
+                    {"rank":6,"move":"f2f4","san":"f4","score_type":"CP","score_value":-1200,"depth":16,"pv":["f2f4"]}
+                ]).to_string();
+                let parsed: Value = serde_json::from_str(
+                    &classify_engine_lines_json(START, &lines, 6).unwrap()
+                ).unwrap();
+                assert_eq!(parsed["suggestions"].as_array().unwrap().len(), 6);
+                assert_eq!(parsed["suggestions"][0]["category"], "best");
+                assert_eq!(parsed["suggestions"][5]["category"], "blunder");
             }
 
             #[test]
