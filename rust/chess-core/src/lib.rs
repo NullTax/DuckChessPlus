@@ -1213,10 +1213,10 @@ pub mod live {
             let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
             let state = &pipeline.state.snapshot;
             let text = format!(
-                "captureGen={} boardGen={} latestFrame={} acceptedFrame={} scans={} rejected={} skipped={} verified={} verifierDisagreements={} disputedAgeMs={} syncPending={}",
+                "captureGen={} boardGen={} latestFrame={} acceptedFrame={} scans={} rejected={} skipped={} {} disputedAgeMs={} syncPending={}",
                 state.capture_generation, state.board_generation, state.latest_frame_sequence,
                 state.last_accepted_frame_sequence, state.recognition_frames, state.rejected_frames,
-                pipeline.frame_gate.skipped_frames, pipeline.verified_frames, pipeline.verification_disagreements,
+                pipeline.frame_gate.skipped_frames, pipeline.duck_fusion.diagnostics(),
                 pipeline.watchdog.unresolved_age_ms(state.latest_timestamp_ms),
                 state.sync_pending
             );
@@ -3375,7 +3375,7 @@ pub mod live {
         #[test]
         fn reset_clears_frame_gate_and_duckfusion_state() {
             let mut p = LivePipeline::default();
-            let previous = super::super::position::Position::parse(
+            let previous = super::position::Position::parse(
                 "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
             ).unwrap();
             let accepted = previous.apply_uci("e2e4").unwrap();
@@ -3708,7 +3708,7 @@ mod live_observer_tests {
         fusion.begin(2, 10, accepted, Some(previous.clone()));
         let observed_previous = observation(previous.board);
         assert!(fusion.observe(11, 3, Some(&observed_previous)).is_none());
-        assert!(!fusion.is_pending());
+        assert!(fusion.diagnostics().contains("duckFusionPending=0"));
     }
 }
 
