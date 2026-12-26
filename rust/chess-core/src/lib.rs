@@ -2333,6 +2333,7 @@ pub mod live {
         use std::time::Instant;
         
         use crate::chesstal::{Image, PieceRecognizer, slice_board};
+        use crate::vision_performance;
         use super::arrows::Arrow;
         
         static LIVE_RECOGNIZER: OnceLock<Result<Mutex<PieceRecognizer>, String>> = OnceLock::new();
