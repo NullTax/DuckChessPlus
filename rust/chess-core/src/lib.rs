@@ -1929,11 +1929,11 @@ pub mod live {
                 assert!(is_sacrifice(&Position::parse(fen).unwrap(), "d3h7"));
                 let shallow = json!([
                     {"rank":1,"move":"d3h7","san":"Bxh7+","score_type":"CP","score_value":260,"depth":8,"pv":["d3h7","g8h7"]},
-                    {"rank":2,"move":"e1g1","san":"O-O","score_type":"CP","score_value":30,"depth":8,"pv":["e1g1"]}
+                    {"rank":2,"move":"c3b5","san":"Nb5","score_type":"CP","score_value":30,"depth":8,"pv":["c3b5"]}
                 ]).to_string();
                 let deep = json!([
                     {"rank":1,"move":"d3h7","san":"Bxh7+","score_type":"CP","score_value":260,"depth":14,"pv":["d3h7","g8h7"]},
-                    {"rank":2,"move":"e1g1","san":"O-O","score_type":"CP","score_value":30,"depth":14,"pv":["e1g1"]}
+                    {"rank":2,"move":"c3b5","san":"Nb5","score_type":"CP","score_value":30,"depth":14,"pv":["c3b5"]}
                 ]).to_string();
                 let position = Position::parse(fen).unwrap();
                 let deep_value: Value = serde_json::from_str(&deep).unwrap();
@@ -1941,6 +1941,7 @@ pub mod live {
                 assert_eq!(deep_lines.len(), 2);
                 assert_eq!(score_for_side_to_move(&position, &deep_lines[0]), Some(260));
                 assert_eq!(score_for_side_to_move(&position, &deep_lines[1]), Some(30));
+                assert!(!is_sacrifice(&position, "c3b5"));
                 assert!(classify_best_line(&position, &deep_lines).is_some());
                 assert_eq!(serde_json::from_str::<Value>(&classify_engine_lines_json(fen, &shallow, 6).unwrap()).unwrap()["suggestions"][0]["category"], "best");
                 assert_eq!(serde_json::from_str::<Value>(&classify_engine_lines_json(fen, &deep, 6).unwrap()).unwrap()["suggestions"][0]["category"], "brilliant");
