@@ -36,6 +36,7 @@ class SettingsStore private constructor(context: Context) {
             arrowOpacityPercent = prefs.getInt(KEY_ARROW_OPACITY, 88).coerceIn(20, 100),
             showOverlayArrows = prefs.getBoolean(KEY_SHOW_ARROWS, true),
             showOverlayEvalBar = prefs.getBoolean(KEY_SHOW_EVAL_BAR, true),
+            showMoveQualityFeedback = prefs.getBoolean(KEY_SHOW_MOVE_QUALITY_FEEDBACK, true),
             inAppChessUrl = safeUrl,
             engineMode = prefs.getString(KEY_ENGINE_MODE, "lite")?.takeIf { it == "lite" || it == "full" } ?: "lite",
             nativeEngineVersion = prefs.getString(KEY_NATIVE_ENGINE_VERSION, "stable")?.takeIf { it == "stable" || it == "pr" } ?: "stable",
@@ -61,6 +62,7 @@ class SettingsStore private constructor(context: Context) {
             .putInt(KEY_ARROW_OPACITY, next.arrowOpacityPercent)
             .putBoolean(KEY_SHOW_ARROWS, next.showOverlayArrows)
             .putBoolean(KEY_SHOW_EVAL_BAR, next.showOverlayEvalBar)
+            .putBoolean(KEY_SHOW_MOVE_QUALITY_FEEDBACK, next.showMoveQualityFeedback)
             .putString(KEY_IN_APP_URL, safePersistedUrl)
             .putString(KEY_ENGINE_MODE, next.engineMode)
             .putString(KEY_NATIVE_ENGINE_VERSION, next.nativeEngineVersion)
@@ -93,6 +95,7 @@ class SettingsStore private constructor(context: Context) {
         private const val KEY_ARROW_OPACITY = "display_arrow_opacity"
         private const val KEY_SHOW_ARROWS = "display_show_arrows"
         private const val KEY_SHOW_EVAL_BAR = "display_show_eval_bar"
+        private const val KEY_SHOW_MOVE_QUALITY_FEEDBACK = "display_move_quality_feedback"
         private const val KEY_IN_APP_URL = "in_app_chess_url"
         private const val KEY_ENGINE_MODE = "stockfish_engine_mode"
         private const val KEY_NATIVE_ENGINE_VERSION = "stockfish_native_engine_version"
