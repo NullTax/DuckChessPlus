@@ -1086,12 +1086,23 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             isChecked = cfg.showOverlayEvalBar
             setTextColor(Color.parseColor("#E8EBE2"))
         }
+
+        val moveQualityCb = CheckBox(this).apply {
+            text = "Move Quality Feedback"
+            isChecked = cfg.showMoveQualityFeedback
+            setTextColor(Color.parseColor("#E8EBE2"))
+        }
         box.addView(makeInfoLabel(
             "BOARD DISPLAY",
             "Choose whether suggested-move arrows and the evaluation bar appear on the live chessboard."
         ))
         box.addView(arrowsCb)
         box.addView(evalCb)
+        box.addView(makeInfoLabel(
+            "MOVE QUALITY FEEDBACK",
+            "Show a yellow arrow and animated quality label for your latest move. Feedback stays visible through the opponent's turn and clears when your next move is detected. This setting only hides or shows feedback; it does not disable engine analysis."
+        ))
+        box.addView(moveQualityCb)
 
         val opacityHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1183,6 +1194,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                             moveCount = countOptions[countSpinner.selectedItemPosition].second,
                             showOverlayArrows = arrowsCb.isChecked,
                             showOverlayEvalBar = evalCb.isChecked,
+                            showMoveQualityFeedback = moveQualityCb.isChecked,
                             arrowOpacityPercent = 20 + alphaSeek.progress,
                             engineMode = mode,
                             nativeEngineVersion = nativeVersion,
