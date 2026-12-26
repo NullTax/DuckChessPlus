@@ -498,15 +498,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
             rowBytesNeededLong <= 0L || rowBytesNeededLong > Int.MAX_VALUE) return null
 
         val pixelCount = count.toInt()
-        if (reusableCapturePixels.size != pixelCount) {
-            reusableCapturePixels = IntArray(pixelCount)
+        // Retain at most 8 MiB of packed pixels; unusually large captures use a temporary array.
+        val pixels = if (pixelCount <= (8 * 1024 * 1024) / Int.SIZE_BYTES) {
+            if (reusableCapturePixels.size != pixelCount) {
+                reusableCapturePixels = IntArray(pixelCount)
+            }
+            reusableCapturePixels
+        } else {
+            IntArray(pixelCount)
         }
         val rowBytesNeeded = rowBytesNeededLong.toInt()
         if (reusableCaptureRowBytes.size < rowBytesNeeded) {
             reusableCaptureRowBytes = ByteArray(rowBytesNeeded)
         }
         val rowBytes = reusableCaptureRowBytes
-        val pixels = reusableCapturePixels
         for (y in 0 until height) {
             buffer.position(base + y * rowStride)
             buffer.get(rowBytes, 0, rowBytesNeeded)
