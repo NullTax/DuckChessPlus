@@ -11335,6 +11335,10 @@ mod overlay_mask_tests {
         assert!(mask.iter().filter(|&&v|v!=0).count()>0);
         let ordinary=build_overlay_arrow_mask_rust(384,&[12],&[28],&[1],&[0],false).unwrap();
         assert!(ordinary.iter().filter(|&&v|v!=0).count()>0);
+        let feedback=build_overlay_arrow_mask_rust(384,&[27],&[42],&[0],&[0],false).unwrap();
+        assert_eq!(feedback[elbow_y*384+elbow_x],1);
+        assert_eq!(feedback[(elbow_y+48)*384+elbow_x],1);
+        assert_eq!(feedback[elbow_y*384+(elbow_x-18)],1);
     }
     #[test]
     fn premove_mask_preserves_piece_interior_but_excludes_outline() {
@@ -11348,14 +11352,16 @@ mod overlay_mask_tests {
         assert!(mask.iter().filter(|&&v|v!=0).count()<384*384/5);
     }
     #[test]
-    fn overlay_mask_covers_arrow_and_marker_without_masking_the_whole_board() {
+    fn overlay_mask_covers_arrow_without_obsolete_quality_marker() {
         let mask=build_overlay_arrow_mask_rust(384,&[21],&[36],&[1],&[0],false).unwrap();
         assert!(mask.iter().any(|&v|v!=0));
         assert!(mask.iter().filter(|&&v|v!=0).count()<384*384/4);
         let (cx,cy)=overlay_mask_square_center(36,384,false);
-        let bx=(cx+48.0*0.21) as usize;
-        let by=(cy-48.0*0.21) as usize;
-        assert_eq!(mask[by*384+bx],1);
+        let old_marker_x=(cx+48.0*0.21) as usize;
+        let old_marker_y=(cy-48.0*0.21) as usize;
+        // The circular category badge was removed, so its former footprint is not
+        // masked unless it overlaps the actual arrow stroke/head.
+        assert_eq!(mask[old_marker_y*384+old_marker_x],0);
     }
     #[test]
     fn overlay_mask_rejects_malformed_move_arrays() {
