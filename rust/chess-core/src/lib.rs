@@ -630,6 +630,9 @@ pub mod live {
             if request_sync {
                 return "Vision disagreement · recovering with a fresh full-board scan".to_owned();
             }
+            if status == "ACCEPTED_DUCKFUSION_CORRECTION" {
+                return "DuckFusion corrected a stale board read".to_owned();
+            }
             if board_changed {
                 return match moves {
                     [one] => format!("Move confirmed · {}", one),
@@ -756,6 +759,8 @@ pub mod live {
                             "fen":pipeline.state.snapshot.position.as_ref().map(Position::fen).unwrap_or_default(),
                             "boardFen":pipeline.state.snapshot.position.as_ref().map(Position::placement).unwrap_or_default(),
                             "orientation":pipeline.state.snapshot.orientation,
+                            "whiteToMove":pipeline.state.snapshot.position.as_ref().map(|position| position.white_to_move).unwrap_or(true),
+                            "fullmoveNumber":pipeline.state.snapshot.position.as_ref().map(|position| position.fullmove).unwrap_or(1),
                             "left":pipeline.state.snapshot.board_left,
                             "top":pipeline.state.snapshot.board_top,
                             "size":pipeline.state.snapshot.board_size,
@@ -810,29 +815,47 @@ pub mod live {
             let vision_cache_diagnostics = super::vision::cache_diagnostics();
             let (decision, board_changed) = {
                 let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
-                let previous_fen = pipeline.state.snapshot.position.as_ref()
-                    .map(Position::fen).unwrap_or_default();
+                let previous_position = pipeline.state.snapshot.position.clone();
+                let previous_fen = previous_position.as_ref().map(Position::fen).unwrap_or_default();
                 let previous_generation = pipeline.state.snapshot.board_generation;
-                pipeline.observe_verification(frame_sequence as u64, observation.as_ref());
-                let mut decision = pipeline.state.apply_observation(ticket, observation);
+                let correction = pipeline.duck_fusion.observe(
+                    frame_sequence as u64, previous_generation, observation.as_ref()
+                );
+                let correction_decision = if let (Some(proposal), Some(current_observation)) =
+                    (correction, observation.as_ref()) {
+                    pipeline.state.apply_duckfusion_restore(
+                        ticket, proposal.frame_sequence, proposal.expected_generation,
+                        proposal.expected_current_board, proposal.restore_position, current_observation
+                    )
+                } else { None };
+                let mut decision = correction_decision
+                    .unwrap_or_else(|| pipeline.state.apply_observation(ticket, observation));
                 if let Some(reason) = scan_failure {
                     decision.diagnostics = format!("{} scanFailure={}", decision.diagnostics, reason);
                 }
                 decision.diagnostics = format!(
-                    "{} visionUs={} {}",
-                    decision.diagnostics, vision_elapsed_us, vision_cache_diagnostics
+                    "{} visionUs={} {} {}",
+                    decision.diagnostics, vision_elapsed_us, vision_cache_diagnostics,
+                    pipeline.duck_fusion.diagnostics()
                 );
                 pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
                 let accepted_position = matches!(
                     decision.status,
-                    "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY"
+                    "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" |
+                    "ACCEPTED_DUCKFUSION_CORRECTION"
                 );
                 let changed = accepted_position &&
                     (decision.generation != previous_generation || decision.fen != previous_fen);
-                if accepted_position {
+                if accepted_position && changed {
                     pipeline.invalidate_after_board_change();
                     pipeline.watchdog.reset();
-                    pipeline.queue_verification(frame_sequence as u64);
+                    if decision.status == "ACCEPTED_DUCKFUSION_CORRECTION" {
+                        pipeline.duck_fusion.reset();
+                    } else if let Some(accepted) = pipeline.state.snapshot.position.clone() {
+                        pipeline.duck_fusion.begin(
+                            decision.generation, frame_sequence as u64, accepted, previous_position
+                        );
+                    }
                 }
                 if decision.request_sync {
                     pipeline.scheduler.request_force_sync();
@@ -847,7 +870,8 @@ pub mod live {
                 "status":decision.status,
                 "accepted":matches!(
                     decision.status,
-                    "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" | "RECOVERED_UNCHANGED"
+                    "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" |
+                    "ACCEPTED_DUCKFUSION_CORRECTION" | "RECOVERED_UNCHANGED"
                 ),
                 "stale":decision.status == "STALE",
                 "boardChanged":board_changed,
@@ -858,6 +882,8 @@ pub mod live {
                 "fen":decision.fen,
                 "boardFen":decision.board_fen,
                 "orientation":decision.orientation,
+                "whiteToMove":decision.white_to_move,
+                "fullmoveNumber":decision.fullmove_number,
                 "left":decision.left,
                 "top":decision.top,
                 "size":decision.size,
@@ -1490,40 +1516,6 @@ pub mod live {
             }
         }
         
-        #[derive(Default)]
-        pub struct LatestOnlyVerifier {
-            pub next_request_id: u64,
-            pub latest_request_id: u64,
-            pub latest_source_generation: u64,
-            pub latest_source_sequence: u64,
-            pub latest_verified_sequence: u64,
-        }
-        
-        impl LatestOnlyVerifier {
-            pub fn enqueue(&mut self, generation: u64, frame_sequence: u64) -> u64 {
-                self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
-                self.latest_request_id = self.next_request_id;
-                self.latest_source_generation = generation;
-                self.latest_source_sequence = frame_sequence;
-                self.next_request_id
-            }
-        
-            pub fn accepts(&mut self, request_id: u64, generation: u64, source_sequence: u64,
-                verification_sequence: u64, current_generation: u64) -> bool {
-                if request_id == 0 || request_id != self.latest_request_id ||
-                    generation != self.latest_source_generation || generation != current_generation ||
-                    source_sequence != self.latest_source_sequence ||
-                    verification_sequence <= source_sequence ||
-                    verification_sequence <= self.latest_verified_sequence {
-                    return false;
-                }
-                self.latest_verified_sequence = verification_sequence;
-                true
-            }
-        
-            pub fn invalidate(&mut self) { self.latest_request_id = 0; }
-        }
-        
         #[cfg(test)]
         mod tests {
             use super::*;
@@ -1532,12 +1524,7 @@ pub mod live {
                 s.request_force_sync();
                 assert!(s.should_process(1, 100, true, true, true, true, false));
             }
-            #[test] fn obsolete_verification_cannot_be_applied() {
-                let mut v = LatestOnlyVerifier::default();
-                let old = v.enqueue(1, 10);
-                let _new = v.enqueue(2, 11);
-                assert!(!v.accepts(old, 1, 10, 12, 2));
-            }
+
         }
         
     }
@@ -1589,6 +1576,8 @@ pub mod live {
             pub fen: String,
             pub board_fen: String,
             pub orientation: String,
+            pub white_to_move: bool,
+            pub fullmove_number: i32,
             pub left: i32,
             pub top: i32,
             pub size: i32,
@@ -1796,6 +1785,43 @@ pub mod live {
                     ticket.frame_sequence, changed, Vec::new(), sync, nudge)
             }
         
+            /// Restore a complete saved Position only while its DuckFusion ticket and
+            /// expected current board generation are still authoritative.
+            pub fn apply_duckfusion_restore(
+                &mut self,
+                ticket: FrameTicket,
+                proposal_frame_sequence: u64,
+                expected_generation: u64,
+                expected_current_board: [u8; 64],
+                restore_position: Position,
+                observation: &super::vision::VisionObservation,
+            ) -> Option<FrameDecision> {
+                if self.reject_stale(ticket) ||
+                    ticket.frame_sequence != proposal_frame_sequence ||
+                    ticket.frame_sequence <= self.snapshot.last_accepted_frame_sequence ||
+                    self.snapshot.board_generation != expected_generation ||
+                    self.snapshot.position.as_ref().map(|position| position.board) != Some(expected_current_board) ||
+                    observation.board != restore_position.board ||
+                    !position_is_plausible(&restore_position.board) ||
+                    restore_position.board == expected_current_board {
+                    return None;
+                }
+                let changed: Vec<usize> = (0..64)
+                    .filter(|square| expected_current_board[*square] != restore_position.board[*square])
+                    .collect();
+                if changed.is_empty() { return None; }
+                self.snapshot.board_left = observation.left;
+                self.snapshot.board_top = observation.top;
+                self.snapshot.board_size = observation.size;
+                self.snapshot.orientation = observation.orientation.clone();
+                self.snapshot.confidence = observation.overall_confidence;
+                self.accept(ticket.frame_sequence, restore_position);
+                Some(self.decision(
+                    "ACCEPTED_DUCKFUSION_CORRECTION", ticket.frame_sequence,
+                    changed, Vec::new(), false, false
+                ))
+            }
+
             fn accept(&mut self, sequence: u64, position: Position) {
                 self.snapshot.position = Some(position);
                 self.snapshot.board_generation = self.snapshot.board_generation.wrapping_add(1).max(1);
@@ -1839,6 +1865,8 @@ pub mod live {
                 FrameDecision {
                     status, generation: self.snapshot.board_generation, frame_sequence: sequence,
                     fen, board_fen, orientation: self.snapshot.orientation.clone(),
+                    white_to_move: position.map(|value| value.white_to_move).unwrap_or(true),
+                    fullmove_number: position.map(|value| value.fullmove).unwrap_or(1),
                     left: self.snapshot.board_left, top: self.snapshot.board_top, size: self.snapshot.board_size,
                     confidence: self.snapshot.confidence, changed_squares: changed, moves,
                     request_sync, request_nudge, diagnostics
@@ -1929,6 +1957,60 @@ pub mod live {
                 let decision = owner.apply_observation(second, Some(observation));
                 assert_eq!(decision.status, "ACCEPTED_MOVE");
                 assert_eq!(decision.moves, vec!["e2e4"]);
+            }
+
+            #[test]
+            fn duckfusion_restore_advances_generation_and_restores_full_position_state() {
+                let start = Position::parse(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                ).unwrap();
+                let moved = start.apply_uci("e2e4").unwrap();
+                let mut owner = StateOwner::default();
+                let first = owner.begin_frame(1, 100, false).unwrap();
+                let initial_observation = super::super::vision::VisionObservation {
+                    board: start.board, square_confidences: [0.98; 64], square_margins: [0.20; 64],
+                    overall_confidence: 0.96, grid_score: 1.0, orientation: "white".into(),
+                    left: 10, top: 10, size: 640,
+                };
+                assert_eq!(owner.apply_observation(first, Some(initial_observation.clone())).status, "ACCEPTED_SYNC");
+                let second = owner.begin_frame(2, 200, false).unwrap();
+                let moved_observation = super::super::vision::VisionObservation {
+                    board: moved.board, ..initial_observation.clone()
+                };
+                assert_eq!(owner.apply_observation(second, Some(moved_observation)).status, "ACCEPTED_MOVE");
+                let latest = owner.begin_frame(3, 300, false).unwrap();
+                let correction = owner.apply_duckfusion_restore(
+                    latest, 3, 2, moved.board, start.clone(), &initial_observation
+                ).unwrap();
+                assert_eq!(correction.status, "ACCEPTED_DUCKFUSION_CORRECTION");
+                assert_eq!(owner.snapshot.board_generation, 3);
+                assert_eq!(owner.snapshot.position.as_ref().unwrap().fen(), start.fen());
+            }
+
+            #[test]
+            fn duckfusion_restore_rejects_stale_capture_tickets() {
+                let start = Position::parse(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                ).unwrap();
+                let moved = start.apply_uci("e2e4").unwrap();
+                let mut owner = StateOwner::default();
+                let first = owner.begin_frame(1, 100, false).unwrap();
+                let initial_observation = super::super::vision::VisionObservation {
+                    board: start.board, square_confidences: [0.98; 64], square_margins: [0.20; 64],
+                    overall_confidence: 0.96, grid_score: 1.0, orientation: "white".into(),
+                    left: 10, top: 10, size: 640,
+                };
+                owner.apply_observation(first, Some(initial_observation.clone()));
+                let second = owner.begin_frame(2, 200, false).unwrap();
+                owner.apply_observation(second, Some(super::super::vision::VisionObservation {
+                    board: moved.board, ..initial_observation.clone()
+                }));
+                let stale = owner.begin_frame(3, 300, false).unwrap();
+                let _newest = owner.begin_frame(4, 400, false).unwrap();
+                assert!(owner.apply_duckfusion_restore(
+                    stale, 3, 2, moved.board, start, &initial_observation
+                ).is_none());
+                assert_eq!(owner.snapshot.position.as_ref().unwrap().board, moved.board);
             }
         }
         
@@ -2414,10 +2496,13 @@ pub mod live {
         const SQUARE_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
         // Bump these independently when the model/class mapping or tile preprocessing changes.
         const SQUARE_RECOGNITION_MODEL_VERSION: u32 = 1;
-        const SQUARE_RECOGNITION_PREPROCESS_VERSION: u32 = 1;
+        const SQUARE_RECOGNITION_PREPROCESS_VERSION: u32 = 2;
         const FULL_RECOGNITION_INTERVAL: u64 = 60;
-        const CACHEABLE_SQUARE_CONFIDENCE: f32 = 0.72;
-        const CACHEABLE_SQUARE_MARGIN: f32 = 0.18;
+        const APR_MAX_SQUARES_PER_SCAN: usize = 16;
+        const APR_CACHEABLE_CONFIDENCE: f32 = 0.82;
+        const APR_CACHEABLE_MARGIN: f32 = 0.16;
+        const APR_CONFIDENCE_THRESHOLD: f32 = 0.82;
+        const APR_MARGIN_THRESHOLD: f32 = 0.16;
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         struct VisionGeometryKey {
@@ -2504,8 +2589,6 @@ pub mod live {
                     image.data.len() > SQUARE_CACHE_MAX_BYTES ||
                     !result.1.is_finite() || !(0.0..=1.0).contains(&result.1) ||
                     !result.2.is_finite() || !(0.0..=1.0).contains(&result.2) ||
-                    result.1 < CACHEABLE_SQUARE_CONFIDENCE ||
-                    result.2 < CACHEABLE_SQUARE_MARGIN ||
                     result.0.is_some_and(|piece| !b".PNBRQKpnbrqk".contains(&(piece as u8))) {
                     return;
                 }
@@ -2575,6 +2658,9 @@ pub mod live {
             frame_rgb: Image,
             squares: Vec<Image>,
             overlay_original: Vec<u8>,
+            apr_enhanced_squares: Vec<Image>,
+            apr_indexes: Vec<usize>,
+            apr_considered_indexes: Vec<usize>,
         }
 
         impl Default for ScanScratch {
@@ -2583,6 +2669,9 @@ pub mod live {
                     frame_rgb: Image::new(0, 0, 3),
                     squares: Vec::with_capacity(64),
                     overlay_original: Vec::new(),
+                    apr_enhanced_squares: Vec::with_capacity(APR_MAX_SQUARES_PER_SCAN),
+                    apr_indexes: Vec::with_capacity(APR_MAX_SQUARES_PER_SCAN),
+                    apr_considered_indexes: Vec::with_capacity(APR_MAX_SQUARES_PER_SCAN),
                 }
             }
         }
@@ -2879,6 +2968,7 @@ pub mod live {
                 cache_lookup_started.elapsed().as_micros() as u64, Ordering::Relaxed
             );
             vision_performance().last_cnn_us.store(0, Ordering::Relaxed);
+            vision_performance().last_apr_us.store(0, Ordering::Relaxed);
             if !misses.is_empty() {
                 let engine = recognizer().ok_or("recognizer_unavailable")?;
                 let model = engine.lock().map_err(|_| "recognizer_lock_poisoned")?;
@@ -2891,11 +2981,91 @@ pub mod live {
                     cnn_started.elapsed().as_micros() as u64, Ordering::Relaxed
                 );
                 if fresh.len() != misses.len() { return Err("classifier_returned_wrong_square_count"); }
-                for ((index, fingerprint), result) in misses.into_iter().zip(fresh) {
+                for ((index, _), result) in misses.iter().copied().zip(fresh.iter().copied()) {
                     classified[index] = result;
-                    workspace.cache.store(
-                        index, &scratch.squares[index], result, scan_sequence, geometry_key, fingerprint
-                    );
+                }
+
+                // APR is part of this Live Vision pass: enhance only uncertain square crops,
+                // then classify those crops in one bounded batch. Captured/source pixels remain
+                // untouched. V-Caching stores the final result after this one APR attempt.
+                let apr_started = Instant::now();
+                scratch.apr_indexes.clear();
+                scratch.apr_considered_indexes.clear();
+                let mut uncertain_squares: Vec<(usize, f32, f32)> = misses.iter()
+                    .zip(fresh.iter())
+                    .filter_map(|((index, _), (_, confidence, margin))| {
+                        let uncertain = !confidence.is_finite() || !margin.is_finite() ||
+                            *confidence < APR_CONFIDENCE_THRESHOLD || *margin < APR_MARGIN_THRESHOLD;
+                        uncertain.then_some((*index, *confidence, *margin))
+                    })
+                    .collect();
+                // Spend the bounded APR budget on the weakest classifications first. Squares
+                // beyond this frame's cap remain uncached so later frames can process them.
+                uncertain_squares.sort_by(|left, right| {
+                    let confidence_order = (if left.1.is_finite() { left.1 } else { f32::NEG_INFINITY })
+                        .total_cmp(&(if right.1.is_finite() { right.1 } else { f32::NEG_INFINITY }));
+                    confidence_order.then_with(|| {
+                        (if left.2.is_finite() { left.2 } else { f32::NEG_INFINITY })
+                            .total_cmp(&(if right.2.is_finite() { right.2 } else { f32::NEG_INFINITY }))
+                    }).then_with(|| left.0.cmp(&right.0))
+                });
+                let apr_attempts = uncertain_squares.len().min(APR_MAX_SQUARES_PER_SCAN);
+                for (index, _, _) in uncertain_squares.into_iter().take(APR_MAX_SQUARES_PER_SCAN) {
+                    scratch.apr_considered_indexes.push(index);
+                    let slot = scratch.apr_indexes.len();
+                    if scratch.apr_enhanced_squares.len() <= slot {
+                        scratch.apr_enhanced_squares.push(Image::new(0, 0, 1));
+                    }
+                    let destination = &mut scratch.apr_enhanced_squares[slot];
+                    if crate::chesstal::adaptive_piece_render_into(&scratch.squares[index], destination) {
+                        scratch.apr_indexes.push(index);
+                    } else {
+                        vision_performance().apr_fallbacks.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                if apr_attempts > 0 {
+                    vision_performance().apr_candidates.fetch_add(apr_attempts as u64, Ordering::Relaxed);
+                }
+                if !scratch.apr_indexes.is_empty() {
+                    let enhanced_images: Vec<&Image> = scratch.apr_indexes.iter().enumerate()
+                        .map(|(slot, _)| &scratch.apr_enhanced_squares[slot]).collect();
+                    match model.classify_board_refs_with_confidence(&enhanced_images) {
+                        Ok(enhanced_results) if enhanced_results.len() == scratch.apr_indexes.len() => {
+                            for (slot, candidate) in enhanced_results.into_iter().enumerate() {
+                                let index = scratch.apr_indexes[slot];
+                                if crate::chesstal::should_use_apr_result(classified[index], candidate) {
+                                    classified[index] = candidate;
+                                    vision_performance().apr_accepted.fetch_add(1, Ordering::Relaxed);
+                                } else {
+                                    vision_performance().apr_fallbacks.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        _ => {
+                            vision_performance().apr_fallbacks.fetch_add(
+                                scratch.apr_indexes.len() as u64, Ordering::Relaxed
+                            );
+                        }
+                    }
+                }
+                vision_performance().last_apr_us.store(
+                    apr_started.elapsed().as_micros() as u64, Ordering::Relaxed
+                );
+
+                // A low-confidence fallback is deterministic for these exact pixels after its
+                // bounded APR attempt. StateOwner still enforces confidence and legal-move checks.
+                for (index, fingerprint) in misses.iter().copied() {
+                    let result = classified[index];
+                    let apr_was_considered = scratch.apr_considered_indexes.contains(&index);
+                    let safe_cached_result =
+                        result.1.is_finite() && result.1 >= APR_CACHEABLE_CONFIDENCE &&
+                        result.2.is_finite() && result.2 >= APR_CACHEABLE_MARGIN;
+                    if apr_was_considered || safe_cached_result {
+                        workspace.cache.store(
+                            index, &scratch.squares[index], result, scan_sequence,
+                            geometry_key, fingerprint
+                        );
+                    }
                 }
             }
             vision_performance().last_classify_us.store(classify_started.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -3122,18 +3292,10 @@ pub mod live {
     use autoplay::AutoPlayGate;
     use engine::EngineCoordinator;
     use frame_diff::FrameDifferenceGate;
-    use scheduler::{LatestOnlyVerifier, LiveScheduler, ReconciliationWatchdog};
+    use scheduler::{LiveScheduler, ReconciliationWatchdog};
+    use super::duck_fusion::LiveFusionObserver;
     use state::StateOwner;
     use themes::ThemeBank;
-    use vision::VisionObservation;
-    
-    #[derive(Clone)]
-    pub struct PendingVerification {
-        pub request_id: u64,
-        pub board_generation: u64,
-        pub source_frame_sequence: u64,
-        pub board: [u8; 64],
-    }
     
     pub struct LivePipeline {
         pub state: StateOwner,
@@ -3142,11 +3304,8 @@ pub mod live {
         vision_workspace: Arc<Mutex<vision::VisionWorkspace>>,
         pub scheduler: LiveScheduler,
         pub watchdog: ReconciliationWatchdog,
-        pub verifier: LatestOnlyVerifier,
+        pub duck_fusion: LiveFusionObserver,
         pub frame_gate: FrameDifferenceGate,
-        pub pending_verification: Option<PendingVerification>,
-        pub verified_frames: u64,
-        pub verification_disagreements: u64,
         pub engine: EngineCoordinator,
         pub arrows: ArrowPublisher,
         pub auto_play: AutoPlayGate,
@@ -3161,11 +3320,8 @@ pub mod live {
                 vision_workspace: Arc::new(Mutex::new(vision::VisionWorkspace::default())),
                 scheduler: LiveScheduler::default(),
                 watchdog: ReconciliationWatchdog::default(),
-                verifier: LatestOnlyVerifier::default(),
+                duck_fusion: LiveFusionObserver::default(),
                 frame_gate: FrameDifferenceGate::default(),
-                pending_verification: None,
-                verified_frames: 0,
-                verification_disagreements: 0,
                 engine: EngineCoordinator::default(),
                 arrows: ArrowPublisher::default(),
                 auto_play: AutoPlayGate::default(),
@@ -3178,59 +3334,11 @@ pub mod live {
             self.state.reset();
             self.scheduler = LiveScheduler::default();
             self.watchdog.reset();
-            self.verifier.invalidate();
+            self.duck_fusion.reset();
             self.frame_gate.reset();
-            self.pending_verification = None;
-            self.verified_frames = 0;
-            self.verification_disagreements = 0;
             self.engine.invalidate();
             self.arrows = ArrowPublisher::default();
             self.auto_play.cancel();
-        }
-    
-        /// A read-only temporal observer. It consumes the next newer frame's independently
-        /// captured image result and never delays or mutates the live state owner's decision.
-        pub fn observe_verification(&mut self, sequence: u64, observation: Option<&VisionObservation>) {
-            let Some(pending) = self.pending_verification.clone() else { return; };
-            if sequence <= pending.source_frame_sequence { return; }
-            if sequence.saturating_sub(pending.source_frame_sequence) > 6 {
-                self.pending_verification = None;
-                self.verifier.invalidate();
-                return;
-            }
-            let Some(obs) = observation else { return; };
-            let current_generation = self.state.snapshot.board_generation;
-            let accepted = self.verifier.accepts(
-                pending.request_id,
-                pending.board_generation,
-                pending.source_frame_sequence,
-                sequence,
-                current_generation,
-            );
-            if !accepted { return; }
-            if obs.overall_confidence >= 0.84 && obs.board == pending.board {
-                self.verified_frames = self.verified_frames.saturating_add(1);
-            } else {
-                // The verifier is diagnostic/recovery-only. A fresh legal move may already
-                // be present, so it never rolls the authoritative state backward.
-                self.verification_disagreements = self.verification_disagreements.saturating_add(1);
-            }
-            self.pending_verification = None;
-        }
-    
-        pub fn queue_verification(&mut self, sequence: u64) {
-            let Some(position) = self.state.snapshot.position.as_ref() else {
-                self.pending_verification = None;
-                return;
-            };
-            let generation = self.state.snapshot.board_generation;
-            let request_id = self.verifier.enqueue(generation, sequence);
-            self.pending_verification = Some(PendingVerification {
-                request_id,
-                board_generation: generation,
-                source_frame_sequence: sequence,
-                board: position.board,
-            });
         }
     
         pub fn invalidate_after_board_change(&mut self) {
@@ -3265,13 +3373,16 @@ pub mod live {
     mod tests {
         use super::*;
         #[test]
-        fn reset_clears_frame_gate_and_pending_verification() {
+        fn reset_clears_frame_gate_and_duckfusion_state() {
             let mut p = LivePipeline::default();
-            p.pending_verification = Some(PendingVerification {
-                request_id: 1, board_generation: 1, source_frame_sequence: 1, board: [b'.'; 64]
-            });
+            let previous = super::super::position::Position::parse(
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            ).unwrap();
+            let accepted = previous.apply_uci("e2e4").unwrap();
+            p.duck_fusion.begin(2, 10, accepted, Some(previous));
+            assert!(p.duck_fusion.is_pending());
             p.reset();
-            assert!(p.pending_verification.is_none());
+            assert!(!p.duck_fusion.is_pending());
         }
 
         #[test]
@@ -3379,6 +3490,230 @@ fn fuse(
         }
     }
     String::from_utf8(output.to_vec()).ok()
+}
+
+
+/// Live DuckFusion consumes observations already produced by ordinary Live Vision frames.
+/// It does not capture another image or launch another recognition pass.
+use crate::live::position::Position;
+use crate::live::vision::VisionObservation;
+
+#[derive(Clone)]
+pub struct CorrectionProposal {
+    pub expected_generation: u64,
+    pub expected_current_board: [u8; 64],
+    pub restore_position: Position,
+    pub frame_sequence: u64,
+}
+
+#[derive(Clone)]
+struct PendingLiveFusion {
+    expected_generation: u64,
+    source_frame_sequence: u64,
+    accepted_position: Position,
+    previous_position: Option<Position>,
+    accepted_agreements: u8,
+    rollback_candidate_frames: u8,
+    last_observation_sequence: u64,
+    last_rollback_sequence: u64,
+}
+
+#[derive(Default)]
+pub struct LiveFusionObserver {
+    pending: Option<PendingLiveFusion>,
+    agreements: u64,
+    disagreements: u64,
+    corrections: u64,
+}
+
+impl LiveFusionObserver {
+    pub fn begin(
+        &mut self,
+        generation: u64,
+        frame_sequence: u64,
+        accepted_position: Position,
+        previous_position: Option<Position>,
+    ) {
+        self.pending = Some(PendingLiveFusion {
+            expected_generation: generation,
+            source_frame_sequence: frame_sequence,
+            accepted_position,
+            previous_position,
+            accepted_agreements: 0,
+            rollback_candidate_frames: 0,
+            last_observation_sequence: frame_sequence,
+            last_rollback_sequence: 0,
+        });
+    }
+
+    pub fn observe(
+        &mut self,
+        sequence: u64,
+        current_generation: u64,
+        observation: Option<&VisionObservation>,
+    ) -> Option<CorrectionProposal> {
+        let Some(mut pending) = self.pending.clone() else { return None; };
+        if current_generation != pending.expected_generation ||
+            sequence <= pending.source_frame_sequence ||
+            sequence <= pending.last_observation_sequence ||
+            sequence.saturating_sub(pending.source_frame_sequence) > 6 {
+            self.pending = None;
+            return None;
+        }
+        let Some(observation) = observation else {
+            self.pending = Some(pending);
+            return None;
+        };
+        pending.last_observation_sequence = sequence;
+
+        if observation.overall_confidence.is_finite() &&
+            observation.overall_confidence >= 0.84 &&
+            observation.board == pending.accepted_position.board {
+            pending.accepted_agreements = pending.accepted_agreements.saturating_add(1);
+            pending.rollback_candidate_frames = 0;
+            self.agreements = self.agreements.saturating_add(1);
+            if pending.accepted_agreements >= 2 {
+                self.pending = None;
+            } else {
+                self.pending = Some(pending);
+            }
+            return None;
+        }
+
+        pending.accepted_agreements = 0;
+        if let Some(previous) = pending.previous_position.as_ref() {
+            if observation.board == previous.board &&
+                confirms_prior_position(previous, &pending.accepted_position, observation) {
+                if sequence > pending.last_rollback_sequence {
+                    pending.rollback_candidate_frames = pending.rollback_candidate_frames.saturating_add(1);
+                    pending.last_rollback_sequence = sequence;
+                }
+                if pending.rollback_candidate_frames >= 2 {
+                    self.corrections = self.corrections.saturating_add(1);
+                    self.pending = None;
+                    return Some(CorrectionProposal {
+                        expected_generation: pending.expected_generation,
+                        expected_current_board: pending.accepted_position.board,
+                        restore_position: previous.clone(),
+                        frame_sequence: sequence,
+                    });
+                }
+                self.pending = Some(pending);
+                return None;
+            }
+        }
+
+        pending.rollback_candidate_frames = 0;
+        self.disagreements = self.disagreements.saturating_add(1);
+        self.pending = Some(pending);
+        None
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn reset(&mut self) {
+        self.pending = None;
+    }
+
+    pub fn diagnostics(&self) -> String {
+        format!(
+            "duckFusionPending={} duckFusionAgreements={} duckFusionDisagreements={} duckFusionCorrections={}",
+            u8::from(self.pending.is_some()), self.agreements, self.disagreements, self.corrections
+        )
+    }
+}
+
+fn confirms_prior_position(
+    previous: &Position,
+    accepted: &Position,
+    observation: &VisionObservation,
+) -> bool {
+    if !observation.overall_confidence.is_finite() || observation.overall_confidence < 0.84 {
+        return false;
+    }
+    for square in 0..64 {
+        if previous.board[square] != accepted.board[square] &&
+            (!observation.square_confidences[square].is_finite() ||
+             observation.square_confidences[square] < 0.84 ||
+             !observation.square_margins[square].is_finite() ||
+             observation.square_margins[square] < 0.08) {
+            return false;
+        }
+    }
+    let black_orientation = observation.orientation == "black";
+    let mut visual_confidences = [0.0f32; 64];
+    let mut secondary_confidences = [0.0f32; 64];
+    let mut secondary_margins = [0.0f32; 64];
+    for visual_index in 0..64usize {
+        let row = visual_index / 8;
+        let col = visual_index % 8;
+        let square = if black_orientation { row * 8 + (7 - col) } else { (7 - row) * 8 + col };
+        visual_confidences[visual_index] = observation.square_confidences[square];
+    }
+    for square in 0..64usize {
+        let fen_index = fen_index_for_board_square(square);
+        secondary_confidences[fen_index] = observation.square_confidences[square];
+        secondary_margins[fen_index] = observation.square_margins[square];
+    }
+    let masked_squares = [false; 64];
+    fuse(
+        &previous.board,
+        &previous.board,
+        Some((&observation.board, &secondary_confidences, &secondary_margins, &masked_squares)),
+        &visual_confidences,
+        observation.overall_confidence,
+        1.0,
+        black_orientation,
+    ).is_some_and(|fused| fused.as_bytes() == previous.board.as_slice())
+}
+
+#[cfg(test)]
+mod live_observer_tests {
+    use super::*;
+
+    fn observation(board: [u8; 64]) -> VisionObservation {
+        VisionObservation {
+            board,
+            square_confidences: [0.99; 64],
+            square_margins: [0.24; 64],
+            overall_confidence: 0.95,
+            grid_score: 1.0,
+            orientation: "white".to_owned(),
+            left: 10, top: 10, size: 640,
+        }
+    }
+
+    #[test]
+    fn two_distinct_fused_frames_can_propose_a_trusted_position_restore() {
+        let previous = Position::parse(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        ).unwrap();
+        let accepted = previous.apply_uci("e2e4").unwrap();
+        let mut fusion = LiveFusionObserver::default();
+        fusion.begin(2, 10, accepted.clone(), Some(previous.clone()));
+        let observed_previous = observation(previous.board);
+        assert!(fusion.observe(11, 2, Some(&observed_previous)).is_none());
+        let proposal = fusion.observe(12, 2, Some(&observed_previous)).unwrap();
+        assert_eq!(proposal.expected_generation, 2);
+        assert_eq!(proposal.expected_current_board, accepted.board);
+        assert_eq!(proposal.restore_position.fen(), previous.fen());
+        assert_eq!(proposal.frame_sequence, 12);
+    }
+
+    #[test]
+    fn stale_generation_discards_a_pending_duckfusion_proposal() {
+        let previous = Position::parse(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        ).unwrap();
+        let accepted = previous.apply_uci("e2e4").unwrap();
+        let mut fusion = LiveFusionObserver::default();
+        fusion.begin(2, 10, accepted, Some(previous.clone()));
+        let observed_previous = observation(previous.board);
+        assert!(fusion.observe(11, 3, Some(&observed_previous)).is_none());
+        assert!(!fusion.is_pending());
+    }
 }
 
 #[no_mangle]
@@ -5020,7 +5355,7 @@ pub mod chesstal {
         indexes: Vec<usize>,
     }
 
-    fn adaptive_piece_render_into(source: &Image, destination: &mut Image) -> bool {
+    pub(super) fn adaptive_piece_render_into(source: &Image, destination: &mut Image) -> bool {
         if source.channels != 1 || source.width == 0 || source.height == 0 ||
             source.data.len() != source.width.saturating_mul(source.height) {
             return false;
@@ -5056,7 +5391,7 @@ pub mod chesstal {
         destination.data != source.data
     }
 
-    fn should_use_apr_result(
+    pub(super) fn should_use_apr_result(
         original: (Option<char>, f32, f32),
         enhanced: (Option<char>, f32, f32),
     ) -> bool {

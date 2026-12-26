@@ -9,13 +9,39 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v4.1-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v4.2-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v4.2
+
+### New
+
+- **Rust Immediate Board Synchronization (RIBS):** Rust StateOwner remains the single authoritative board owner. Reliable Live Vision observations publish immediately; stale capture tickets, engine results, and arrow publications remain generation-checked.
+- **Live DuckFusion correction:** connected the existing evidence-fusion logic to observations already produced by the normal Live Vision frame stream. After a newly accepted position, two distinct, high-confidence fresh frames agreeing with the immediately previous trusted position can propose restoration of that complete saved Position. StateOwner validates the generation, capture ticket, and exact current board before applying it.
+
+### Changes
+
+- Integrated **Adaptive Piece Rendering (APR)** into the active Rust Live Vision scan. APR enhances only uncertain square crops, is capped at 16 attempted squares per scan, and batches those crops through the existing recognizer. It does not alter captured pixels or trigger another full-board scan.
+- Folded the former read-only LatestOnlyVerifier temporal watch into DuckFusion. It reuses ordinary Live Vision observations; no additional capture, verifier, or recognition pass is introduced.
+- V-Caching now retains the final post-APR classification, including deterministic low-confidence fallbacks, for exact unchanged pixels. The preprocessing cache version was bumped so old entries cannot be reused.
+- Moved side-to-move and fullmove metadata into the Rust frame result. Kotlin consumes those values for UI state instead of parsing FEN for those board-state decisions.
+
+### Fixes
+
+- DuckFusion corrections are accepted only when the same frame ticket is still newest, the board generation still matches, and the current board is exactly the expected position.
+- A correction restores the complete saved Position, including side-to-move, castling, en-passant, and move counters, rather than rebuilding a partial position from the screenshot.
+- Corrected positions immediately invalidate outdated engine work and arrow generations. DuckFusion does not delay normal accepted moves or Stockfish dispatch.
+
+### Improvements
+
+- Added per-session reusable APR enhancement buffers and APR attempt, acceptance, fallback, and timing diagnostics.
+- Added regression coverage for two-frame DuckFusion correction proposals, stale-generation rejection, and StateOwner restoration of complete position state.
+- Preserved exact-pixel cache validation, LRU memory limits, periodic full-recognition refresh, and per-session Live Vision workspaces.
 
 ## v4.1
 

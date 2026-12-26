@@ -128,9 +128,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         return try {
             @Suppress("DEPRECATION")
             val raw = packageManager.getPackageInfo(packageName, 0).versionName
-            raw?.trim()?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotEmpty() } ?: "4.1"
+            raw?.trim()?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotEmpty() } ?: "4.2"
         } catch (_: Throwable) {
-            "4.1"
+            "4.2"
         }
     }
 

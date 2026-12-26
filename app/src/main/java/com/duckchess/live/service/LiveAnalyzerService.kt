@@ -552,28 +552,29 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
             }
 
-            val position = ChessPosition.fromFen(result.fen)
-            if (position != null) {
-                LiveStateRepository.update {
-                    it.copy(
-                        hasProjection = true,
-                        isProtectedBlackFrame = false,
-                        isModalOccluded = false,
-                        fen = result.fen,
-                        boardFen = result.boardFen,
-                        orientation = currentOrientation,
-                        whiteToMove = position.whiteToMove,
-                        fullmoveNumber = position.fullmoveNumber,
-                        lastMoveUci = result.moves.lastOrNull() ?: it.lastMoveUci,
-                        analysis = if (result.boardChanged) null else it.analysis,
-                        statusMessage = result.statusMessage,
-                        captureDiagnostics = result.diagnostics,
-                        boardNormRect = rect
-                    )
-                }
-                mainHandler.post { boardOverlayView?.setBoardNormRect(rect) }
-                runEngineForCurrentPosition(result.fen, result.generation)
+            LiveStateRepository.update {
+                it.copy(
+                    hasProjection = true,
+                    isProtectedBlackFrame = false,
+                    isModalOccluded = false,
+                    fen = result.fen,
+                    boardFen = result.boardFen,
+                    orientation = currentOrientation,
+                    whiteToMove = result.whiteToMove,
+                    fullmoveNumber = result.fullmoveNumber,
+                    lastMoveUci = if (result.status == "ACCEPTED_DUCKFUSION_CORRECTION") {
+                        null
+                    } else {
+                        result.moves.lastOrNull() ?: it.lastMoveUci
+                    },
+                    analysis = if (result.boardChanged) null else it.analysis,
+                    statusMessage = result.statusMessage,
+                    captureDiagnostics = result.diagnostics,
+                    boardNormRect = rect
+                )
             }
+            mainHandler.post { boardOverlayView?.setBoardNormRect(rect) }
+            runEngineForCurrentPosition(result.fen, result.generation)
         } else {
             if (rect != null) {
                 currentBoardRect = rect

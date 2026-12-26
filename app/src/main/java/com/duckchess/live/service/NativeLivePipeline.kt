@@ -5,6 +5,7 @@ import org.json.JSONObject
 internal data class NativeLiveFrameResult(
     val status: String, val generation: Long, val frameSequence: Long,
     val fen: String, val boardFen: String, val orientation: String,
+    val whiteToMove: Boolean, val fullmoveNumber: Int,
     val left: Int, val top: Int, val size: Int, val confidence: Float,
     val changedSquares: IntArray, val moves: List<String>,
     val requestSync: Boolean, val requestNudge: Boolean, val diagnostics: String,
@@ -21,6 +22,7 @@ internal data class NativeLiveFrameResult(
                 json.optLong("generation"), json.optLong("frameSequence"),
                 json.optString("fen"), json.optString("boardFen"),
                 json.optString("orientation", "white"),
+                json.optBoolean("whiteToMove", true), json.optInt("fullmoveNumber", 1),
                 json.optInt("left"), json.optInt("top"), json.optInt("size"),
                 json.optDouble("confidence").toFloat(),
                 IntArray(changed?.length() ?: 0) { changed!!.optInt(it) },
