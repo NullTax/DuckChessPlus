@@ -111,6 +111,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     )
 
     @Volatile private var pendingMoveQuality: PendingMoveQuality? = null
+    @Volatile private var submittedMoveQualityGeneration: Long = -1L
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -498,6 +499,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                             diagnostics = "${result.diagnostics} captureConvertUs=$captureConvertUs nativeRoundTripUs=$nativeRoundTripUs"
                         )
                     )
+                    pollMoveQualityResult()
                 }
             }
         } catch (error: Throwable) {
@@ -606,9 +608,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
             } else null
             if (userMadeMove) {
                 pendingMoveQuality = newPendingQuality
+                submittedMoveQualityGeneration = -1L
             } else if (pendingMoveQuality?.afterFen != result.fen) {
-                // A reply changes the position on which the pending grade was based.
+                // A reply that arrives before grading completes makes the old request stale.
                 pendingMoveQuality = null
+                submittedMoveQualityGeneration = -1L
             }
 
             currentFen = result.fen
@@ -701,6 +705,47 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
         }
 
+    private fun pollMoveQualityResult() {
+        val pending = pendingMoveQuality ?: return
+        val generation = currentBoardGeneration
+        val fen = currentFen
+        if (generation != pending.generation || fen != pending.afterFen) return
+
+        val feedback = NativeLivePipeline.pollPlayedMoveQuality(sessionId, generation, fen) ?: return
+        if (feedback.generation != pending.generation || feedback.move != pending.move ||
+            pendingMoveQuality != pending) return
+
+        pendingMoveQuality = null
+        submittedMoveQualityGeneration = -1L
+        var applied = false
+        LiveStateRepository.update {
+            if (it.fen != fen) it else {
+                applied = true
+                it.copy(moveQualityFeedback = feedback)
+            }
+        }
+        if (!applied) return
+
+        val latest = LiveStateRepository.current
+        val suggestions = latest.analysis?.takeIf { it.fen == fen }?.suggestions.orEmpty()
+        NativeLivePipeline.arrowCoordinates(
+            sessionId,
+            generation,
+            fen,
+            currentOrientation == "black",
+            suggestions.map { it.move }.toTypedArray(),
+            arrowMaskCategories(suggestions),
+            feedback.move.takeIf { settingsStore.settings.showMoveQualityFeedback },
+            replaceEmpty = suggestions.isEmpty() && !settingsStore.settings.showMoveQualityFeedback
+        )
+        mainHandler.post {
+            if (currentBoardGeneration != generation || currentFen != fen) return@post
+            val enabled = settingsStore.settings.showMoveQualityFeedback
+            boardOverlayView?.setMoveQualityFeedback(feedback, enabled)
+            floatingHudView?.render(LiveStateRepository.current)
+        }
+    }
+
     private fun runEngineForCurrentPosition(fen: String, boardGeneration: Long) {
         if (!alive || fen.isBlank() || boardGeneration <= 0L) return
         val position = ChessPosition.fromFen(fen) ?: return
@@ -746,11 +791,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
             previousSuggestions.map { it.move }.toTypedArray()
         ) ?: return
         if (!publication.accepted) return
-        val newMoveQualityFeedback = if (
+        if (
             pendingQuality != null && snapshot.evaluation != null &&
+            submittedMoveQualityGeneration != pendingQuality.generation &&
             (snapshot.depth >= 8 || (finalResult && snapshot.depth >= 5))
         ) {
-            NativeLivePipeline.classifyPlayedMoveQuality(
+            val submitted = NativeLivePipeline.submitPlayedMoveQuality(
+                sessionId,
                 pendingQuality.beforeFen,
                 pendingQuality.move,
                 fen,
@@ -759,7 +806,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 pendingQuality.brilliantHint,
                 generation
             )
-        } else null
+            if (submitted) submittedMoveQualityGeneration = pendingQuality.generation
+        }
         val availableSuggestions = (snapshot.suggestions + previousSuggestions).associateBy { it.move }
         val maxVisibleLines = if (
             settings.thinkingLevel == "maximum" || settings.thinkingLevel == "ultra"
@@ -768,7 +816,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             .mapNotNull { availableSuggestions[it] }
         val candidateMoves = suggestions.map { it.move }.toTypedArray()
         val candidateCategories = arrowMaskCategories(suggestions)
-        val feedbackForMask = (newMoveQualityFeedback ?: repositorySnapshot.moveQualityFeedback)
+        val feedbackForMask = repositorySnapshot.moveQualityFeedback
             ?.move?.takeIf { settings.showMoveQualityFeedback }
         val nativeCoordinates = NativeLivePipeline.arrowCoordinates(
             sessionId, generation, fen, currentOrientation == "black",
@@ -788,15 +836,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
             publicationStillCurrent = true
             it.copy(
                 analysis = visibleSnapshot,
-                moveQualityFeedback = newMoveQualityFeedback ?: it.moveQualityFeedback,
+                moveQualityFeedback = it.moveQualityFeedback,
                 engineStatus = stockfish.engineStatus,
                 statusMessage = publication.statusMessage
             )
         }
         if (!publicationStillCurrent) return
-        if (newMoveQualityFeedback != null && pendingMoveQuality == pendingQuality) {
-            pendingMoveQuality = null
-        }
         mainHandler.post {
             if (!NativeLivePipeline.acceptsEngineResult(sessionId, request, generation, fen)) return@post
             boardOverlayView?.updateDisplay(
