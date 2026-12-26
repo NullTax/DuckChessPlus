@@ -10834,6 +10834,14 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBuildOv
 mod overlay_mask_tests {
     use super::*;
     #[test]
+    fn arrow_shaft_mask_has_square_caps_and_covers_wide_edges() {
+        let mut mask = vec![0u8; 256 * 256];
+        overlay_mask_quad(&mut mask, 256, 64.0, 128.0, 192.0, 128.0, 12.0);
+        assert_eq!(mask[128 * 256 + 190], 1);
+        assert_eq!(mask[116 * 256 + 190], 1);
+        assert_eq!(mask[128 * 256 + 197], 0);
+    }
+    #[test]
     fn premove_mask_preserves_piece_interior_but_excludes_outline() {
         let mask=build_overlay_arrow_mask_rust(384,&[12],&[28],&[3],&[0],false).unwrap();
         let cell=48usize;
