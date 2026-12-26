@@ -609,7 +609,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val preservesPendingGradeForOpponentReply = !userMadeMove &&
                 !isDuckFusionCorrection && result.boardChanged &&
                 result.status == "ACCEPTED_MOVE" && result.moves.size == 1 &&
-                pendingMoveQuality?.afterFen == previousSnapshot.fen
+                pendingMoveQuality?.afterFen == previousSnapshot.fen &&
+                submittedMoveQualityGeneration == pendingMoveQuality?.generation
             if (userMadeMove) {
                 pendingMoveQuality = newPendingQuality
                 submittedMoveQualityGeneration = -1L
