@@ -627,7 +627,6 @@ pub mod live {
     pub mod jni {
         use jni::objects::{JClass, JIntArray, JObjectArray, JString};
         use jni::sys::{jboolean, jint, jfloat, jfloatArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
-        use std::sync::{Mutex, OnceLock};
         use std::sync::atomic::Ordering;
         use crate::vision_performance;
         use jni::JNIEnv;
@@ -2978,7 +2977,7 @@ pub mod live {
 
     pub mod vision {
         use std::sync::{Mutex, OnceLock};
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::atomic::Ordering;
         use std::time::Instant;
         
         use crate::chesstal::{Image, PieceRecognizer, slice_board};
