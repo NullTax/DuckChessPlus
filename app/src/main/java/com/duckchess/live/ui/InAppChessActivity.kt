@@ -1545,7 +1545,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         if (!publication.accepted) return
         val available = (raw.suggestions + previous).associateBy { it.move }
         val suggestions = publication.selectedMoves.mapNotNull { available[it] }
-        currentSuggestions = suggestions
         val coordinates = NativeLivePipeline.arrowCoordinates(
             nativeSessionId, boardGeneration, fen, currentOrientation == "black",
             suggestions.map { it.move }.toTypedArray()
@@ -1557,9 +1556,14 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 else "Waiting for opponent",
             suggestions = suggestions
         )
+        var publicationStillCurrent = false
         LiveStateRepository.update {
+            if (!NativeLivePipeline.acceptsEngineResult(nativeSessionId, request, boardGeneration, fen)) return@update it
+            currentSuggestions = suggestions
+            publicationStillCurrent = true
             it.copy(analysis = snapshot, statusMessage = publication.statusMessage, engineStatus = stockfish.engineStatus)
         }
+        if (!publicationStillCurrent) return
         mainHandler.post {
             if (!NativeLivePipeline.acceptsEngineResult(nativeSessionId, request, boardGeneration, fen)) return@post
             boardOverlayView.updateDisplay(

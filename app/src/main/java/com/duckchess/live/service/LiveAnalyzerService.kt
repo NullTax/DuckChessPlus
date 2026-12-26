@@ -619,13 +619,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 else "Waiting for your turn",
             suggestions = suggestions
         )
+        var publicationStillCurrent = false
         LiveStateRepository.update {
+            if (!NativeLivePipeline.acceptsEngineResult(sessionId, request, generation, fen)) return@update it
+            publicationStillCurrent = true
             it.copy(
                 analysis = visibleSnapshot,
                 engineStatus = stockfish.engineStatus,
                 statusMessage = publication.statusMessage
             )
         }
+        if (!publicationStillCurrent) return
         mainHandler.post {
             if (!NativeLivePipeline.acceptsEngineResult(sessionId, request, generation, fen)) return@post
             boardOverlayView?.updateDisplay(
