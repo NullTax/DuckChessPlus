@@ -277,15 +277,43 @@ internal object NativeLivePipeline {
     }
 
     fun arrowCoordinates(
-        id: Long, generation: Long, fen: String, blackOrientation: Boolean, moves: Array<String>
+        id: Long,
+        generation: Long,
+        fen: String,
+        blackOrientation: Boolean,
+        moves: Array<String>,
+        categories: IntArray = IntArray(moves.size) { 1 },
+        maskOnlyMove: String? = null,
+        replaceEmpty: Boolean = false
     ): FloatArray? {
-        if (!loaded || generation <= 0) return null
+        if (!loaded || generation <= 0 || categories.size != moves.size ||
+            moves.size > 24 || categories.any { it !in 0..3 } ||
+            moves.any { !isValidUciMove(it) } ||
+            (maskOnlyMove != null && !isValidUciMove(maskOnlyMove))) return null
+        val appendMaskMove = maskOnlyMove != null && maskOnlyMove !in moves
+        val expectedCoordinates = (moves.size + if (appendMaskMove) 1 else 0) * 4
         return try {
-            nativeArrowCoordinates(id, generation, fen, blackOrientation, moves)
-                .takeIf { values -> values.size % 4 == 0 && values.all { it.isFinite() } }
+            val coordinates = nativeArrowCoordinates(
+                id, generation, fen, blackOrientation, moves, categories,
+                maskOnlyMove.orEmpty(), replaceEmpty
+            )
+            if (coordinates.size != expectedCoordinates || coordinates.any { !it.isFinite() }) {
+                null
+            } else {
+                // The extra feedback arrow is retained in Rust's ArrowPublisher for
+                // recognition masking, but Kotlin's visible suggestion renderer only
+                // consumes the candidate-coordinate prefix.
+                coordinates.copyOfRange(0, moves.size * 4)
+            }
         } catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
     }
+
+    private fun isValidUciMove(move: String): Boolean =
+        move.length in 4..5 &&
+            move[0] in 'a'..'h' && move[1] in '1'..'8' &&
+            move[2] in 'a'..'h' && move[3] in '1'..'8' &&
+            (move.length == 4 || move[4] in "qrbn")
 
     fun mapCaptureRect(
         rect: FloatArray, captureWidth: Int, captureHeight: Int, originX: Int, originY: Int
@@ -361,7 +389,8 @@ internal object NativeLivePipeline {
         size: Float, screenWidth: Int, screenHeight: Int, blackOrientation: Boolean
     ): FloatArray
     @JvmStatic private external fun nativeArrowCoordinates(
-        id: Long, generation: Long, fen: String, blackOrientation: Boolean, moves: Array<String>
+        id: Long, generation: Long, fen: String, blackOrientation: Boolean,
+        moves: Array<String>, categories: IntArray, maskOnlyMove: String, replaceEmpty: Boolean
     ): FloatArray
     @JvmStatic private external fun nativeNextCaptureIntervalMs(id: Long, modalOccluded: Boolean, scrollRelocating: Boolean): Int
     @JvmStatic private external fun nativeDiagnostics(id: Long): String?
