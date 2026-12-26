@@ -1224,7 +1224,7 @@ pub mod live {
                         // The displayed quality arrow has a soft outer glow; request the
                         // matching wider Rust mask without treating it as a candidate category.
                         category: 0,
-                        promotion: 0
+                        promotion: 2
                     });
                 }
             }
@@ -11199,6 +11199,26 @@ fn overlay_mask_square_border(mask: &mut [u8], size: usize, visual: usize, cell:
         }
     }
 }
+fn overlay_mask_rectangle(
+    mask: &mut [u8], board_size: usize,
+    left: f32, top: f32, right: f32, bottom: f32
+) {
+    if board_size == 0 || mask.len() != board_size * board_size ||
+        ![left, top, right, bottom].iter().all(|value| value.is_finite()) {
+        return;
+    }
+    let max = board_size.saturating_sub(1) as f32;
+    let x0 = (left.floor() - 2.0).clamp(0.0, max) as usize;
+    let y0 = (top.floor() - 2.0).clamp(0.0, max) as usize;
+    let x1 = (right.ceil() + 2.0).clamp(0.0, max) as usize;
+    let y1 = (bottom.ceil() + 2.0).clamp(0.0, max) as usize;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            mask[y * board_size + x] = 1;
+        }
+    }
+}
+
 fn build_overlay_arrow_mask_rust(
     board_size: usize, from: &[i32], to: &[i32], categories: &[i32], promotions: &[u8], black: bool
 ) -> Option<Vec<u8>> {
@@ -11213,7 +11233,8 @@ fn build_overlay_arrow_mask_rust(
         let f=from[i] as usize;
         let t=to[i] as usize;
         let category=categories[i];
-        let promotion=promotions[i]!=0;
+        let promotion=promotions[i]==1;
+        let quality_label=promotions[i]==2;
         let (x1,y1)=overlay_mask_square_center(f,board_size,black);
         let (x2,y2)=overlay_mask_square_center(t,board_size,black);
         let fv=if black {(f/8)*8+7-f%8}else{(7-f/8)*8+f%8};
@@ -11281,7 +11302,22 @@ fn build_overlay_arrow_mask_rust(
             let badge_shift=if dup>0 {(if dup%2==1{-1.0}else{1.0})*cell*0.045}else{0.0};
             let radius=if dup>0{cell*0.16}else{cell*0.195};
             overlay_mask_circle(&mut mask,board_size,x2+cell*0.21+badge_shift,y2-cell*0.21,radius+2.5);
-
+        } else if quality_label {
+            // Match the rectangular quality-label pill rendered near the move destination.
+            let pill_width=cell*1.68;
+            let pill_height=cell*0.50;
+            let mut pill_left=x2+cell*0.12;
+            if pill_left+pill_width>board_size as f32 {
+                pill_left=x2-pill_width-cell*0.12;
+            }
+            let mut pill_top=y2-pill_height-cell*0.13;
+            pill_left=pill_left.clamp(0.0,(board_size as f32-pill_width).max(0.0));
+            pill_top=pill_top.clamp(0.0,(board_size as f32-pill_height).max(0.0));
+            overlay_mask_rectangle(
+                &mut mask,board_size,pill_left,pill_top,
+                pill_left+pill_width,pill_top+pill_height
+            );
+        }
     }
     Some(mask)
 }
@@ -11351,6 +11387,16 @@ mod overlay_mask_tests {
         assert_eq!(mask[(y0+12)*384+x0+12],0);
         assert!(mask.iter().filter(|&&v|v!=0).count()<384*384/5);
     }
+    #[test]
+    fn move_quality_arrow_mask_covers_rectangular_feedback_label() {
+        let mask=build_overlay_arrow_mask_rust(384,&[27],&[42],&[0],&[2],false).unwrap();
+        let (cx,cy)=overlay_mask_square_center(42,384,false);
+        let label_center_x=(cx+48.0*0.12+48.0*0.84) as usize;
+        let label_center_y=(cy-48.0*0.13-48.0*0.25) as usize;
+        assert_eq!(mask[label_center_y*384+label_center_x],1);
+        assert!(mask.iter().filter(|&&v|v!=0).count()<384*384/4);
+    }
+
     #[test]
     fn overlay_mask_covers_arrow_without_obsolete_quality_marker() {
         let mask=build_overlay_arrow_mask_rust(384,&[21],&[36],&[1],&[0],false).unwrap();
