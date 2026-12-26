@@ -10768,8 +10768,8 @@ fn build_overlay_arrow_mask_rust(
         }
         let shaft=1.75f32.max(cell*width*0.5)+2.0;
         overlay_mask_quad(&mut mask,board_size,sx1,sy1,endx,endy,shaft);
-        let nx=-uy*cell*0.25;
-        let ny=ux*cell*0.25;
+        let nx=-uy*(cell*0.25+2.0);
+        let ny=ux*(cell*0.25+2.0);
         overlay_mask_triangle(&mut mask,board_size,tipx,tipy,endx+nx,endy+ny,endx-nx,endy-ny);
         if promotion {
             let badge_shift=if dup>0 {(if dup%2==1{-1.0}else{1.0})*cell*0.045}else{0.0};
