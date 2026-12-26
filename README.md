@@ -26,6 +26,7 @@
 
 ### Changes
 
+- **Knight L-shaped suggestion arrows:** Knight moves render as two straight shaft segments with a hard 90-degree elbow and a pointed arrowhead aligned to the final leg. Other piece arrows remain direct; the Rust recognition mask covers both legs, the elbow, glow, and arrowhead.
 - **Angular suggestion arrows:** increased shaft and arrowhead proportions, removed rounded arrow stroke caps, and changed the Rust recognition mask to square-ended shaft geometry with matching wider head coverage. The mask retains a small recognition safety margin and continues to cover brilliant-arrow glow and destination badges.
 - Integrated **Adaptive Piece Rendering (APR)** into the active Rust Live Vision scan. APR enhances only uncertain square crops, is capped at 16 attempted squares per scan, and batches those crops through the existing recognizer. It does not alter captured pixels or trigger another full-board scan.
 - Folded the former read-only LatestOnlyVerifier temporal watch into DuckFusion. It reuses ordinary Live Vision observations; no additional capture, verifier, or recognition pass is introduced.
