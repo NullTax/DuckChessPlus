@@ -330,6 +330,7 @@ class BoardOverlayView(context: Context) : View(context) {
             val sy2 = y2 + directUx * perpShift
 
             val fromFile = s.move[0] - 'a'
+            val fromRank = s.move[1] - '1'
             val toFile = s.move[2] - 'a'
             val toRank = s.move[3] - '1'
             val fileDelta = kotlin.math.abs(toFile - fromFile)
