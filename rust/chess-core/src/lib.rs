@@ -115,16 +115,16 @@ pub mod live {
             let [left, top, right, bottom] = rect;
             if capture_width <= 0 || capture_height <= 0 ||
                 !rect.iter().all(|value| value.is_finite()) ||
-                left < 0.0 || top < 0.0 ||
-                right <= left || bottom <= top ||
-                right > capture_width as f32 || bottom > capture_height as f32 {
+                left < 0.0 || top < 0.0 || right <= left || bottom <= top ||
+                right > 1.0 || bottom > 1.0 {
                 return None;
             }
+            let (w, h) = (capture_width as f32, capture_height as f32);
             Some(CaptureViewRect {
-                left: left + origin_x as f32,
-                top: top + origin_y as f32,
-                width: right - left,
-                height: bottom - top,
+                left: left * w - origin_x as f32,
+                top: top * h - origin_y as f32,
+                width: (right - left) * w,
+                height: (bottom - top) * h,
             })
         }
 
@@ -2231,37 +2231,36 @@ pub mod live {
         ) -> Result<VisionObservation, &'static str> {
             if width < 160 || height < 160 || width > 4096 || height > 4096 ||
                 width.checked_mul(height).ok_or("frame_size_overflow")? != argb.len() || argb.len() > 16_000_000 { return Err("invalid_frame_dimensions"); }
-            let rgba_capacity = argb.len().checked_mul(4).ok_or("rgba_size_overflow")?;
-            let mut rgba = Vec::with_capacity(rgba_capacity);
-            for px in argb {
-                let v = *px as u32;
-                rgba.push(((v >> 16) & 0xff) as u8);
-                rgba.push(((v >> 8) & 0xff) as u8);
-                rgba.push((v & 0xff) as u8);
-                rgba.push(((v >> 24) & 0xff) as u8);
-            }
-            let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width as u32, height as u32, rgba).ok_or("rgba_buffer_invalid")?;
-            let dynamic = DynamicImage::ImageRgba8(image);
-            let mut sliced = slice_board(&Image::from_dynamic(&dynamic));
-            if let Some((x, y, side, _)) = crate::locate_board_rust(argb, width, height) {
-                let mut gray = vec![0u8; side * side];
+            let located = crate::locate_board_rust(argb, width, height);
+            let (mut squares, grid_score, left, top, right, bottom) = if let Some((x, y, side, score)) = located {
+                let mut board_img = Image::new(side, side, 1);
                 for yy in 0..side { for xx in 0..side {
                     let v = argb[(y + yy) * width + x + xx] as u32;
-                    gray[yy * side + xx] = ((((v >> 16) & 255) * 299 + ((v >> 8) & 255) * 587 + (v & 255) * 114 + 500) / 1000) as u8;
+                    board_img.data[yy * side + xx] = ((((v >> 16) & 255) * 299 + ((v >> 8) & 255) * 587 + (v & 255) * 114 + 500) / 1000) as u8;
                 }}
-                let mut board_img = Image::new(side, side, 1);
-                board_img.data.copy_from_slice(&gray);
                 let edge: Vec<usize> = (0..=8).map(|i| i * side / 8).collect();
-                sliced.squares = (0..64).map(|i| board_img.crop(edge[i % 8], edge[i / 8], edge[i % 8 + 1], edge[i / 8 + 1])).collect();
-                sliced.grid = (edge.iter().map(|e| (y + e) as _).collect::<Vec<_>>().try_into().unwrap(),
-                    edge.iter().map(|e| (x + e) as _).collect::<Vec<_>>().try_into().unwrap());
-            }
-            if sliced.squares.len() != 64 { return Err("board_slicing_failed"); }
-            erase_overlay_mask_from_squares(&mut sliced.squares, overlay_arrows, overlay_orientation_black);
+                let squares: Vec<Image> = (0..64).map(|i| board_img.crop(edge[i % 8], edge[i / 8], edge[i % 8 + 1], edge[i / 8 + 1])).collect();
+                (squares, score as f64, x as i32, y as i32, (x + side) as i32, (y + side) as i32)
+            } else {
+                let mut rgba = Vec::with_capacity(argb.len() * 4);
+                for px in argb {
+                    let v = *px as u32;
+                    rgba.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8]);
+                }
+                let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width as u32, height as u32, rgba).ok_or("rgba_buffer_invalid")?;
+                let sliced = slice_board(&Image::from_dynamic(&DynamicImage::ImageRgba8(image)));
+                let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
+                let bottom = *sliced.grid.0.last().ok_or("missing_horizontal_grid")? as i32;
+                let left = *sliced.grid.1.first().ok_or("missing_vertical_grid")? as i32;
+                let right = *sliced.grid.1.last().ok_or("missing_vertical_grid")? as i32;
+                (sliced.squares, sliced.score as f64, left, top, right, bottom)
+            };
+            if squares.len() != 64 { return Err("board_slicing_failed"); }
+            erase_overlay_mask_from_squares(&mut squares, overlay_arrows, overlay_orientation_black);
         
             let engine = recognizer().ok_or("recognizer_unavailable")?;
             let model = engine.lock().map_err(|_| "recognizer_lock_poisoned")?;
-            let classified = model.classify_board_with_confidence(&sliced.squares).map_err(|_| "piece_classifier_failed")?;
+            let classified = model.classify_board_with_confidence(&squares).map_err(|_| "piece_classifier_failed")?;
             if classified.len() != 64 { return Err("classifier_returned_wrong_square_count"); }
         
             // The CNN labels are in screen row-major order. Infer which army occupies the
@@ -2307,10 +2306,6 @@ pub mod live {
             }
             if !crate::plausible_position(&board) { return Err("implausible_recognized_board"); }
         
-            let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
-            let bottom = *sliced.grid.0.last().ok_or("missing_horizontal_grid")? as i32;
-            let left = *sliced.grid.1.first().ok_or("missing_vertical_grid")? as i32;
-            let right = *sliced.grid.1.last().ok_or("missing_vertical_grid")? as i32;
             let size = (right - left).min(bottom - top);
             if left < 0 || top < 0 || size < 120 || left + size > width as i32 ||
                 top + size > height as i32 { return Err("invalid_board_bounds"); }
@@ -2320,7 +2315,7 @@ pub mod live {
                 square_confidences: confidences,
                 square_margins: margins,
                 overall_confidence: confidence_sum / 64.0,
-                grid_score: sliced.score,
+                grid_score: grid_score as _,
                 orientation: orientation.to_owned(),
                 left,
                 top,
