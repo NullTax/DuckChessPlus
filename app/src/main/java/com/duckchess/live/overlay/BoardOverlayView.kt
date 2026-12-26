@@ -32,11 +32,11 @@ import kotlin.math.sin
 class BoardOverlayView(context: Context) : View(context) {
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+        strokeCap = Paint.Cap.BUTT
     }
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+        strokeCap = Paint.Cap.BUTT
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val badgeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -243,10 +243,10 @@ class BoardOverlayView(context: Context) : View(context) {
             } else 0
 
             val (baseColor, widthScale) = when (s.category) {
-                MoveCategory.BRILLIANT -> Color.rgb(38, 194, 163) to 0.125f
-                MoveCategory.BEST -> if (idx == 0) Color.rgb(217, 255, 72) to 0.12f else Color.rgb(91, 207, 106) to 0.105f
-                MoveCategory.GOOD -> Color.rgb(91, 207, 106) to 0.10f
-                MoveCategory.PREMOVE -> Color.rgb(255, 92, 85) to 0.12f
+                MoveCategory.BRILLIANT -> Color.rgb(38, 194, 163) to 0.19f
+                MoveCategory.BEST -> if (idx == 0) Color.rgb(217, 255, 72) to 0.19f else Color.rgb(91, 207, 106) to 0.175f
+                MoveCategory.GOOD -> Color.rgb(91, 207, 106) to 0.17f
+                MoveCategory.PREMOVE -> Color.rgb(255, 92, 85) to 0.18f
             }
 
             if (s.category == MoveCategory.PREMOVE) {
@@ -287,8 +287,8 @@ class BoardOverlayView(context: Context) : View(context) {
             linePaint.strokeWidth = max(dp(3.5f), cell * widthScale)
             canvas.drawLine(sx1, sy1, lineEndX, lineEndY, linePaint)
 
-            val nx = -uy * (cell * 0.20f)
-            val ny = ux * (cell * 0.20f)
+            val nx = -uy * (cell * 0.25f)
+            val ny = ux * (cell * 0.25f)
             arrowHeadPath.reset()
             arrowHeadPath.moveTo(tipX, tipY)
             arrowHeadPath.lineTo(lineEndX + nx, lineEndY + ny)
