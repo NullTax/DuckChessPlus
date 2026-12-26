@@ -11679,8 +11679,10 @@ fn build_overlay_arrow_mask_rust(
         let (x2,y2)=overlay_mask_square_center(t,board_size,black);
         if quality_label {
             // The persistent feedback is a small symbol badge only, never a move arrow.
-            let badge_width=cell*0.46;
-            let badge_height=cell*0.34;
+            // Account for the entry animation's maximum 1.22x badge scale,
+            // while keeping the recognition mask tightly around the board symbol.
+            let badge_width=cell*0.58;
+            let badge_height=cell*0.46;
             let badge_center_x=x2+cell*0.25;
             let badge_center_y=y2-cell*0.25;
             let left=(badge_center_x-badge_width*0.5).clamp(0.0,(board_size as f32-badge_width).max(0.0));
