@@ -685,20 +685,21 @@ pub mod live {
             let mut reusable_capture = LIVE_CAPTURE_BUFFER.get_or_init(|| Mutex::new(Vec::new()))
                 .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let copy_started = std::time::Instant::now();
-            let mut temporary_capture = None;
-            let argb: &[i32] = if count.saturating_mul(std::mem::size_of::<i32>()) <= MAX_REUSED_CAPTURE_BYTES {
+            let needs_temporary_capture =
+                count.saturating_mul(std::mem::size_of::<i32>()) > MAX_REUSED_CAPTURE_BYTES;
+            let mut temporary_capture =
+                needs_temporary_capture.then(|| vec![0i32; count]);
+            let argb: &[i32] = if let Some(frame) = temporary_capture.as_mut() {
+                if env.get_int_array_region(&pixels, 0, frame).is_err() {
+                    return std::ptr::null_mut();
+                }
+                frame.as_slice()
+            } else {
                 reusable_capture.resize(count, 0);
                 if env.get_int_array_region(&pixels, 0, &mut reusable_capture[..count]).is_err() {
                     return std::ptr::null_mut();
                 }
                 &reusable_capture[..count]
-            } else {
-                let mut frame = vec![0i32; count];
-                if env.get_int_array_region(&pixels, 0, &mut frame).is_err() {
-                    return std::ptr::null_mut();
-                }
-                temporary_capture = Some(frame);
-                temporary_capture.as_deref().unwrap_or(&[])
             };
             vision_performance().last_jni_copy_us.store(
                 copy_started.elapsed().as_micros() as u64, Ordering::Relaxed
@@ -2651,17 +2652,14 @@ pub mod live {
                 (score as f64, x as i32, y as i32, (x + side) as i32, (y + side) as i32)
             } else {
                 let frame_bytes = width.saturating_mul(height).saturating_mul(3);
-                let mut temporary_frame = None;
-                let frame = if frame_bytes <= MAX_REUSED_FRAME_RGB_BYTES {
+                let sliced = if frame_bytes <= MAX_REUSED_FRAME_RGB_BYTES {
                     fill_rgb_frame(&mut scratch.frame_rgb, argb, width, height);
-                    &scratch.frame_rgb
+                    slice_board(&scratch.frame_rgb)
                 } else {
                     let mut frame = Image::new(width, height, 3);
                     fill_rgb_frame(&mut frame, argb, width, height);
-                    temporary_frame = Some(frame);
-                    temporary_frame.as_ref().expect("temporary fallback frame")
+                    slice_board(&frame)
                 };
-                let sliced = slice_board(frame);
                 let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
                 let bottom = *sliced.grid.0.last().ok_or("missing_horizontal_grid")? as i32;
                 let left = *sliced.grid.1.first().ok_or("missing_vertical_grid")? as i32;
