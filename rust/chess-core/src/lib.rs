@@ -2109,10 +2109,12 @@ pub mod live {
 
             fn set_position(&mut self, key: PositionKey, preserve_previous_work: bool) {
                 if self.current.as_ref() == Some(&key) { return; }
+                let same_session = self.current.as_ref()
+                    .is_some_and(|previous| previous.session_id == key.session_id);
                 self.current = Some(key);
-                // A single opponent reply preserves the preceding player's grade.
-                // A new player move, sync, or correction invalidates it.
-                if !preserve_previous_work {
+                // A single opponent reply preserves the preceding player's grade only
+                // within the same live session. New sessions always invalidate old work.
+                if !preserve_previous_work || !same_session {
                     self.advance_token();
                     if self.pending.take().is_some() { self.discarded = self.discarded.saturating_add(1); }
                     if self.completed.take().is_some() { self.discarded = self.discarded.saturating_add(1); }
