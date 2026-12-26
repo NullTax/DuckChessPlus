@@ -586,7 +586,7 @@ pub mod live {
         use jni::sys::{jboolean, jint, jfloat, jfloatArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
         use std::sync::{Mutex, OnceLock};
         use std::sync::atomic::Ordering;
-        use super::vision_performance;
+        use crate::vision_performance;
         use jni::JNIEnv;
         use serde_json::json;
         
