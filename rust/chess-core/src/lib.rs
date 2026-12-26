@@ -582,13 +582,16 @@ pub mod live {
     }
 
     pub mod jni {
-        use jni::objects::{JClass, JFloatArray, JIntArray, JObjectArray, JString};
-        use jni::sys::{jboolean, jint, jfloat, jfloatArray, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
+        use jni::objects::{JClass, JIntArray, JObjectArray, JString};
+        use jni::sys::{jboolean, jint, jfloat, jfloatArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
+        use std::sync::{Mutex, OnceLock};
+        use std::sync::atomic::Ordering;
+        use super::vision_performance;
         use jni::JNIEnv;
         use serde_json::json;
         
         use super::{remove_session, session};
-        use super::arrows::{Arrow, arrow_coordinates};
+        use super::arrows::Arrow;
         use super::autoplay::{bot_target_allowed, tap_points};
         use super::position::{Position, parse_square};
         
@@ -714,7 +717,7 @@ pub mod live {
                 if forced { crate::invalidate_tracked_board_rust(); }
                 let disputed = pipeline.state.snapshot.disputed_since_ms > 0;
                 let ticket = pipeline.state.begin_frame(frame_sequence as u64, timestamp_ms as u64, forced);
-                if let Some(ticket) = ticket {
+                if let Some(_ticket) = ticket {
                     // Stable full-screen thumbnails are skipped natively. During dispute, retry
                     // recognition periodically even on identical pixels, and never gate Force Sync.
                     let retry_dispute = disputed && frame_sequence % 3 == 0;
@@ -1011,7 +1014,7 @@ pub mod live {
                 read_string(&mut env, &package_name), read_string(&mut env, &visible_text)
             ) else { return JNI_FALSE; };
             let Some(s) = session(session_id) else { return JNI_FALSE; };
-            let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
+            let Ok(pipeline) = s.lock() else { return JNI_FALSE; };
             let current = &pipeline.state.snapshot;
             let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
             if pipeline.auto_play.can_dispatch_move(position, current.board_generation,
@@ -1076,7 +1079,7 @@ pub mod live {
         
         #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeMapCaptureRect(
-            mut env: JNIEnv<'_>, _class: JClass<'_>,
+            env: JNIEnv<'_>, _class: JClass<'_>,
             left: jfloat, top: jfloat, right: jfloat, bottom: jfloat,
             capture_width: jint, capture_height: jint, origin_x: jint, origin_y: jint
         ) -> jfloatArray {
@@ -1148,7 +1151,7 @@ pub mod live {
         
         #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeDiagnostics(
-            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+            env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
         ) -> jstring {
             let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
             let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
@@ -1167,8 +1170,6 @@ pub mod live {
     }
 
     pub mod position {
-        use std::fmt::Write;
-        
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub struct Position {
             pub board: [u8; 64], // a1..h8
@@ -1512,7 +1513,7 @@ pub mod live {
     }
 
     pub mod state {
-        use super::position::{Position, format_path, infer_side_to_move};
+        use super::position::{Position, infer_side_to_move};
         
         #[derive(Clone, Copy, Debug)]
         pub struct FrameTicket {
@@ -2041,7 +2042,7 @@ pub mod live {
         
             pub fn load_builtin_gzip(&mut self, compressed: &[u8]) -> Result<usize, String> {
                 if compressed.len() > MAX_BUILTIN_GZIP_BYTES { return Err("built-in themes exceed compressed size limit".into()); }
-                let mut decoder = GzDecoder::new(Cursor::new(compressed));
+                let decoder = GzDecoder::new(Cursor::new(compressed));
                 let mut raw = Vec::new();
                 decoder.take((MAX_BUILTIN_RAW_BYTES + 1) as u64).read_to_end(&mut raw)
                     .map_err(|e| e.to_string())?;
