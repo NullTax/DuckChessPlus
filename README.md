@@ -9,13 +9,40 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v4.3-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v4.4-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v4.4
+
+### New
+
+- **Latest-only Move Quality Worker:** moved played-move grading to an independent background worker in Rust. It uses one replaceable pending slot; newer requests supersede queued work, and older in-flight results are discarded before publication.
+- **Cinematic quality symbols:** replaced persistent move-quality arrows and word labels with category-specific symbols: Brilliant `!!`, Best `★`, Excellent `!`, Good `✓`, Inaccuracy `?!`, Mistake `?`, and Blunder `??`. Each category has its own color and entrance animation.
+
+### Changes
+
+- **Symbol-only persistence:** the classification symbol remains through the opponent's turn and move. It is cleared when the next move by the selected player is recognized. The existing ON/OFF setting is unchanged.
+- **Plain candidate arrows:** primary suggestions are solid green; alternatives are solid yellow. Both use the same shaft thickness and shape. Yellow alternatives have no glow, halo, or bloom.
+- **Fast and Balanced candidates:** both modes now use the configured candidate count, up to six. Maximum and Ultra retain one primary green recommendation.
+- **Native Full selection:** the engine selector identifies the packaged Native ARM64 engine separately from the downloaded Full WASM fallback. Native Full is selectable for Fast and Balanced as well; Maximum and Ultra retain their Full override.
+
+### Fixes
+
+- **Non-blocking quality grading:** Stockfish's callback now only submits an immutable grading request to the Rust worker. Classification runs independently and does not acquire the RIBS session lock or Stockfish UCI locks.
+- **Stale grading rejection:** the worker validates session, board generation, and exact post-move FEN. A newer board invalidates pending work and prevents an older result from being published.
+- **Missing candidate arrows:** Fast no longer hard-codes MultiPV 1. Rust retains legal alternatives even when their evaluation is more than one pawn behind the top line, and merges still-legal prior candidates while fresh MultiPV lines arrive.
+- **Fallback candidate count:** the tactical fallback can also return up to six candidates.
+- **Yellow arrow glow:** removed the special Brilliant glow pass from suggestion arrows and removed the corresponding excess glow mask. Recognition masking now covers the plain arrow geometry and the small persistent quality-symbol badge.
+
+### Improvements
+
+- Added Rust tests for latest-request replacement, stale in-flight result rejection, position-change invalidation, six-candidate Fast/Balanced profiles, partial MultiPV merging, and retaining legal alternatives with large evaluation gaps.
+- Added Kotlin regression tests for Native Full selection and visible thinking-level labels across Fast, Balanced, Maximum, and Ultra.
 
 ## v4.3
 
