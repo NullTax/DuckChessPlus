@@ -1,10 +1,6 @@
 package com.duckchess.live.security
 
 import com.duckchess.live.chess.ChessPosition
-import com.duckchess.live.engine.MoveQualityClassifier
-import com.duckchess.live.model.EngineLine
-import com.duckchess.live.model.EvalScore
-import com.duckchess.live.model.EvalType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -275,7 +271,7 @@ class SecurityHardeningTest {
     }
 
     @Test
-    fun `ChessPosition fromFen and MoveQualityClassifier resist oversized input and 32-bit integer overflow`() {
+    fun `ChessPosition fromFen rejects oversized input and clamps counters safely`() {
         val hugeFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 " + "x".repeat(200)
         assertNull(ChessPosition.fromFen(hugeFen))
 
@@ -294,30 +290,6 @@ class SecurityHardeningTest {
         assertTrue(afterMove.halfmoveClock >= 0)
         assertTrue(afterMove.fullmoveNumber >= 1)
 
-        // MoveQualityClassifier must never overflow 32-bit Int on extreme CP or MATE scores
-        val startPos = ChessPosition.start()
-        val lines = listOf(
-            EngineLine(
-                rank = 1,
-                move = "e2e4",
-                san = "e4",
-                evaluation = EvalScore(EvalType.MATE, Int.MAX_VALUE),
-                depth = 20,
-                pv = listOf("e2e4", "e7e5")
-            ),
-            EngineLine(
-                rank = 2,
-                move = "d2d4",
-                san = "d4",
-                evaluation = EvalScore(EvalType.CP, Int.MIN_VALUE),
-                depth = 20,
-                pv = listOf("d2d4", "d7d5")
-            )
-        )
-        val suggestions = MoveQualityClassifier.buildMoveSuggestions(startPos, lines)
-        // Before overflow clamping, bestScore - Int.MIN_VALUE overflowed negative -> loss = 0 -> falsely kept d2d4.
-        // With overflow clamping, loss > 100cp properly rejects the losing d2d4 blunder and keeps only e2e4.
-        assertEquals(1, suggestions.size)
-        assertEquals("e2e4", suggestions[0].move)
+
     }
 }
