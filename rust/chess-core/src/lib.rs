@@ -3380,9 +3380,9 @@ pub mod live {
             ).unwrap();
             let accepted = previous.apply_uci("e2e4").unwrap();
             p.duck_fusion.begin(2, 10, accepted, Some(previous));
-            assert!(p.duck_fusion.is_pending());
+            assert!(p.duck_fusion.diagnostics().contains("duckFusionPending=1"));
             p.reset();
-            assert!(!p.duck_fusion.is_pending());
+            assert!(p.duck_fusion.diagnostics().contains("duckFusionPending=0"));
         }
 
         #[test]
@@ -3607,10 +3607,6 @@ impl LiveFusionObserver {
         self.disagreements = self.disagreements.saturating_add(1);
         self.pending = Some(pending);
         None
-    }
-
-    pub fn is_pending(&self) -> bool {
-        self.pending.is_some()
     }
 
     pub fn reset(&mut self) {
