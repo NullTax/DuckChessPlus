@@ -1342,29 +1342,6 @@ pub mod live {
         }
 
         #[no_mangle]
-        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeClassifyPlayedMoveQuality(
-            mut env: JNIEnv<'_>, _class: JClass<'_>,
-            fen_before: JString<'_>, move_uci: JString<'_>, fen_after: JString<'_>,
-            before_type: JString<'_>, before_value: jint,
-            after_type: JString<'_>, after_value: jint, brilliant_hint: jboolean
-        ) -> jstring {
-            let (Some(fen_before), Some(move_uci), Some(fen_after), Some(before_type), Some(after_type)) = (
-                read_string(&mut env, &fen_before), read_string(&mut env, &move_uci),
-                read_string(&mut env, &fen_after), read_string(&mut env, &before_type),
-                read_string(&mut env, &after_type)
-            ) else { return std::ptr::null_mut(); };
-            if fen_before.len() > 256 || fen_after.len() > 256 || move_uci.len() > 5 {
-                return std::ptr::null_mut();
-            }
-            let Some(result) = quality::classify_played_move_quality_json(
-                &fen_before, &move_uci, &fen_after,
-                &before_type, before_value, &after_type, after_value,
-                brilliant_hint == JNI_TRUE
-            ) else { return std::ptr::null_mut(); };
-            env.new_string(result).map_or(std::ptr::null_mut(), |value| value.into_raw())
-        }
-
-        #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeSubmitPlayedMoveQuality(
             mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, generation: jlong,
             fen_before: JString<'_>, move_uci: JString<'_>, fen_after: JString<'_>,
@@ -2330,7 +2307,7 @@ pub mod live {
             }
 
             #[test]
-            fn position_change_discards_pending_and_completed_results() {
+            fn position_change_discards_pending_job_and_its_late_result() {
                 let first = PositionKey {
                     session_id: 1, generation: 4, fen: "after".to_owned()
                 };
@@ -2345,6 +2322,41 @@ pub mod live {
                 state.complete(old, Some("{\"move\":\"e2e4\"}".to_owned()));
                 assert!(state.completed.is_none());
                 assert_eq!(state.discarded, 1);
+            }
+
+            #[test]
+            fn new_position_discards_an_unread_completed_result() {
+                let first = PositionKey {
+                    session_id: 1, generation: 4, fen: "after".to_owned()
+                };
+                let second = PositionKey {
+                    session_id: 1, generation: 5, fen: "reply".to_owned()
+                };
+                let mut state = QueueState { running: true, ..QueueState::default() };
+                state.set_position(first.clone());
+                state.submit(request(first, "e2e4"));
+                let job = state.pending.take().unwrap();
+                state.complete(job, Some("{\"move\":\"e2e4\"}".to_owned()));
+                assert!(state.completed.is_some());
+                state.set_position(second);
+                assert!(state.completed.is_none());
+                assert_eq!(state.discarded, 1);
+            }
+
+            #[test]
+            fn newer_request_replaces_unread_completed_result() {
+                let key = PositionKey {
+                    session_id: 1, generation: 4, fen: "after".to_owned()
+                };
+                let mut state = QueueState { running: true, ..QueueState::default() };
+                state.set_position(key.clone());
+                state.submit(request(key.clone(), "e2e4"));
+                let job = state.pending.take().unwrap();
+                state.complete(job, Some("{\"move\":\"e2e4\"}".to_owned()));
+                assert!(state.completed.is_some());
+                assert!(state.submit(request(key, "d2d4")));
+                assert!(state.completed.is_none());
+                assert_eq!(state.replaced, 1);
             }
         }
     }
