@@ -3,6 +3,27 @@ use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlo
 use jni::JNIEnv;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Default)]
+struct VisionPerformance {
+    board_track_hits: AtomicU64,
+    board_track_full_searches: AtomicU64,
+    square_cache_hits: AtomicU64,
+    square_cache_misses: AtomicU64,
+    square_cache_evictions: AtomicU64,
+    square_cache_bytes: AtomicU64,
+    last_locate_us: AtomicU64,
+    last_prepare_us: AtomicU64,
+    last_overlay_us: AtomicU64,
+    last_classify_us: AtomicU64,
+}
+
+static VISION_PERFORMANCE: OnceLock<VisionPerformance> = OnceLock::new();
+
+fn vision_performance() -> &'static VisionPerformance {
+    VISION_PERFORMANCE.get_or_init(VisionPerformance::default)
+}
 
 // Native live-analysis pipeline: Rust owns vision, synchronization, verification,
 // move matching, engine result generations, arrow state and Auto Play validation.
@@ -718,12 +739,15 @@ pub mod live {
                 let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 pipeline.arrows.current_arrow_context()
             };
+            let vision_started = std::time::Instant::now();
             let (observation, scan_failure) = match super::vision::scan_frame(
                 &argb, width as usize, height as usize, &overlay_arrows, overlay_orientation_black
             ) {
                 Ok(observation) => (Some(observation), None),
                 Err(reason) => (None, Some(reason)),
             };
+            let vision_elapsed_us = vision_started.elapsed().as_micros() as u64;
+            let vision_cache_diagnostics = super::vision::cache_diagnostics();
             let (decision, board_changed) = {
                 let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 let previous_fen = pipeline.state.snapshot.position.as_ref()
@@ -734,6 +758,10 @@ pub mod live {
                 if let Some(reason) = scan_failure {
                     decision.diagnostics = format!("{} scanFailure={}", decision.diagnostics, reason);
                 }
+                decision.diagnostics = format!(
+                    "{} visionUs={} {}",
+                    decision.diagnostics, vision_elapsed_us, vision_cache_diagnostics
+                );
                 pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
                 let accepted_position = matches!(
                     decision.status,
@@ -2297,8 +2325,8 @@ pub mod live {
     }
 
     pub mod vision {
-        use image::{DynamicImage, ImageBuffer, Rgba};
         use std::sync::{Mutex, OnceLock};
+        use std::time::Instant;
         
         use crate::chesstal::{Image, PieceRecognizer, slice_board};
         use super::arrows::Arrow;
@@ -2322,6 +2350,152 @@ pub mod live {
             LIVE_RECOGNIZER.get_or_init(|| PieceRecognizer::with_threads(1).map(Mutex::new)
                 .map_err(|e| e.to_string())).as_ref().ok()
         }
+
+        const SQUARE_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+        const CACHEABLE_SQUARE_CONFIDENCE: f32 = 0.72;
+        const CACHEABLE_SQUARE_MARGIN: f32 = 0.18;
+
+        #[derive(Clone)]
+        struct SquareCacheEntry {
+            width: usize,
+            height: usize,
+            channels: usize,
+            pixels: Vec<u8>,
+            result: (Option<char>, f32, f32),
+            sequence: u64,
+        }
+
+        struct SquareRecognitionCache {
+            entries: Vec<Option<SquareCacheEntry>>,
+            bytes: usize,
+        }
+
+        impl Default for SquareRecognitionCache {
+            fn default() -> Self {
+                Self { entries: (0..64).map(|_| None).collect(), bytes: 0 }
+            }
+        }
+
+        impl SquareRecognitionCache {
+            fn lookup(&self, index: usize, image: &Image) -> Option<(Option<char>, f32, f32)> {
+                let entry = self.entries.get(index)?.as_ref()?;
+                if entry.width == image.width && entry.height == image.height &&
+                    entry.channels == image.channels && entry.pixels == image.data {
+                    Some(entry.result)
+                } else {
+                    None
+                }
+            }
+
+            fn store(&mut self, index: usize, image: &Image,
+                result: (Option<char>, f32, f32), sequence: u64) {
+                if index >= 64 || image.channels != 1 || image.data.is_empty() ||
+                    image.data.len() > SQUARE_CACHE_MAX_BYTES ||
+                    result.1 < CACHEABLE_SQUARE_CONFIDENCE ||
+                    result.2 < CACHEABLE_SQUARE_MARGIN {
+                    return;
+                }
+                if self.entries[index].as_ref().is_some_and(|entry| entry.sequence > sequence) {
+                    return;
+                }
+                if let Some(old) = self.entries[index].take() {
+                    self.bytes = self.bytes.saturating_sub(old.pixels.len());
+                }
+                let needed = image.data.len();
+                while self.bytes.saturating_add(needed) > SQUARE_CACHE_MAX_BYTES {
+                    let oldest = self.entries.iter().enumerate()
+                        .filter_map(|(slot, entry)| entry.as_ref().map(|value| (slot, value.sequence)))
+                        .min_by_key(|(_, generation)| *generation)
+                        .map(|(slot, _)| slot);
+                    let Some(oldest) = oldest else { break; };
+                    if let Some(old) = self.entries[oldest].take() {
+                        self.bytes = self.bytes.saturating_sub(old.pixels.len());
+                        vision_performance().square_cache_evictions.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                if self.bytes.saturating_add(needed) <= SQUARE_CACHE_MAX_BYTES {
+                    self.entries[index] = Some(SquareCacheEntry {
+                        width: image.width, height: image.height, channels: image.channels,
+                        pixels: image.data.clone(), result, sequence
+                    });
+                    self.bytes += needed;
+                }
+                vision_performance().square_cache_bytes.store(self.bytes as u64, Ordering::Relaxed);
+            }
+        }
+
+        static SQUARE_RECOGNITION_CACHE: OnceLock<Mutex<SquareRecognitionCache>> = OnceLock::new();
+        static NEXT_SCAN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+        struct ScanScratch {
+            frame_rgb: Image,
+            squares: Vec<Image>,
+        }
+
+        impl Default for ScanScratch {
+            fn default() -> Self {
+                Self { frame_rgb: Image::new(0, 0, 3), squares: Vec::with_capacity(64) }
+            }
+        }
+
+        static SCAN_SCRATCH: OnceLock<Mutex<ScanScratch>> = OnceLock::new();
+
+        fn resize_image_buffer(image: &mut Image, width: usize, height: usize, channels: usize) {
+            image.width = width;
+            image.height = height;
+            image.channels = channels;
+            image.data.resize(width.saturating_mul(height).saturating_mul(channels), 0);
+        }
+
+        fn fill_reused_board_squares(
+            squares: &mut Vec<Image>, argb: &[i32], frame_width: usize,
+            left: usize, top: usize, side: usize
+        ) {
+            squares.resize_with(64, || Image::new(0, 0, 1));
+            for index in 0..64 {
+                let col = index % 8;
+                let row = index / 8;
+                let x0 = col * side / 8;
+                let x1 = (col + 1) * side / 8;
+                let y0 = row * side / 8;
+                let y1 = (row + 1) * side / 8;
+                let square = &mut squares[index];
+                resize_image_buffer(square, x1 - x0, y1 - y0, 1);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let value = argb[(top + y) * frame_width + left + x] as u32;
+                        square.data[(y - y0) * square.width + (x - x0)] =
+                            ((((value >> 16) & 255) * 299 + ((value >> 8) & 255) * 587 +
+                                (value & 255) * 114 + 500) / 1000) as u8;
+                    }
+                }
+            }
+        }
+
+        fn copy_squares_reusing_buffers(destination: &mut Vec<Image>, source: &[Image]) {
+            destination.resize_with(source.len(), || Image::new(0, 0, 1));
+            for (target, original) in destination.iter_mut().zip(source) {
+                resize_image_buffer(target, original.width, original.height, original.channels);
+                target.data.copy_from_slice(&original.data);
+            }
+        }
+
+        pub(super) fn cache_diagnostics() -> String {
+            let perf = vision_performance();
+            format!(
+                "trackHit={} fullLocate={} squareHit={} squareMiss={} cacheEvict={} cacheKB={} locateUs={} prepareUs={} overlayUs={} classifyUs={}",
+                perf.board_track_hits.load(Ordering::Relaxed),
+                perf.board_track_full_searches.load(Ordering::Relaxed),
+                perf.square_cache_hits.load(Ordering::Relaxed),
+                perf.square_cache_misses.load(Ordering::Relaxed),
+                perf.square_cache_evictions.load(Ordering::Relaxed),
+                perf.square_cache_bytes.load(Ordering::Relaxed) / 1024,
+                perf.last_locate_us.load(Ordering::Relaxed),
+                perf.last_prepare_us.load(Ordering::Relaxed),
+                perf.last_overlay_us.load(Ordering::Relaxed),
+                perf.last_classify_us.load(Ordering::Relaxed)
+            )
+        }
         
         fn erase_overlay_mask_from_squares(
             squares: &mut [Image],
@@ -2336,17 +2510,42 @@ pub mod live {
             // Reuse the exact same Rust painter geometry as the overlay capture-mask path.
             // The recognition images are grayscale, and marked arrow pixels are inpainted
             // from nearby unmarked pixels before the CNN sees the 64 squares.
-            let Some(mask) = crate::build_overlay_arrow_mask_rust(
-                384, &from, &to, &categories, &promotions, orientation_black
-            ) else { return; };
+            static OVERLAY_MASK_CACHE: OnceLock<Mutex<Option<(Vec<Arrow>, bool, Vec<u8>)>>> =
+                OnceLock::new();
+            let cache = OVERLAY_MASK_CACHE.get_or_init(|| Mutex::new(None));
+            let mut cached = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let refresh = cached.as_ref().map_or(true, |(old_arrows, old_orientation, _)| {
+                *old_orientation != orientation_black || old_arrows.as_slice() != arrows
+            });
+            if refresh {
+                let Some(mask) = crate::build_overlay_arrow_mask_rust(
+                    384, &from, &to, &categories, &promotions, orientation_black
+                ) else { return; };
+                *cached = Some((arrows.to_vec(), orientation_black, mask));
+            }
+            let Some((_, _, mask)) = cached.as_ref() else { return; };
             const BOARD: usize = 384;
             const CELL: usize = 48;
+            let mut original = Vec::new();
             for square_index in 0..64 {
                 let image = &mut squares[square_index];
                 if image.channels != 1 || image.width == 0 || image.height == 0 { continue; }
                 let row = square_index / 8;
                 let col = square_index % 8;
-                let original = image.data.clone();
+                let mask_top = row * CELL;
+                let mask_left = col * CELL;
+                let mut affected = false;
+                'mask_check: for my in mask_top..mask_top + CELL {
+                    for mx in mask_left..mask_left + CELL {
+                        if mask[my * BOARD + mx] != 0 {
+                            affected = true;
+                            break 'mask_check;
+                        }
+                    }
+                }
+                if !affected { continue; }
+                original.clear();
+                original.extend_from_slice(&image.data);
                 for y in 0..image.height {
                     for x in 0..image.width {
                         let mx = col * CELL + ((x as f32 + 0.5) * CELL as f32 / image.width as f32) as usize;
@@ -2393,37 +2592,73 @@ pub mod live {
         ) -> Result<VisionObservation, &'static str> {
             if width < 160 || height < 160 || width > 4096 || height > 4096 ||
                 width.checked_mul(height).ok_or("frame_size_overflow")? != argb.len() || argb.len() > 16_000_000 { return Err("invalid_frame_dimensions"); }
-            let located = crate::locate_board_rust(argb, width, height);
-            let (mut squares, grid_score, left, top, right, bottom) = if let Some((x, y, side, score)) = located {
-                let mut board_img = Image::new(side, side, 1);
-                for yy in 0..side { for xx in 0..side {
-                    let v = argb[(y + yy) * width + x + xx] as u32;
-                    board_img.data[yy * side + xx] = ((((v >> 16) & 255) * 299 + ((v >> 8) & 255) * 587 + (v & 255) * 114 + 500) / 1000) as u8;
-                }}
-                let edge: Vec<usize> = (0..=8).map(|i| i * side / 8).collect();
-                let squares: Vec<Image> = (0..64).map(|i| board_img.crop(edge[i % 8], edge[i / 8], edge[i % 8 + 1], edge[i / 8 + 1])).collect();
-                (squares, score as f64, x as i32, y as i32, (x + side) as i32, (y + side) as i32)
+            let scan_sequence = NEXT_SCAN_SEQUENCE.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
+            let locate_started = Instant::now();
+            let located = crate::locate_board_tracked_rust(argb, width, height);
+            vision_performance().last_locate_us.store(locate_started.elapsed().as_micros() as u64, Ordering::Relaxed);
+
+            let mut scratch = SCAN_SCRATCH.get_or_init(|| Mutex::new(ScanScratch::default()))
+                .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let prepare_started = Instant::now();
+            let (grid_score, left, top, right, bottom) = if let Some((x, y, side, score)) = located {
+                fill_reused_board_squares(&mut scratch.squares, argb, width, x, y, side);
+                (score as f64, x as i32, y as i32, (x + side) as i32, (y + side) as i32)
             } else {
-                let mut rgba = Vec::with_capacity(argb.len() * 4);
-                for px in argb {
-                    let v = *px as u32;
-                    rgba.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8]);
+                resize_image_buffer(&mut scratch.frame_rgb, width, height, 3);
+                for (pixel, output) in argb.iter().zip(scratch.frame_rgb.data.chunks_exact_mut(3)) {
+                    let value = *pixel as u32;
+                    output[0] = (value >> 16) as u8;
+                    output[1] = (value >> 8) as u8;
+                    output[2] = value as u8;
                 }
-                let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width as u32, height as u32, rgba).ok_or("rgba_buffer_invalid")?;
-                let sliced = slice_board(&Image::from_dynamic(&DynamicImage::ImageRgba8(image)));
+                let sliced = slice_board(&scratch.frame_rgb);
                 let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
                 let bottom = *sliced.grid.0.last().ok_or("missing_horizontal_grid")? as i32;
                 let left = *sliced.grid.1.first().ok_or("missing_vertical_grid")? as i32;
                 let right = *sliced.grid.1.last().ok_or("missing_vertical_grid")? as i32;
-                (sliced.squares, sliced.score as f64, left, top, right, bottom)
+                copy_squares_reusing_buffers(&mut scratch.squares, &sliced.squares);
+                (sliced.score as f64, left, top, right, bottom)
             };
-            if squares.len() != 64 { return Err("board_slicing_failed"); }
-            erase_overlay_mask_from_squares(&mut squares, overlay_arrows, overlay_orientation_black);
-        
-            let engine = recognizer().ok_or("recognizer_unavailable")?;
-            let model = engine.lock().map_err(|_| "recognizer_lock_poisoned")?;
-            let classified = model.classify_board_with_confidence(&squares).map_err(|_| "piece_classifier_failed")?;
-            if classified.len() != 64 { return Err("classifier_returned_wrong_square_count"); }
+            vision_performance().last_prepare_us.store(prepare_started.elapsed().as_micros() as u64, Ordering::Relaxed);
+            if scratch.squares.len() != 64 { return Err("board_slicing_failed"); }
+
+            let overlay_started = Instant::now();
+            erase_overlay_mask_from_squares(&mut scratch.squares, overlay_arrows, overlay_orientation_black);
+            vision_performance().last_overlay_us.store(overlay_started.elapsed().as_micros() as u64, Ordering::Relaxed);
+
+            let classify_started = Instant::now();
+            let mut classified = [(None, 0.0f32, 0.0f32); 64];
+            let mut misses = Vec::with_capacity(64);
+            {
+                let cache = SQUARE_RECOGNITION_CACHE.get_or_init(|| Mutex::new(SquareRecognitionCache::default()));
+                let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                for index in 0..64 {
+                    if let Some(result) = cache.lookup(index, &scratch.squares[index]) {
+                        classified[index] = result;
+                        vision_performance().square_cache_hits.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        misses.push(index);
+                        vision_performance().square_cache_misses.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            if !misses.is_empty() {
+                let engine = recognizer().ok_or("recognizer_unavailable")?;
+                let model = engine.lock().map_err(|_| "recognizer_lock_poisoned")?;
+                let uncached_squares: Vec<&Image> = misses.iter()
+                    .map(|&index| &scratch.squares[index]).collect();
+                let fresh = model.classify_board_refs_with_confidence(&uncached_squares)
+                    .map_err(|_| "piece_classifier_failed")?;
+                if fresh.len() != misses.len() { return Err("classifier_returned_wrong_square_count"); }
+                let cache = SQUARE_RECOGNITION_CACHE.get_or_init(|| Mutex::new(SquareRecognitionCache::default()));
+                let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                for (index, result) in misses.into_iter().zip(fresh) {
+                    classified[index] = result;
+                    cache.store(index, &scratch.squares[index], result, scan_sequence);
+                }
+            }
+            vision_performance().last_classify_us.store(classify_started.elapsed().as_micros() as u64, Ordering::Relaxed);
+            let classified = classified.to_vec();
         
             // The CNN labels are in screen row-major order. Infer which army occupies the
             // lower ranks before converting to canonical a1..h8 square indexing.
@@ -2501,6 +2736,42 @@ pub mod live {
                 let arrow = Arrow { from: 12, to: 28, category: 1, promotion: 0 };
                 erase_overlay_mask_from_squares(&mut squares, &[arrow], false);
                 assert!(squares.iter().all(|s| s.width == 32 && s.height == 32 && s.data.len() == 1024));
+            }
+
+            #[test]
+            fn recognition_cache_requires_exact_pixels_and_dimensions() {
+                let mut cache = SquareRecognitionCache::default();
+                let image = Image { width: 4, height: 4, channels: 1, data: vec![17; 16] };
+                let result = (Some('N'), 0.95, 0.42);
+                cache.store(3, &image, result, 10);
+                assert_eq!(cache.lookup(3, &image), Some(result));
+                let mut changed = image.clone();
+                changed.data[7] = 18;
+                assert_eq!(cache.lookup(3, &changed), None);
+                let wrong_dimensions = Image { width: 2, height: 8, channels: 1, data: vec![17; 16] };
+                assert_eq!(cache.lookup(3, &wrong_dimensions), None);
+            }
+
+            #[test]
+            fn older_scan_cannot_replace_a_newer_square_cache_entry() {
+                let mut cache = SquareRecognitionCache::default();
+                let newer = Image { width: 2, height: 2, channels: 1, data: vec![9; 4] };
+                let older = Image { width: 2, height: 2, channels: 1, data: vec![8; 4] };
+                cache.store(0, &newer, (Some('Q'), 0.98, 0.6), 20);
+                cache.store(0, &older, (Some('R'), 0.99, 0.7), 10);
+                assert_eq!(cache.lookup(0, &newer), Some((Some('Q'), 0.98, 0.6)));
+                assert_eq!(cache.lookup(0, &older), None);
+            }
+
+            #[test]
+            fn recognition_cache_stays_within_its_memory_budget() {
+                let mut cache = SquareRecognitionCache::default();
+                let image = Image { width: 160, height: 160, channels: 1, data: vec![4; 160 * 160] };
+                for index in 0..64 {
+                    cache.store(index, &image, (Some('P'), 0.95, 0.5), index as u64 + 1);
+                }
+                assert!(cache.bytes <= SQUARE_CACHE_MAX_BYTES);
+                assert!(cache.entries.iter().flatten().count() < 64);
             }
         }
         
@@ -4109,6 +4380,40 @@ impl PieceRecognizer {
     /// Classifies squares and returns the class name of each one (e.g. `"wq"`, `"empty"`).
     pub fn classify_names(&self, squares: &[Image]) -> Result<Vec<&str>, RecognizerError> {
         Ok(self.classify_indices(squares)?.into_iter().map(|i| self.classes[i].as_str()).collect())
+    }
+
+    /// Classifies borrowed square images (a8..h1), retaining CNN confidence and margin.
+    /// This avoids copying cached-recognition misses into a temporary owned image vector.
+    pub fn classify_board_refs_with_confidence(
+        &self, squares: &[&Image]
+    ) -> Result<Vec<(Option<char>, f32, f32)>, RecognizerError> {
+        if squares.is_empty() { return Ok(Vec::new()); }
+        let mut data = Vec::with_capacity(BATCH * IMG_SIZE * IMG_SIZE);
+        for square in squares { Self::preprocess(square, &mut data); }
+        data.resize(BATCH * IMG_SIZE * IMG_SIZE, 0.0);
+        let input = Tensor::from_shape(&[BATCH, IMG_SIZE, IMG_SIZE, 1], &data)?;
+        let output = self.plan.run(tvec!(input.into_tvalue()))?;
+        let probabilities = output[0].to_plain_array_view::<f32>()?;
+        let mut result = Vec::with_capacity(squares.len());
+        for row in probabilities.outer_iter().take(squares.len()) {
+            let (mut best_index, mut best, mut second) = (0usize, f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for (index, score) in row.iter().copied().enumerate() {
+                if !score.is_finite() { continue; }
+                if score > best {
+                    second = best;
+                    best = score;
+                    best_index = index;
+                } else if score > second {
+                    second = score;
+                }
+            }
+            if !best.is_finite() || !second.is_finite() {
+                return Err(RecognizerError("CNN returned fewer than two finite class scores".into()));
+            }
+            let class = self.classes.get(best_index).map(String::as_str).unwrap_or("empty");
+            result.push((class_to_fen(class), best.clamp(0.0, 1.0), (best - second).clamp(0.0, 1.0)));
+        }
+        Ok(result)
     }
 
     /// Classifies the 64 squares (a8..h1), retaining CNN confidence and class margin.
@@ -7087,6 +7392,46 @@ fn locate_board_rust(pixels:&[i32],orig_w:usize,orig_h:usize)->Option<(usize,usi
     Some((left,top,size,polished.raw))
 }
 
+#[derive(Clone, Copy)]
+struct TrackedBoardGeometry {
+    width: usize,
+    height: usize,
+    left: usize,
+    top: usize,
+    size: usize,
+    confidence: f32,
+}
+
+static TRACKED_BOARD_GEOMETRY: OnceLock<Mutex<Option<TrackedBoardGeometry>>> = OnceLock::new();
+
+/// Shared predictive locator used by both the live scan path and the standalone JNI locator.
+/// Every cache hit is validated against the newest frame; failed validation always triggers
+/// the full multiscale detector before any geometry is returned.
+fn locate_board_tracked_rust(
+    pixels: &[i32], width: usize, height: usize
+) -> Option<(usize, usize, usize, f32)> {
+    let cache = TRACKED_BOARD_GEOMETRY.get_or_init(|| Mutex::new(None));
+    let mut cached = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(previous) = *cached {
+        if previous.width == width && previous.height == height &&
+            verify_cached_region_rust(
+                pixels, width, height, previous.left, previous.top, previous.size
+            ) {
+                vision_performance().board_track_hits.fetch_add(1, Ordering::Relaxed);
+                return Some((previous.left, previous.top, previous.size, previous.confidence));
+            }
+    }
+    vision_performance().board_track_full_searches.fetch_add(1, Ordering::Relaxed);
+    *cached = None;
+    let found = locate_board_rust(pixels, width, height);
+    if let Some((left, top, size, confidence)) = found {
+        *cached = Some(TrackedBoardGeometry {
+            width, height, left, top, size, confidence
+        });
+    }
+    found
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateBoard(
     env: JNIEnv<'_>, _class: JClass, pixels: JIntArray, width: jint, height: jint,
@@ -7106,33 +7451,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateB
             return std::ptr::null_mut();
         }
 
-        // Predictive tracking: validate the previous geometry against this fresh frame
-        // before paying for a full multi-scale search. A failed validation always falls
-        // through to full detection; cached coordinates are never returned unchecked.
-        static TRACKED_BOARD: OnceLock<Mutex<Option<(usize, usize, usize, usize, usize, f32)>>> =
-            OnceLock::new();
-        let cache = TRACKED_BOARD.get_or_init(|| Mutex::new(None));
-        let mut tracked = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((cached_w, cached_h, left, top, size, confidence)) = *tracked {
-            if cached_w == w && cached_h == h
-                && verify_cached_region_rust(&raw[..expected], w, h, left, top, size)
-            {
-                Some((left, top, size, confidence))
-            } else {
-                *tracked = None;
-                let found = locate_board_rust(&raw[..expected], w, h);
-                if let Some((x, y, side, score)) = found {
-                    *tracked = Some((w, h, x, y, side, score));
-                }
-                found
-            }
-        } else {
-            let found = locate_board_rust(&raw[..expected], w, h);
-            if let Some((x, y, side, score)) = found {
-                *tracked = Some((w, h, x, y, side, score));
-            }
-            found
-        }
+        locate_board_tracked_rust(&raw[..expected], w, h)
     };
     let values:Vec<jint>=match result {
         Some((x,y,size,confidence))=>vec![x as jint,y as jint,size as jint,confidence.to_bits() as i32],
