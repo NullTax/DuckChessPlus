@@ -1212,7 +1212,7 @@ pub mod live {
                 let Some(to) = parse_square(&text[2..4]) else { continue; };
                 parsed.push(Arrow {
                     from: from as u8, to: to as u8,
-                    category: category_values[index] as u8,
+                    category: category_values[index as usize] as u8,
                     promotion: if text.len() >= 5 { text.as_bytes()[4] } else { 0 }
                 });
             }
