@@ -169,7 +169,6 @@ class StockfishUciEngine(private val context: Context) {
     private fun resourceProfile(hashMbOverride: Int? = null): Pair<Int, Int> {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
-        if (level == "ultra") return availableCores to 1_024
         if (level == "fast") return 1 to 16
         if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
