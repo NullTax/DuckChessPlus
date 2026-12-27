@@ -26,7 +26,7 @@
 ### Changes
 - **Safe resume:** when a board returns after temporary absence, the existing recognition pipeline resumes and Rust StateOwner must accept the observation before Stockfish restarts.
 - **Next-game detection:** after checkmate, the existing vision observation, confidence, and Rust position-plausibility checks nominate a changed board. StateOwner then uses its existing three-frame high-confidence Force Sync before resuming normal analysis.
-- **Low-frequency idle cadence:** existing frame capture/probing drops to a one-second cadence while DuckIdler is idle. Explicit Force Sync keeps its faster existing cadence.
+- **Low-frequency idle cadence:** existing live frame processing and probing drop to a one-second cadence while DuckIdler is idle. Explicit Force Sync keeps its faster existing cadence.
 
 ### Fixes
 - Prevented stale Stockfish checkmate results from idling a newer board generation or FEN.
