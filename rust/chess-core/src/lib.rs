@@ -494,7 +494,7 @@ pub mod live {
                 "maximum" => EngineProfile { movetime_ms: 30_000, multipv: 1,
                     target_elo: None, continuous: true, hash_mb: 878 },
                 "ultra" => EngineProfile { movetime_ms: 120_000, multipv: 1,
-                    target_elo: None, continuous: true, hash_mb: 878 },
+                    target_elo: None, continuous: true, hash_mb: 1_024 },
                 _ => EngineProfile { movetime_ms: if is_player_turn { configured_movetime_ms } else { configured_movetime_ms.min(140) },
                     multipv: if is_player_turn { configured_multipv.clamp(1, 6) } else { 1 },
                     target_elo: elo, continuous: false, hash_mb: 512 },
@@ -515,7 +515,7 @@ pub mod live {
 
             #[test] fn maximum_and_ultra_keep_the_full_native_hash_budget() {
                 assert_eq!(profile("maximum", true, 400, 6, Some(1600)).hash_mb, 878);
-                assert_eq!(profile("ultra", true, 400, 6, Some(1600)).hash_mb, 878);
+                assert_eq!(profile("ultra", true, 400, 6, Some(1600)).hash_mb, 1_024);
                 assert!(profile("ultra", true, 400, 6, Some(1600)).continuous);
                 assert_eq!(profile("ultra", true, 400, 6, Some(1600)).target_elo, None);
             }
