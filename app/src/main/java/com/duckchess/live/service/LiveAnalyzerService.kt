@@ -924,6 +924,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
             multipv = dispatch.multipv,
             elo = dispatch.elo,
+            hashMb = dispatch.hashMb,
             continuous = dispatch.continuous,
             onUpdate = { snapshot ->
                 publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
