@@ -9,13 +9,31 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v4.4-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v4.5-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v4.5
+
+### New
+
+- **Accepted-turn status:** the HUD derives whose turn it is from the newly accepted Rust position and switches to the existing analyzing/live-search status immediately, without waiting for Stockfish's first evaluation.
+
+### Changes
+
+- **Move-quality response:** submit the first played-move grade at depth 4 instead of waiting for depth 8, and poll the independent Rust worker every 24 ms while its result is pending.
+
+### Fixes
+
+- **Redundant engine stop:** an accepted board change now relies on the replacement analysis request to stop the previous search instead of issuing a separate stop first. Native stop requests are tracked by search generation to prevent duplicate UCI stop commands and preserve the stop-before-go race guard.
+
+### Improvements
+
+- Added elapsed-time diagnostics for board acceptance/UI publication, engine request queueing, native stop acknowledgement, UCI readiness, go, and the first engine information line.
 
 ## v4.4
 

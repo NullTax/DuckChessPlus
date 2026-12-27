@@ -107,11 +107,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
         val afterFen: String,
         val beforeEvaluation: com.duckchess.live.model.EvalScore,
         val brilliantHint: Boolean,
-        val generation: Long
+        val generation: Long,
+        val createdAtElapsedMs: Long
     )
 
     @Volatile private var pendingMoveQuality: PendingMoveQuality? = null
     @Volatile private var submittedMoveQualityGeneration: Long = -1L
+    private val moveQualityPollLock = Any()
+    private var moveQualityPollRunnable: Runnable? = null
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -561,6 +564,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
 
     private fun handleNativeFrameResult(result: NativeLiveFrameResult) {
         if (result.stale) return
+        var boardAcceptedAtElapsedMs = 0L
         val rect = if (result.size > 0 && captureWidth > 0 && captureHeight > 0) {
             NormalizedRect(
                 (result.left.toFloat() / captureWidth).coerceIn(0f, 1f),
@@ -577,7 +581,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val playerIsWhite = when (qualitySettings.playerSide) {
                 "white" -> true
                 "black" -> false
-                else -> previousSnapshot.orientation != "black"
+                else -> result.orientation != "black"
             }
             var moverIsWhite = previousSnapshot.whiteToMove
             var userMoveIndex = -1
@@ -603,7 +607,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     afterFen = result.fen,
                     beforeEvaluation = previousSnapshot.analysis!!.evaluation!!,
                     brilliantHint = brilliant,
-                    generation = result.generation
+                    generation = result.generation,
+                    createdAtElapsedMs = SystemClock.elapsedRealtime()
                 )
             } else null
             val preservesPendingGradeForOpponentReply = !userMadeMove &&
@@ -612,6 +617,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 pendingMoveQuality?.afterFen == previousSnapshot.fen &&
                 submittedMoveQualityGeneration == pendingMoveQuality?.generation
             if (userMadeMove) {
+                cancelMoveQualityPolling()
                 pendingMoveQuality = newPendingQuality
                 submittedMoveQualityGeneration = -1L
             } else if (!preservesPendingGradeForOpponentReply &&
@@ -619,10 +625,12 @@ class LiveAnalyzerService : Service(), SettingsListener {
             ) {
                 // Only a single opponent reply preserves a pending grade; a new player
                 // move, correction, or resync invalidates it.
+                cancelMoveQualityPolling()
                 pendingMoveQuality = null
                 submittedMoveQualityGeneration = -1L
             }
 
+            boardAcceptedAtElapsedMs = SystemClock.elapsedRealtime()
             currentFen = result.fen
             currentBoardGeneration = result.generation
             currentOrientation = if (result.orientation == "black") "black" else "white"
@@ -630,8 +638,19 @@ class LiveAnalyzerService : Service(), SettingsListener {
             syncPending = false
             manualSyncPending = false
             if (result.engineInvalidated) {
+                // The replacement analysis request stops the previous search itself.
+                // Avoid sending a second stop before queuing the newest accepted position.
                 activeAutoPlaySignature = null
-                if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
+            }
+            val playerTurnAfterAccepted = result.whiteToMove == playerIsWhite
+            val immediateStatus = when {
+                !playerTurnAfterAccepted &&
+                    (qualitySettings.thinkingLevel == "maximum" || qualitySettings.thinkingLevel == "ultra") ->
+                    "Opponent's turn · Live search"
+                !playerTurnAfterAccepted -> "Opponent's turn · Monitoring"
+                qualitySettings.thinkingLevel == "maximum" || qualitySettings.thinkingLevel == "ultra" ->
+                    "Live search"
+                else -> "Analyzing"
             }
 
             LiveStateRepository.update {
@@ -651,7 +670,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     },
                     analysis = if (result.boardChanged) null else it.analysis,
                     moveQualityFeedback = if (userMadeMove) null else it.moveQualityFeedback,
-                    statusMessage = result.statusMessage,
+                    statusMessage = if (result.boardChanged) immediateStatus else result.statusMessage,
                     captureDiagnostics = result.diagnostics,
                     boardNormRect = rect
                 )
@@ -680,8 +699,13 @@ class LiveAnalyzerService : Service(), SettingsListener {
                         previousSnapshot.moveQualityFeedback, settingsStore.settings.showMoveQualityFeedback
                     )
                 }
+                floatingHudView?.render(LiveStateRepository.current)
             }
-            runEngineForCurrentPosition(result.fen, result.generation)
+            Log.i(
+                TAG,
+                "board_accepted generation=${result.generation} frame=${result.frameSequence} boardChanged=${result.boardChanged} playerTurn=${playerTurnAfterAccepted} diagnostics=${result.diagnostics}"
+            )
+            runEngineForCurrentPosition(result.fen, result.generation, boardAcceptedAtElapsedMs)
         } else {
             if (rect != null) {
                 currentBoardRect = rect
@@ -701,7 +725,15 @@ class LiveAnalyzerService : Service(), SettingsListener {
             syncPending = true
             NativeLivePipeline.forceSync(sessionId, false)
         }
-        mainHandler.post { floatingHudView?.render(LiveStateRepository.current) }
+        mainHandler.post {
+            if (boardAcceptedAtElapsedMs > 0L) {
+                Log.i(
+                    TAG,
+                    "board_ui_render generation=${result.generation} acceptedToUiMs=${SystemClock.elapsedRealtime() - boardAcceptedAtElapsedMs}"
+                )
+            }
+            floatingHudView?.render(LiveStateRepository.current)
+        }
     }
 
     private fun arrowMaskCategories(suggestions: List<MoveSuggestion>): IntArray =
@@ -713,6 +745,28 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
         }
 
+    private fun scheduleMoveQualityPolling(delayMs: Long = 24L) {
+        val poll = synchronized(moveQualityPollLock) {
+            if (moveQualityPollRunnable != null) return
+            Runnable {
+                synchronized(moveQualityPollLock) { moveQualityPollRunnable = null }
+                pollMoveQualityResult()
+                val pending = pendingMoveQuality
+                if (pending != null && submittedMoveQualityGeneration == pending.generation) {
+                    scheduleMoveQualityPolling()
+                }
+            }.also { moveQualityPollRunnable = it }
+        }
+        mainHandler.postDelayed(poll, delayMs)
+    }
+
+    private fun cancelMoveQualityPolling() {
+        val poll = synchronized(moveQualityPollLock) {
+            moveQualityPollRunnable.also { moveQualityPollRunnable = null }
+        }
+        if (poll != null) mainHandler.removeCallbacks(poll)
+    }
+
     private fun pollMoveQualityResult() {
         val pending = pendingMoveQuality ?: return
         // The grading key is the player's completed move, not necessarily the latest
@@ -723,6 +777,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (feedback.generation != pending.generation || feedback.move != pending.move ||
             pendingMoveQuality != pending) return
 
+        Log.i(
+            TAG,
+            "move_quality_published generation=${pending.generation} totalMs=${SystemClock.elapsedRealtime() - pending.createdAtElapsedMs}"
+        )
+        cancelMoveQualityPolling()
         pendingMoveQuality = null
         submittedMoveQualityGeneration = -1L
         LiveStateRepository.update {
@@ -752,14 +811,30 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
     }
 
-    private fun runEngineForCurrentPosition(fen: String, boardGeneration: Long) {
+    private fun runEngineForCurrentPosition(
+        fen: String,
+        boardGeneration: Long,
+        boardAcceptedAtElapsedMs: Long = 0L
+    ) {
         if (!alive || fen.isBlank() || boardGeneration <= 0L) return
-        val position = ChessPosition.fromFen(fen) ?: return
+        val position = ChessPosition.fromFen(fen) ?: run {
+            if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
+            Log.w(TAG, "engine_dispatch_rejected generation=${boardGeneration} reason=invalid_fen")
+            return
+        }
         val settings = settingsStore.settings
         val dispatch = NativeLivePipeline.scheduleEngine(
             sessionId, boardGeneration, fen, settings.thinkingLevel, settings.playerSide,
             currentOrientation, settings.movetimeMs.toLong(), settings.moveCount, settings.elo ?: -1
-        ) ?: return
+        ) ?: run {
+            if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
+            Log.w(TAG, "engine_dispatch_rejected generation=${boardGeneration} reason=native_schedule_unavailable")
+            return
+        }
+        Log.i(
+            TAG,
+            "engine_dispatch generation=${boardGeneration} acceptedToDispatchMs=${if (boardAcceptedAtElapsedMs > 0L) SystemClock.elapsedRealtime() - boardAcceptedAtElapsedMs else -1L} playerTurn=${dispatch.isPlayerTurn} continuous=${dispatch.continuous}"
+        )
         stockfish.analyzeAsync(
             pos = position,
             movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
@@ -773,6 +848,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
             }
         )
+        Log.i(TAG, "engine_request_queued generation=${dispatch.requestGeneration} boardGeneration=${boardGeneration}")
     }
 
     private fun publishEngineSnapshot(
@@ -800,7 +876,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         if (
             pendingQuality != null && snapshot.evaluation != null &&
             submittedMoveQualityGeneration != pendingQuality.generation &&
-            (snapshot.depth >= 8 || (finalResult && snapshot.depth >= 5))
+            (snapshot.depth >= 4 || (finalResult && snapshot.depth >= 3))
         ) {
             val submitted = NativeLivePipeline.submitPlayedMoveQuality(
                 sessionId,
@@ -812,7 +888,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 pendingQuality.brilliantHint,
                 generation
             )
-            if (submitted) submittedMoveQualityGeneration = pendingQuality.generation
+            if (submitted) {
+                submittedMoveQualityGeneration = pendingQuality.generation
+                Log.i(
+                    TAG,
+                    "move_quality_submitted generation=${pendingQuality.generation} depth=${snapshot.depth} ageMs=${SystemClock.elapsedRealtime() - pendingQuality.createdAtElapsedMs}"
+                )
+                scheduleMoveQualityPolling()
+            }
         }
         val availableSuggestions = (previousSuggestions + snapshot.suggestions).associateBy { it.move }
         val maxVisibleLines = if (
@@ -1009,6 +1092,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     override fun onDestroy() {
         if (alive) {
             alive = false
+            cancelMoveQualityPolling()
             stopCaptureOnly()
             if (::stockfish.isInitialized) stockfish.shutdown()
             NativeLivePipeline.destroy(sessionId)
