@@ -11961,6 +11961,11 @@ mod tests {
         let critical = compute_native_engine_resource_profile(8_192, 6_000, 8, false, false, 4);
         assert_eq!(critical.0, 1);
         assert!(critical.1 <= 384);
+        let ultra_ceiling = compute_native_engine_resource_profile(8_192, 7_000, 16, false, false, 0);
+        assert_eq!(ultra_ceiling.0, 8);
+        assert_eq!(ultra_ceiling.1, 1_024);
+        let available_memory_pressure = compute_native_engine_resource_profile(8_192, 700, 16, false, false, 0);
+        assert!(available_memory_pressure.1 < 1_024);
     }
 
 }
