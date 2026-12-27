@@ -1475,10 +1475,11 @@ pub mod live {
         ) -> jint {
             let Some(s) = session(session_id) else { return 165; };
             let Ok(pipeline) = s.lock() else { return 165; };
-            if pipeline.duck_idler.mode() != DuckIdlerMode::Active { return 1_000; }
             let state = &pipeline.state.snapshot;
+            let force_sync = pipeline.scheduler.force_sync || state.sync_pending;
+            if pipeline.duck_idler.mode() != DuckIdlerMode::Active && !force_sync { return 1_000; }
             pipeline.scheduler.capture_interval_ms(
-                pipeline.scheduler.force_sync || state.sync_pending,
+                force_sync,
                 state.position.is_some(),
                 state.disputed_since_ms > 0,
                 modal_occluded == JNI_TRUE,
