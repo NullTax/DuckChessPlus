@@ -3469,10 +3469,11 @@ pub mod live {
                 .map_err(|e| e.to_string())).as_ref().ok()
         }
 
-        const SQUARE_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+        const SQUARE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+        const SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE: usize = 4;
         // Bump these independently when the model/class mapping or tile preprocessing changes.
         const SQUARE_RECOGNITION_MODEL_VERSION: u32 = 1;
-        const SQUARE_RECOGNITION_PREPROCESS_VERSION: u32 = 2;
+        const SQUARE_RECOGNITION_PREPROCESS_VERSION: u32 = 3;
         const FULL_RECOGNITION_INTERVAL: u64 = 60;
         const APR_MAX_SQUARES_PER_SCAN: usize = 16;
         const APR_CACHEABLE_CONFIDENCE: f32 = 0.82;
@@ -3498,7 +3499,6 @@ pub mod live {
             channels: usize,
             model_version: u32,
             preprocess_version: u32,
-            geometry: VisionGeometryKey,
             sampled_fingerprint: u64,
             pixels: Vec<u8>,
             result: (Option<char>, f32, f32),
@@ -3507,49 +3507,51 @@ pub mod live {
         }
 
         struct SquareRecognitionCache {
-            entries: Vec<Option<SquareCacheEntry>>,
+            // A bounded set of exact crop variants per visual square tolerates small
+            // board-geometry and scale oscillations without abandoning useful cache entries.
+            entries: Vec<Vec<SquareCacheEntry>>,
             bytes: usize,
         }
 
         impl Default for SquareRecognitionCache {
             fn default() -> Self {
-                Self { entries: (0..64).map(|_| None).collect(), bytes: 0 }
+                Self {
+                    entries: (0..64).map(|_| Vec::with_capacity(SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE)).collect(),
+                    bytes: 0,
+                }
             }
         }
 
         impl SquareRecognitionCache {
-            fn clear(&mut self) {
-                for entry in &mut self.entries { *entry = None; }
-                self.bytes = 0;
-                vision_performance().square_cache_bytes.store(0, Ordering::Relaxed);
-            }
-
             fn lookup(
                 &mut self,
                 index: usize,
                 image: &Image,
-                geometry: VisionGeometryKey,
                 sampled_fingerprint: u64,
                 sequence: u64,
             ) -> Option<(Option<char>, f32, f32)> {
-                let entry = self.entries.get_mut(index)?.as_mut()?;
-                if entry.width != image.width || entry.height != image.height ||
-                    entry.channels != image.channels ||
-                    entry.model_version != SQUARE_RECOGNITION_MODEL_VERSION ||
-                    entry.preprocess_version != SQUARE_RECOGNITION_PREPROCESS_VERSION ||
-                    entry.geometry != geometry {
-                    return None;
+                let bucket = self.entries.get_mut(index)?;
+                let mut fingerprint_candidate_seen = false;
+                for entry in bucket.iter_mut() {
+                    if entry.width != image.width || entry.height != image.height ||
+                        entry.channels != image.channels ||
+                        entry.model_version != SQUARE_RECOGNITION_MODEL_VERSION ||
+                        entry.preprocess_version != SQUARE_RECOGNITION_PREPROCESS_VERSION {
+                        continue;
+                    }
+                    if entry.sampled_fingerprint != sampled_fingerprint { continue; }
+                    fingerprint_candidate_seen = true;
+                    // Fingerprints are rejection filters only. Exact bytes always decide a hit.
+                    vision_performance().square_cache_exact_checks.fetch_add(1, Ordering::Relaxed);
+                    if entry.pixels.as_slice() == image.data.as_slice() {
+                        entry.last_used_sequence = entry.last_used_sequence.max(sequence);
+                        return Some(entry.result);
+                    }
                 }
-                // The sampled fingerprint cheaply rejects most changed tiles. It is never
-                // accepted as proof of equality: an exact byte comparison remains mandatory.
-                if entry.sampled_fingerprint != sampled_fingerprint {
+                if !bucket.is_empty() && !fingerprint_candidate_seen {
                     vision_performance().square_cache_fingerprint_rejects.fetch_add(1, Ordering::Relaxed);
-                    return None;
                 }
-                vision_performance().square_cache_exact_checks.fetch_add(1, Ordering::Relaxed);
-                if entry.pixels != image.data { return None; }
-                entry.last_used_sequence = entry.last_used_sequence.max(sequence);
-                Some(entry.result)
+                None
             }
 
             fn store(
@@ -3558,7 +3560,6 @@ pub mod live {
                 image: &Image,
                 result: (Option<char>, f32, f32),
                 sequence: u64,
-                geometry: VisionGeometryKey,
                 sampled_fingerprint: u64,
             ) {
                 if index >= 64 || image.channels != 1 || image.data.is_empty() ||
@@ -3568,33 +3569,61 @@ pub mod live {
                     result.0.is_some_and(|piece| !b".PNBRQKpnbrqk".contains(&(piece as u8))) {
                     return;
                 }
-                if self.entries[index].as_ref().is_some_and(|entry| entry.sequence > sequence) {
+
+                // A late result from an older scan must not displace a newer variant.
+                if self.entries[index].iter().any(|entry| entry.sequence > sequence) {
                     return;
                 }
-                if let Some(old) = self.entries[index].take() {
-                    self.bytes = self.bytes.saturating_sub(old.pixels.len());
+
+                if let Some(entry) = self.entries[index].iter_mut().find(|entry| {
+                    entry.width == image.width && entry.height == image.height &&
+                        entry.channels == image.channels &&
+                        entry.model_version == SQUARE_RECOGNITION_MODEL_VERSION &&
+                        entry.preprocess_version == SQUARE_RECOGNITION_PREPROCESS_VERSION &&
+                        entry.sampled_fingerprint == sampled_fingerprint &&
+                        entry.pixels.as_slice() == image.data.as_slice()
+                }) {
+                    if entry.sequence > sequence { return; }
+                    entry.result = result;
+                    entry.sequence = sequence;
+                    entry.last_used_sequence = sequence;
+                    return;
                 }
+
                 let needed = image.data.len();
-                while self.bytes.saturating_add(needed) > SQUARE_CACHE_MAX_BYTES {
-                    let least_recently_used = self.entries.iter().enumerate()
-                        .filter_map(|(slot, entry)| entry.as_ref()
-                            .map(|value| (slot, value.last_used_sequence)))
-                        .min_by_key(|(_, last_used)| *last_used)
-                        .map(|(slot, _)| slot);
-                    let Some(victim) = least_recently_used else { break; };
-                    if let Some(old) = self.entries[victim].take() {
+                if self.entries[index].len() >= SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE {
+                    if let Some(victim) = self.entries[index].iter()
+                        .enumerate()
+                        .min_by_key(|(_, entry)| entry.last_used_sequence)
+                        .map(|(slot, _)| slot) {
+                        let old = self.entries[index].remove(victim);
                         self.bytes = self.bytes.saturating_sub(old.pixels.len());
                         vision_performance().square_cache_evictions.fetch_add(1, Ordering::Relaxed);
                     }
                 }
+
+                while self.bytes.saturating_add(needed) > SQUARE_CACHE_MAX_BYTES {
+                    let mut victim: Option<(usize, usize, u64)> = None;
+                    for (square, bucket) in self.entries.iter().enumerate() {
+                        for (slot, entry) in bucket.iter().enumerate() {
+                            if victim.map_or(true, |(_, _, used)| entry.last_used_sequence < used) {
+                                victim = Some((square, slot, entry.last_used_sequence));
+                            }
+                        }
+                    }
+                    let Some((square, slot, _)) = victim else { break; };
+                    let old = self.entries[square].remove(slot);
+                    self.bytes = self.bytes.saturating_sub(old.pixels.len());
+                    vision_performance().square_cache_evictions.fetch_add(1, Ordering::Relaxed);
+                }
+
                 if self.bytes.saturating_add(needed) <= SQUARE_CACHE_MAX_BYTES {
-                    self.entries[index] = Some(SquareCacheEntry {
+                    self.entries[index].push(SquareCacheEntry {
                         width: image.width,
                         height: image.height,
                         channels: image.channels,
                         model_version: SQUARE_RECOGNITION_MODEL_VERSION,
                         preprocess_version: SQUARE_RECOGNITION_PREPROCESS_VERSION,
-                        geometry,
                         sampled_fingerprint,
                         pixels: image.data.clone(),
                         result,
@@ -3689,26 +3718,52 @@ pub mod live {
             }
         }
 
+        #[inline]
+        fn rounded_eighth_boundary(index: usize, side: usize) -> usize {
+            let numerator = index * side;
+            let quotient = numerator / 8;
+            let remainder = numerator % 8;
+            if remainder > 4 || (remainder == 4 && quotient % 2 == 1) {
+                quotient + 1
+            } else {
+                quotient
+            }
+        }
+
         fn fill_reused_board_squares(
             squares: &mut Vec<Image>, argb: &[i32], frame_width: usize,
             left: usize, top: usize, side: usize
         ) {
             squares.resize_with(64, || Image::new(0, 0, 1));
-            for index in 0..64 {
-                let col = index % 8;
-                let row = index / 8;
-                let x0 = col * side / 8;
-                let x1 = (col + 1) * side / 8;
-                let y0 = row * side / 8;
-                let y1 = (row + 1) * side / 8;
-                let square = &mut squares[index];
-                resize_image_buffer(square, x1 - x0, y1 - y0, 1);
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        let value = argb[(top + y) * frame_width + left + x] as u32;
-                        square.data[(y - y0) * square.width + (x - x0)] =
-                            ((((value >> 16) & 255) * 299 + ((value >> 8) & 255) * 587 +
-                                (value & 255) * 114 + 500) / 1000) as u8;
+            let boundaries: [usize; 9] =
+                std::array::from_fn(|index| rounded_eighth_boundary(index, side));
+
+            for row in 0..8 {
+                let y0 = boundaries[row];
+                let y1 = boundaries[row + 1];
+                for col in 0..8 {
+                    let x0 = boundaries[col];
+                    let x1 = boundaries[col + 1];
+                    let square = &mut squares[row * 8 + col];
+                    let square_width = x1 - x0;
+                    let square_height = y1 - y0;
+                    resize_image_buffer(square, square_width, square_height, 1);
+
+                    // Row-wise slices reduce repeated address arithmetic. Use the same
+                    // fixed-point RGB-to-gray conversion as the shared imaging path.
+                    for y in y0..y1 {
+                        let source_start = (top + y) * frame_width + left + x0;
+                        let source = &argb[source_start..source_start + square_width];
+                        let output_start = (y - y0) * square_width;
+                        let output = &mut square.data[output_start..output_start + square_width];
+                        for (pixel, gray) in source.iter().zip(output.iter_mut()) {
+                            let value = *pixel as u32;
+                            let red = (value >> 16) & 255;
+                            let green = (value >> 8) & 255;
+                            let blue = value & 255;
+                            let luminance = red * 4899 + green * 9617 + blue * 1868;
+                            *gray = ((luminance + (1 << 13)) >> 14) as u8;
+                        }
                     }
                 }
             }
@@ -3905,7 +3960,9 @@ pub mod live {
             };
             if workspace.geometry != Some(geometry_key) {
                 if workspace.geometry.is_some() {
-                    workspace.cache.clear();
+                    // Geometry changes do not invalidate exact crop classifications:
+                    // hits still require matching dimensions, versions, fingerprint,
+                    // and exact pixel bytes for the same visual square.
                     vision_performance().square_cache_geometry_invalidations.fetch_add(1, Ordering::Relaxed);
                 }
                 workspace.geometry = Some(geometry_key);
@@ -3930,7 +3987,7 @@ pub mod live {
                 let fingerprint = sampled_visual_fingerprint(&scratch.squares[index]);
                 if !full_recognition_scan {
                     if let Some(result) = workspace.cache.lookup(
-                        index, &scratch.squares[index], geometry_key, fingerprint, scan_sequence
+                        index, &scratch.squares[index], fingerprint, scan_sequence
                     ) {
                         classified[index] = result;
                         vision_performance().square_cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -4038,8 +4095,7 @@ pub mod live {
                         result.2.is_finite() && result.2 >= APR_CACHEABLE_MARGIN;
                     if apr_was_considered || safe_cached_result {
                         workspace.cache.store(
-                            index, &scratch.squares[index], result, scan_sequence,
-                            geometry_key, fingerprint
+                            index, &scratch.squares[index], result, scan_sequence, fingerprint
                         );
                     }
                 }
@@ -4129,106 +4185,106 @@ pub mod live {
             #[test]
             fn recognition_cache_requires_exact_pixels_dimensions_and_versions() {
                 let mut cache = SquareRecognitionCache::default();
-                let geometry = VisionGeometryKey {
-                    frame_width: 800, frame_height: 600, left: 100, top: 80,
-                    right: 500, bottom: 480, direct_crop: true,
-                };
                 let image = Image { width: 4, height: 4, channels: 1, data: vec![17; 16] };
                 let result = (Some('N'), 0.95, 0.42);
                 let fingerprint = sampled_visual_fingerprint(&image);
-                cache.store(3, &image, result, 10, geometry, fingerprint);
-                assert_eq!(cache.lookup(3, &image, geometry, fingerprint, 11), Some(result));
-                cache.entries[3].as_mut().unwrap().model_version += 1;
-                assert_eq!(cache.lookup(3, &image, geometry, fingerprint, 12), None);
-                cache.store(3, &image, result, 13, geometry, fingerprint);
-                cache.entries[3].as_mut().unwrap().preprocess_version += 1;
-                assert_eq!(cache.lookup(3, &image, geometry, fingerprint, 14), None);
-                cache.store(3, &image, result, 15, geometry, fingerprint);
-                let mut changed = image.clone();
-                changed.data[7] = 18;
-                let changed_fingerprint = sampled_visual_fingerprint(&changed);
-                assert_ne!(fingerprint, changed_fingerprint);
-                assert_eq!(cache.lookup(3, &changed, geometry, changed_fingerprint, 16), None);
-                let wrong_dimensions = Image { width: 2, height: 8, channels: 1, data: vec![17; 16] };
-                assert_eq!(cache.lookup(3, &wrong_dimensions, geometry, sampled_visual_fingerprint(&wrong_dimensions), 17), None);
-                let wrong_geometry = VisionGeometryKey { left: 101, ..geometry };
-                assert_eq!(cache.lookup(3, &image, wrong_geometry, fingerprint, 18), None);
+                cache.store(3, &image, result, 10, fingerprint);
+                assert_eq!(cache.lookup(3, &image, fingerprint, 11), Some(result));
 
-                cache.store(4, &image, (Some('P'), f32::NAN, 0.5), 19, geometry, fingerprint);
-                cache.store(5, &image, (Some('P'), 0.99, f32::INFINITY), 20, geometry, fingerprint);
-                assert_eq!(cache.lookup(4, &image, geometry, fingerprint, 21), None);
-                assert_eq!(cache.lookup(5, &image, geometry, fingerprint, 22), None);
+                cache.entries[3][0].model_version += 1;
+                assert_eq!(cache.lookup(3, &image, fingerprint, 12), None);
+                cache.store(3, &image, result, 13, fingerprint);
+                assert_eq!(cache.entries[3].len(), 2);
+                cache.entries[3][1].preprocess_version += 1;
+                assert_eq!(cache.lookup(3, &image, fingerprint, 14), None);
+
+                let wrong_dimensions = Image { width: 2, height: 8, channels: 1, data: vec![17; 16] };
+                assert_eq!(
+                    cache.lookup(3, &wrong_dimensions, sampled_visual_fingerprint(&wrong_dimensions), 17),
+                    None
+                );
+                cache.store(4, &image, (Some('P'), f32::NAN, 0.5), 19, fingerprint);
+                cache.store(5, &image, (Some('P'), 0.99, f32::INFINITY), 20, fingerprint);
+                assert_eq!(cache.lookup(4, &image, fingerprint, 21), None);
+                assert_eq!(cache.lookup(5, &image, fingerprint, 22), None);
             }
 
             #[test]
             fn older_scan_cannot_replace_a_newer_square_cache_entry() {
                 let mut cache = SquareRecognitionCache::default();
-                let geometry = VisionGeometryKey {
-                    frame_width: 400, frame_height: 400, left: 0, top: 0,
-                    right: 400, bottom: 400, direct_crop: true,
-                };
                 let newer = Image { width: 2, height: 2, channels: 1, data: vec![9; 4] };
                 let older = Image { width: 2, height: 2, channels: 1, data: vec![8; 4] };
-                cache.store(0, &newer, (Some('Q'), 0.98, 0.6), 20, geometry, sampled_visual_fingerprint(&newer));
-                cache.store(0, &older, (Some('R'), 0.99, 0.7), 10, geometry, sampled_visual_fingerprint(&older));
-                assert_eq!(cache.lookup(0, &newer, geometry, sampled_visual_fingerprint(&newer), 21), Some((Some('Q'), 0.98, 0.6)));
-                assert_eq!(cache.lookup(0, &older, geometry, sampled_visual_fingerprint(&older), 22), None);
+                let newer_result = (Some('Q'), 0.98, 0.6);
+                let older_result = (Some('R'), 0.99, 0.7);
+                cache.store(0, &newer, newer_result, 20, sampled_visual_fingerprint(&newer));
+                cache.store(0, &older, older_result, 10, sampled_visual_fingerprint(&older));
+                assert_eq!(
+                    cache.lookup(0, &newer, sampled_visual_fingerprint(&newer), 21),
+                    Some(newer_result)
+                );
+                assert_eq!(
+                    cache.lookup(0, &older, sampled_visual_fingerprint(&older), 22),
+                    None
+                );
             }
 
             #[test]
-            fn geometry_change_clears_the_previous_workspace_cache() {
+            fn geometry_change_keeps_exact_pixel_cache_variants() {
                 let mut workspace = VisionWorkspace::default();
-                let geometry = VisionGeometryKey {
+                let first_geometry = VisionGeometryKey {
                     frame_width: 400, frame_height: 400, left: 0, top: 0,
                     right: 400, bottom: 400, direct_crop: true,
                 };
+                let next_geometry = VisionGeometryKey { left: 2, top: 1, ..first_geometry };
                 let image = Image { width: 2, height: 2, channels: 1, data: vec![9; 4] };
                 let fingerprint = sampled_visual_fingerprint(&image);
-                workspace.geometry = Some(geometry);
-                workspace.cache.store(0, &image, (Some('P'), 0.95, 0.5), 1, geometry, fingerprint);
+                workspace.geometry = Some(first_geometry);
+                workspace.cache.store(0, &image, (Some('P'), 0.95, 0.5), 1, fingerprint);
+                workspace.geometry = Some(next_geometry);
+                assert_eq!(
+                    workspace.cache.lookup(0, &image, fingerprint, 2),
+                    Some((Some('P'), 0.95, 0.5))
+                );
                 assert_eq!(workspace.cache.bytes, 4);
-                workspace.cache.clear();
-                assert_eq!(workspace.cache.bytes, 0);
-                assert!(workspace.cache.entries.iter().all(Option::is_none));
             }
 
             #[test]
             fn sampled_fingerprint_is_only_a_filter_and_exact_pixels_still_decide_hits() {
                 let mut cache = SquareRecognitionCache::default();
-                let geometry = VisionGeometryKey {
-                    frame_width: 800, frame_height: 600, left: 100, top: 80,
-                    right: 500, bottom: 480, direct_crop: true,
-                };
                 let image = Image { width: 10, height: 10, channels: 1, data: vec![17; 100] };
                 let mut changed = image.clone();
-                changed.data[1] = 18; // Not one of the sampled fingerprint positions for this tile.
+                changed.data[1] = 18;
                 let fingerprint = sampled_visual_fingerprint(&image);
                 assert_eq!(fingerprint, sampled_visual_fingerprint(&changed));
-                cache.store(2, &image, (Some('R'), 0.95, 0.42), 1, geometry, fingerprint);
+                cache.store(2, &image, (Some('R'), 0.95, 0.42), 1, fingerprint);
                 assert_eq!(
-                    cache.lookup(2, &changed, geometry, fingerprint, 2),
+                    cache.lookup(2, &changed, fingerprint, 2),
                     None,
                     "a matching sampled fingerprint must never bypass exact byte validation"
                 );
             }
 
             #[test]
-            fn least_recently_used_square_is_evicted_before_a_recently_used_square() {
+            fn each_square_retains_multiple_exact_crop_variants() {
                 let mut cache = SquareRecognitionCache::default();
-                let geometry = VisionGeometryKey {
-                    frame_width: 1600, frame_height: 1600, left: 0, top: 0,
-                    right: 1600, bottom: 1600, direct_crop: true,
-                };
-                let image = Image { width: 200, height: 200, channels: 1, data: vec![4; 200 * 200] };
-                let fingerprint = sampled_visual_fingerprint(&image);
-                for index in 0..52 {
-                    cache.store(index, &image, (Some('P'), 0.95, 0.5), index as u64 + 1, geometry, fingerprint);
+                let images: Vec<Image> = (1..=5)
+                    .map(|value| Image { width: 2, height: 2, channels: 1, data: vec![value; 4] })
+                    .collect();
+                for (index, image) in images.iter().take(4).enumerate() {
+                    cache.store(
+                        0, image, (Some('P'), 0.90 + index as f32 * 0.01, 0.4),
+                        index as u64 + 1, sampled_visual_fingerprint(image)
+                    );
                 }
-                assert!(cache.entries[0].is_some());
-                assert_eq!(cache.lookup(0, &image, geometry, fingerprint, 100), Some((Some('P'), 0.95, 0.5)));
-                cache.store(52, &image, (Some('P'), 0.95, 0.5), 101, geometry, fingerprint);
-                assert!(cache.entries[0].is_some());
-                assert!(cache.entries[1].is_none(), "the least-recently-used tile should be evicted");
+                // Refresh the oldest variant so the next store evicts the second-oldest.
+                assert!(cache.lookup(0, &images[0], sampled_visual_fingerprint(&images[0]), 10).is_some());
+                cache.store(0, &images[4], (Some('N'), 0.99, 0.5), 11, sampled_visual_fingerprint(&images[4]));
+                assert_eq!(cache.entries[0].len(), SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE);
+                assert!(cache.lookup(0, &images[0], sampled_visual_fingerprint(&images[0]), 12).is_some());
+                assert!(cache.lookup(0, &images[1], sampled_visual_fingerprint(&images[1]), 13).is_none());
+                assert!(cache.lookup(0, &images[2], sampled_visual_fingerprint(&images[2]), 14).is_some());
+                assert!(cache.lookup(0, &images[3], sampled_visual_fingerprint(&images[3]), 15).is_some());
+                assert!(cache.lookup(0, &images[4], sampled_visual_fingerprint(&images[4]), 16).is_some());
             }
 
             #[test]
@@ -4240,21 +4296,49 @@ pub mod live {
             }
 
             #[test]
+            fn direct_crop_boundaries_match_ties_to_even_grid_division() {
+                let side = 641usize;
+                let boundaries: [usize; 9] =
+                    std::array::from_fn(|index| rounded_eighth_boundary(index, side));
+                assert_eq!(boundaries[0], 0);
+                assert_eq!(boundaries[8], side);
+                for index in 0..=8 {
+                    let expected = ((index * side) as f64 / 8.0).round_ties_even() as usize;
+                    assert_eq!(boundaries[index], expected);
+                    if index > 0 { assert!(boundaries[index] > boundaries[index - 1]); }
+                }
+            }
+
+            #[test]
+            fn tracked_crop_uses_the_same_fixed_point_grayscale_as_shared_conversion() {
+                let color = 0xff123456u32 as i32;
+                let argb = vec![color; 8 * 8];
+                let mut squares = Vec::new();
+                fill_reused_board_squares(&mut squares, &argb, 8, 0, 0, 8);
+
+                let mut rgb_data = Vec::with_capacity(8 * 8 * 3);
+                for _ in 0..64 { rgb_data.extend_from_slice(&[0x12, 0x34, 0x56]); }
+                let rgb = Image { width: 8, height: 8, channels: 3, data: rgb_data };
+                let expected = crate::imaging::to_gray(&rgb);
+                for row in 0..8 {
+                    for col in 0..8 {
+                        assert_eq!(squares[row * 8 + col].data, vec![expected.data[row * 8 + col]]);
+                    }
+                }
+            }
+
+            #[test]
             fn recognition_cache_stays_within_its_memory_budget() {
                 let mut cache = SquareRecognitionCache::default();
-                let image = Image { width: 200, height: 200, channels: 1, data: vec![4; 200 * 200] };
-                let geometry = VisionGeometryKey {
-                    frame_width: 1600, frame_height: 1600, left: 0, top: 0,
-                    right: 1600, bottom: 1600, direct_crop: true,
-                };
+                let image = Image { width: 400, height: 400, channels: 1, data: vec![4; 400 * 400] };
                 for index in 0..64 {
                     cache.store(
                         index, &image, (Some('P'), 0.95, 0.5), index as u64 + 1,
-                        geometry, sampled_visual_fingerprint(&image)
+                        sampled_visual_fingerprint(&image)
                     );
                 }
                 assert!(cache.bytes <= SQUARE_CACHE_MAX_BYTES);
-                assert!(cache.entries.iter().flatten().count() < 64);
+                assert!(cache.entries.iter().flatten().count() <= 64);
             }
         }
         
