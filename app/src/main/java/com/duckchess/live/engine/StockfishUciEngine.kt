@@ -168,6 +168,7 @@ class StockfishUciEngine(private val context: Context) {
     private fun resourceProfile(): Pair<Int, Int> {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
+        if (level == "ultra") return availableCores to 1_024
         if (level == "fast") return 1 to 16
         if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -370,7 +371,8 @@ class StockfishUciEngine(private val context: Context) {
         val selectedMode = NativeEngineSelectionPolicy.selectedMode(
             thinkingLevel, currentSettings.engineMode
         )
-        val selectedEngineKey = selectedMode + ":" + currentSettings.nativeEngineVersion
+        val selectedEngineKey = selectedMode + ":" + currentSettings.nativeEngineVersion +
+            if (thinkingLevel == "ultra") ":ultra" else ""
         wasmEngine.setPreferFullEngine(selectedMode == "full")
         if (selectedEngineKey != activeEngineMode) {
             activeEngineMode = selectedEngineKey
