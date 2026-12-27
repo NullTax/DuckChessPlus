@@ -931,7 +931,7 @@ pub mod live {
             drop(reusable_capture);
             let vision_cache_diagnostics = super::vision::cache_diagnostics();
             if scan_failure == Some("board_not_detected") {
-                super::live_intelligence::set_board_presence(false, timestamp_ms);
+                crate::live_intelligence::set_board_presence(false, timestamp_ms);
                 let (mode, transitioned, generation, fen, board_fen) = {
                     let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
                     pipeline.scheduler.force_sync = false;
@@ -979,7 +979,7 @@ pub mod live {
                     "diagnostics":format!("DuckIdler skipped ChessTal/APR/DuckFusion work · frame={}", frame_sequence)
                 }));
             }
-            super::live_intelligence::set_board_presence(true, timestamp_ms);
+            crate::live_intelligence::set_board_presence(true, timestamp_ms);
             let idler_state_before_scan = {
                 let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 pipeline.duck_idler.mode()
