@@ -653,13 +653,13 @@ class StockfishUciEngine(private val context: Context) {
         }
         if (!bin.exists()) {
             lastNativeLaunchFailure = "Selected Full executable does not exist: ${bin.absolutePath}"
-            if (requestedBinary != null) return ensureStarted("stable")
+            if (requestedBinary != null) return ensureStarted("stable", hashMbOverride)
             return false
         }
         if (!bin.canRead() || !bin.canExecute()) {
             lastNativeLaunchFailure = "Full executable is not readable/executable in Android nativeLibraryDir: ${bin.absolutePath}"
             Log.e("DuckChessEngine", "${lastNativeLaunchFailure}; size=${bin.length()}, readable=${bin.canRead()}, executable=${bin.canExecute()}, sdk=${Build.VERSION.SDK_INT}, abis=${Build.SUPPORTED_ABIS.joinToString()}")
-            if (requestedBinary != null && requestedBinary != stableBinary) return ensureStarted("stable")
+            if (requestedBinary != null && requestedBinary != stableBinary) return ensureStarted("stable", hashMbOverride)
             return false
         }
         return try {
@@ -697,7 +697,7 @@ class StockfishUciEngine(private val context: Context) {
                 lastNativeLaunchFailure = "Native Stockfish UCI handshake timed out from ${bin.absolutePath}"
                 Log.e("DuckChessEngine", lastNativeLaunchFailure!!)
                 destroyProcess()
-                return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
+                return if (nativeEngineVersion == "pr") ensureStarted("stable", hashMbOverride) else false
             }
             activeNativeEngineName = detectedEngineName?.takeIf { it.isNotBlank() }
                 ?: "Unidentified Stockfish native"
@@ -713,7 +713,7 @@ class StockfishUciEngine(private val context: Context) {
                 lastNativeLaunchFailure = "Native Stockfish initial resource allocation/isready handshake timed out from ${bin.absolutePath}"
                 Log.e("DuckChessEngine", lastNativeLaunchFailure!!)
                 destroyProcess()
-                return if (nativeEngineVersion == "pr") ensureStarted("stable") else false
+                return if (nativeEngineVersion == "pr") ensureStarted("stable", hashMbOverride) else false
             }
             configuredNativeThreads = profile.first
             configuredNativeHashMb = profile.second
@@ -724,7 +724,7 @@ class StockfishUciEngine(private val context: Context) {
             Log.e("DuckChessEngine", "Could not launch native Stockfish from ${bin.absolutePath}; size=${bin.length()}, readable=${bin.canRead()}, executable=${bin.canExecute()}, sdk=${Build.VERSION.SDK_INT}, abis=${Build.SUPPORTED_ABIS.joinToString()}; using the fallback engine.", error)
             destroyProcess()
             if (requestedBinary != null && requestedBinary != stableBinary) {
-                return ensureStarted("stable")
+                return ensureStarted("stable", hashMbOverride)
             }
             false
         }
