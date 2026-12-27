@@ -984,7 +984,7 @@ pub mod live {
             };
             let checkmate_resume_candidate = if idler_state_before_scan == DuckIdlerMode::Checkmate {
                 let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
-                observation.as_ref().is_some_and(|value| pipeline.duck_idler.is_new_game_candidate(&value.board))
+                observation.as_ref().is_some_and(|value| pipeline.duck_idler.is_new_game_candidate(value))
             } else { false };
             if idler_state_before_scan == DuckIdlerMode::Checkmate && !checkmate_resume_candidate {
                 let (generation, fen, board_fen, mode, orientation, left, top, size, confidence, white_to_move, fullmove_number) = {
@@ -4590,27 +4590,16 @@ pub mod live {
             true
         }
 
-        pub fn is_new_game_candidate(&self, observed: &[u8; 64]) -> bool {
+        pub fn is_new_game_candidate(&self, observed: &VisionObservation) -> bool {
             if self.mode != DuckIdlerMode::Checkmate ||
-                self.checkmate_board.as_ref().map_or(true, |previous| previous == observed) {
+                self.checkmate_board.as_ref().map_or(true, |previous| previous == &observed.board) ||
+                !observed.overall_confidence.is_finite() || observed.overall_confidence < 0.90 {
                 return false;
             }
-            const START: [u8; 64] = [
-                b'R', b'N', b'B', b'Q', b'K', b'B', b'N', b'R',
-                b'P', b'P', b'P', b'P', b'P', b'P', b'P', b'P',
-                b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
-                b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
-                b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
-                b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
-                b'p', b'p', b'p', b'p', b'p', b'p', b'p', b'p',
-                b'r', b'n', b'b', b'q', b'k', b'b', b'n', b'r',
-            ];
-            let changed_from_start = observed.iter().zip(START.iter())
-                .filter(|(actual, initial)| actual != initial).count();
-            let pieces = observed.iter().filter(|piece| **piece != b'.').count();
-            // Permit the normal opening and its first few plies, including one early
-            // capture. This is a position-shape gate, not a second board detector.
-            changed_from_start <= 6 && pieces >= 30 && observed[4] == b'K' && observed[60] == b'k'
+            // Reuse the existing recognized board and position plausibility check.
+            // StateOwner still performs the normal multi-frame high-confidence Force Sync
+            // before any new position becomes authoritative.
+            crate::plausible_position(&observed.board)
         }
 
         pub fn activate_after_sync(&mut self) {
@@ -4649,33 +4638,40 @@ pub mod live {
             assert_eq!(idler.mode(), DuckIdlerMode::Active);
         }
 
+        fn vision_observation(board: [u8; 64], confidence: f32) -> VisionObservation {
+            VisionObservation {
+                board,
+                square_confidences: [confidence; 64],
+                square_margins: [0.5; 64],
+                overall_confidence: confidence,
+                grid_score: 1.5,
+                orientation: "white".into(),
+                left: 0,
+                top: 0,
+                size: 640,
+            }
+        }
+
         #[test]
-        fn checkmate_idle_does_not_wake_for_the_same_or_midgame_board() {
+        fn checkmate_idle_rejects_the_same_board_and_low_confidence_changes() {
             let mut idler = DuckIdler::default();
             assert!(idler.enter_checkmate(9, "terminal-fen".into(), START));
-            assert!(!idler.is_new_game_candidate(&START));
-            let mut midgame = START;
-            for (from, to, piece) in [
-                (12usize, 28usize, b'P'), (52, 36, b'p'),
-                (1, 18, b'N'), (57, 42, b'n'),
-                (6, 21, b'N'), (62, 45, b'n'),
-            ] {
-                midgame[from] = b'.';
-                midgame[to] = piece;
-            }
-            assert!(!idler.is_new_game_candidate(&midgame));
+            assert!(!idler.is_new_game_candidate(&vision_observation(START, 0.99)));
+            let mut changed = START;
+            changed[12] = b'.';
+            changed[28] = b'P';
+            assert!(!idler.is_new_game_candidate(&vision_observation(changed, 0.89)));
             assert_eq!(idler.mode(), DuckIdlerMode::Checkmate);
         }
 
         #[test]
-        fn checkmate_idle_wakes_for_a_fresh_opening_like_position() {
+        fn checkmate_idle_nominates_a_new_plausible_board_for_stateowner_validation() {
             let mut idler = DuckIdler::default();
-            let terminal = [b'.'; 64];
-            assert!(idler.enter_checkmate(11, "mate-fen".into(), terminal));
-            let mut opening = START;
-            opening[12] = b'.'; opening[28] = b'P';
-            opening[52] = b'.'; opening[36] = b'p';
-            assert!(idler.is_new_game_candidate(&opening));
+            assert!(idler.enter_checkmate(11, "mate-fen".into(), [b'.'; 64]));
+            let mut custom_start = START;
+            custom_start[12] = b'.'; custom_start[28] = b'P';
+            custom_start[52] = b'.'; custom_start[36] = b'p';
+            assert!(idler.is_new_game_candidate(&vision_observation(custom_start, 0.95)));
         }
 
         #[test]
