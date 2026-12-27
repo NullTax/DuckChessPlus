@@ -987,14 +987,22 @@ pub mod live {
                 observation.as_ref().is_some_and(|value| pipeline.duck_idler.is_new_game_candidate(&value.board))
             } else { false };
             if idler_state_before_scan == DuckIdlerMode::Checkmate && !checkmate_resume_candidate {
-                let (generation, fen, board_fen, mode) = {
+                let (generation, fen, board_fen, mode, orientation, left, top, size, confidence, white_to_move, fullmove_number) = {
                     let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
                     let snapshot = &pipeline.state.snapshot;
+                    let observed = observation.as_ref();
                     (
                         snapshot.board_generation,
                         snapshot.position.as_ref().map(Position::fen).unwrap_or_default(),
                         snapshot.position.as_ref().map(Position::placement).unwrap_or_default(),
-                        pipeline.duck_idler.mode().as_wire()
+                        pipeline.duck_idler.mode().as_wire(),
+                        observed.map(|value| value.orientation.clone()).unwrap_or_else(|| snapshot.orientation.clone()),
+                        observed.map(|value| value.left).unwrap_or(snapshot.board_left),
+                        observed.map(|value| value.top).unwrap_or(snapshot.board_top),
+                        observed.map(|value| value.size).unwrap_or(snapshot.board_size),
+                        observed.map(|value| value.overall_confidence).unwrap_or(snapshot.confidence),
+                        snapshot.position.as_ref().map(|position| position.white_to_move).unwrap_or(true),
+                        snapshot.position.as_ref().map(|position| position.fullmove).unwrap_or(1)
                     )
                 };
                 return json_string(&mut env, json!({
@@ -1010,6 +1018,13 @@ pub mod live {
                     "frameSequence":frame_sequence,
                     "fen":fen,
                     "boardFen":board_fen,
+                    "orientation":orientation,
+                    "left":left,
+                    "top":top,
+                    "size":size,
+                    "confidence":confidence,
+                    "whiteToMove":white_to_move,
+                    "fullmoveNumber":fullmove_number,
                     "changedSquares":[],
                     "moves":[],
                     "requestSync":false,
@@ -4106,7 +4121,7 @@ pub mod live {
                     slice_board(&frame)
                 };
                 // Reuse the existing crop/grid confidence to stop before CNN/APR when no board is present.
-                if sliced.score < crate::slicer::TRUST_SCORE {
+                if sliced.level != Level::SceneSearch && sliced.score < crate::slicer::TRUST_SCORE {
                     return Err("board_not_detected");
                 }
                 let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
@@ -4595,7 +4610,7 @@ pub mod live {
             let pieces = observed.iter().filter(|piece| **piece != b'.').count();
             // Permit the normal opening and its first few plies, including one early
             // capture. This is a position-shape gate, not a second board detector.
-            changed_from_start <= 10 && pieces >= 30 && observed[4] == b'K' && observed[60] == b'k'
+            changed_from_start <= 6 && pieces >= 30 && observed[4] == b'K' && observed[60] == b'k'
         }
 
         pub fn activate_after_sync(&mut self) {
