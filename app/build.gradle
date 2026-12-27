@@ -44,8 +44,8 @@ android {
         applicationId "com.duckchess.plus"
         minSdk 24
         targetSdk 34
-        versionCode 60
-        versionName "4.6"
+        versionCode 61
+        versionName "4.7"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
