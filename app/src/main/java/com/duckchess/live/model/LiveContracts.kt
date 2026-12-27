@@ -104,7 +104,8 @@ data class AnalysisSnapshot(
     val evaluation: EvalScore?,
     val depth: Int,
     val suggestions: List<MoveSuggestion>,
-    val isPremove: Boolean = false
+    val isPremove: Boolean = false,
+    val isCheckmate: Boolean = false
 )
 
 /** Move-quality result for the player's most recently completed move. */
