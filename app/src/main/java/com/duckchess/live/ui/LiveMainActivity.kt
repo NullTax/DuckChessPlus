@@ -128,9 +128,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         return try {
             @Suppress("DEPRECATION")
             val raw = packageManager.getPackageInfo(packageName, 0).versionName
-            raw?.trim()?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotEmpty() } ?: "4.5"
+            raw?.trim()?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotEmpty() } ?: "4.6"
         } catch (_: Throwable) {
-            "4.5"
+            "4.6"
         }
     }
 
@@ -767,12 +767,12 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             dialog?.dismiss()
         }
         if (bundledNativeFullAvailable) {
-            addEngineRow("Full - Native ARM64", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
+            addEngineRow("Full - Built in", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
                 settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
                 dialog?.dismiss()
             }
         } else if (bundledNativeFullIncluded) {
-            addEngineRow("Full - Native ARM64 (reinstall required)", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
+            addEngineRow("Full - Included (reinstall to enable)", current.engineMode == "full" && current.nativeEngineVersion == "stable", null) {
                 settingsStore.update { it.copy(engineMode = "full", nativeEngineVersion = "stable") }
                 dialog?.dismiss()
             }
@@ -996,7 +996,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         box.addView(makeInfoLabel(
             "ENGINE",
-            "Lite uses the compact Stockfish 19 engine. Select Full to use the packaged Native ARM64 engine in Fast and Balanced too. Maximum and Ultra always request Full. If Native Full is unavailable, DuckChess+ reports that instead of silently switching to Lite. Full PR is an optional ARM64 development build."
+            "Lite uses the compact built-in Stockfish 19 engine. Full uses stable Stockfish 19 native ARM64, with the WASM Full download on unsupported devices. Maximum and Ultra always request Full-strength search. Full PR is an optional ARM64 development build."
         ))
         val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
         val nativeFullPackaged = hasNativeArm64 && StockfishEngineAssets.isNativeFullPackaged(this)
@@ -1007,12 +1007,12 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         )
         when {
             nativeFullPackaged -> engineOptions.add(
-                (if (nativeFullRunnable) "Full - Native ARM64" else "Full - Native ARM64 (reinstall required)") to
+                (if (nativeFullRunnable) "Full - Built in" else "Full - Included (reinstall to enable)") to
                     ("full" to "stable")
             )
-            fullWasmInstalled -> engineOptions.add("Full - WASM Downloaded" to ("full" to "stable"))
+            fullWasmInstalled -> engineOptions.add("Full - Downloaded" to ("full" to "stable"))
             else -> engineOptions.add(
-                (if (hasNativeArm64) "Full - Download WASM fallback" else "Full - Download") to
+                (if (hasNativeArm64) "Full" else "Full - Download") to
                     ("full" to "stable")
             )
         }
