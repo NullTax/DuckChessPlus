@@ -380,7 +380,11 @@ class StockfishUciEngine(private val context: Context) {
             thinkingLevel, currentSettings.engineMode
         )
         val selectedEngineKey = selectedMode + ":" + currentSettings.nativeEngineVersion +
-            if (thinkingLevel == "ultra") ":ultra" else ""
+            when (thinkingLevel) {
+                "maximum" -> ":maximum"
+                "ultra" -> ":ultra"
+                else -> ""
+            }
         wasmEngine.setPreferFullEngine(selectedMode == "full")
         if (selectedEngineKey != activeEngineMode) {
             activeEngineMode = selectedEngineKey
