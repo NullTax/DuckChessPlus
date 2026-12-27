@@ -663,7 +663,7 @@ pub mod live {
         use jni::JNIEnv;
         use serde_json::json;
         
-        use super::{remove_session, session};
+        use super::{remove_session, session, DuckIdlerMode};
         use super::arrows::Arrow;
         use super::autoplay::{bot_target_allowed, tap_points};
         use super::position::{Position, parse_square};
@@ -762,18 +762,20 @@ pub mod live {
             let Some(s) = session(session_id) else { return JNI_FALSE; };
             let transitioned = {
                 let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
-                let current = &pipeline.state.snapshot;
-                let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
-                let current_fen = position.fen();
-                if current.board_generation != board_generation as u64 || current_fen != fen ||
-                    !position.is_terminal() || !pipeline.engine.accepts(
+                let (current_generation, current_fen, is_terminal, board) = {
+                    let current = &pipeline.state.snapshot;
+                    let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
+                    (current.board_generation, position.fen(), position.is_terminal(), position.board)
+                };
+                if current_generation != board_generation as u64 || current_fen != fen ||
+                    !is_terminal || !pipeline.engine.accepts(
                         request_generation as u64, board_generation as u64, &fen,
-                        current.board_generation, &current_fen
+                        current_generation, &current_fen
                     ) {
                     return JNI_FALSE;
                 }
                 let changed = pipeline.duck_idler.enter_checkmate(
-                    board_generation as u64, fen, position.board
+                    board_generation as u64, fen, board
                 );
                 if changed {
                     pipeline.invalidate_after_board_change();
@@ -860,7 +862,11 @@ pub mod live {
                             "stale":false,
                             "boardChanged":false,
                             "engineInvalidated":false,
-                            "statusMessage":if pipeline.duck_idler.mode() == DuckIdlerMode::Active { "Board stable · monitoring" } else { "DuckIdler · idle · waiting for board activity" },
+                            "statusMessage":match pipeline.duck_idler.mode() {
+                                DuckIdlerMode::Active => "Board stable · monitoring",
+                                DuckIdlerMode::BoardAbsent => "DuckIdler · idle · board not detected",
+                                DuckIdlerMode::Checkmate => "DuckIdler · checkmate · waiting for the next game",
+                            },
                             "duckIdlerMode":pipeline.duck_idler.mode().as_wire(),
                             "generation":pipeline.state.snapshot.board_generation,
                             "frameSequence":frame_sequence,
@@ -4099,7 +4105,7 @@ pub mod live {
                     slice_board(&frame)
                 };
                 // Reuse the existing crop/grid confidence to stop before CNN/APR when no board is present.
-                if sliced.level != Level::SceneSearch && sliced.score < crate::slicer::TRUST_SCORE {
+                if sliced.score < crate::slicer::TRUST_SCORE {
                     return Err("board_not_detected");
                 }
                 let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
@@ -4633,9 +4639,14 @@ pub mod live {
             assert!(idler.enter_checkmate(9, "terminal-fen".into(), START));
             assert!(!idler.is_new_game_candidate(&START));
             let mut midgame = START;
-            midgame[12] = b'.'; midgame[28] = b'P';
-            midgame[52] = b'.'; midgame[36] = b'p';
-            midgame[1] = b'.'; midgame[18] = b'N';
+            for (from, to, piece) in [
+                (12usize, 28usize, b'P'), (52, 36, b'p'),
+                (1, 18, b'N'), (57, 42, b'n'),
+                (6, 21, b'N'), (62, 45, b'n'),
+            ] {
+                midgame[from] = b'.';
+                midgame[to] = piece;
+            }
             assert!(!idler.is_new_game_candidate(&midgame));
             assert_eq!(idler.mode(), DuckIdlerMode::Checkmate);
         }
