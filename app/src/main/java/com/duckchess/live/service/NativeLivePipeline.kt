@@ -17,7 +17,8 @@ internal data class NativeLiveFrameResult(
     val changedSquares: IntArray, val moves: List<String>,
     val requestSync: Boolean, val requestNudge: Boolean, val diagnostics: String,
     val accepted: Boolean, val stale: Boolean,
-    val boardChanged: Boolean, val engineInvalidated: Boolean, val statusMessage: String
+    val boardChanged: Boolean, val engineInvalidated: Boolean, val statusMessage: String,
+    val duckIdlerMode: String = "ACTIVE"
 ) {
     companion object {
         fun parse(raw: String): NativeLiveFrameResult {
@@ -39,7 +40,8 @@ internal data class NativeLiveFrameResult(
                 json.optBoolean("accepted"), json.optBoolean("stale"),
                 json.optBoolean("boardChanged"),
                 json.optBoolean("engineInvalidated"),
-                json.optString("statusMessage", "Vision · awaiting status")
+                json.optString("statusMessage", "Vision · awaiting status"),
+                json.optString("duckIdlerMode", "ACTIVE")
             )
         }
     }
@@ -247,6 +249,13 @@ internal object NativeLivePipeline {
 
     fun invalidateEngine(id: Long) { if (loaded && id > 0) nativeInvalidateEngine(id) }
 
+    fun enterDuckIdlerCheckmate(id: Long, requestGeneration: Long, boardGeneration: Long, fen: String): Boolean {
+        if (!loaded || id <= 0L || requestGeneration <= 0L || boardGeneration <= 0L || fen.isBlank()) return false
+        return try { nativeEnterDuckIdlerCheckmate(id, requestGeneration, boardGeneration, fen) }
+        catch (_: UnsatisfiedLinkError) { false }
+        catch (_: SecurityException) { false }
+    }
+
     fun validateAutoPlay(
         id: Long, generation: Long, fen: String, move: String, packageName: String, text: String,
         nowMs: Long, countdownMs: Long
@@ -387,6 +396,9 @@ internal object NativeLivePipeline {
         id: Long, request: Long, generation: Long, fen: String
     ): Boolean
     @JvmStatic private external fun nativeInvalidateEngine(id: Long)
+    @JvmStatic private external fun nativeEnterDuckIdlerCheckmate(
+        id: Long, requestGeneration: Long, boardGeneration: Long, fen: String
+    ): Boolean
     @JvmStatic private external fun nativeValidateAutoPlay(
         id: Long, generation: Long, fen: String, move: String, packageName: String, text: String,
         nowMs: Long, countdownMs: Long
