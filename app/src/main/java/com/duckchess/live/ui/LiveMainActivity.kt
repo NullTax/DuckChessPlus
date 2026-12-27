@@ -565,16 +565,17 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             ChessPlusStorage.connect(this, treeUri, data.flags) { connected, settingsJson ->
                 if (connected) {
                     val restored = settingsJson?.let(settingsStore::restoreFromExternalJson) == true
-                    if (!restored) {
+                    if (settingsJson == null) {
                         ChessPlusStorage.exportSettings(this, settingsStore.exportSettingsJson())
                     }
+                    if (restored) syncControlsFromSettings()
                     ChessPlusStorage.beginSession(this)
-                    Toast.makeText(
-                        this,
-                        if (restored) "Chess+ storage connected · Settings restored"
-                        else "Chess+ storage connected",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    val connectionMessage = when {
+                        restored -> "Chess+ storage connected · Settings restored"
+                        settingsJson != null -> "Chess+ storage connected · Existing backup preserved (unsupported version)"
+                        else -> "Chess+ storage connected"
+                    }
+                    Toast.makeText(this, connectionMessage, Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(
                         this,
