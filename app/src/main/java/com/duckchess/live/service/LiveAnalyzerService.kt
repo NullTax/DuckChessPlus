@@ -486,8 +486,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
             val enteringIdle = !duckIdlerIdle
             duckIdlerIdle = true
             val checkmateIdle = mode == "CHECKMATE_IDLE" && boardDetected
-            syncPending = false
-            manualSyncPending = false
+            if (enteringIdle || !boardDetected) {
+                syncPending = false
+                manualSyncPending = false
+            }
             if (!enteringIdle) {
                 if (!boardDetected) {
                     currentBoardRect = null
