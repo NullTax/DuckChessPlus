@@ -9,13 +9,33 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v4.6-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v4.7-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v4.7
+
+### New
+- **DuckIdler:** added a Rust-native workload coordinator that idles expensive live recognition and engine work when the existing board-detection path reports no board. It keeps only the low-frequency existing capture/detection probe active.
+- **Checkmate idle:** DuckIdler enters a terminal idle state only after Stockfish reports its checkmate UCI result and Rust validates the current engine request, board generation, FEN, and terminal position.
+
+### Changes
+- **Safe resume:** when a board returns after temporary absence, the existing recognition pipeline resumes and Rust StateOwner must accept the observation before Stockfish restarts.
+- **Next-game detection:** after checkmate, the existing vision observation, confidence, and Rust position-plausibility checks nominate a changed board. StateOwner then uses its existing three-frame high-confidence Force Sync before resuming normal analysis.
+- **Low-frequency idle cadence:** existing frame capture/probing drops to a one-second cadence while DuckIdler is idle. Explicit Force Sync keeps its faster existing cadence.
+
+### Fixes
+- Prevented stale Stockfish checkmate results from idling a newer board generation or FEN.
+- Preserved the checkmate idle latch when the board temporarily disappears, and prevented a checkmated board or low-confidence changed board from immediately restarting engine work.
+- Kept DuckFusion, APR, RIBS, and StateOwner roles intact; DuckFusion does not run while the terminal idle latch is active.
+
+### Improvements
+- Added Rust regression coverage for board-absence idle, checkmate latch behavior, confidence/plausibility gating, and resumption.
+- Added DuckIdler state to native live diagnostics.
 
 ## v4.6
 
