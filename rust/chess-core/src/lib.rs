@@ -4539,6 +4539,7 @@ pub mod live {
     use frame_diff::FrameDifferenceGate;
     use scheduler::{LiveScheduler, ReconciliationWatchdog};
     use super::duck_fusion::LiveFusionObserver;
+    use vision::VisionObservation;
     use state::StateOwner;
     use themes::ThemeBank;
 
