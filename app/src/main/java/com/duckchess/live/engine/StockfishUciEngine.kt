@@ -260,6 +260,27 @@ class StockfishUciEngine(private val context: Context) {
         requestActiveSearchStop()
     }
 
+    /** Stops both UCI backends for DuckIdler without shutting down the reusable worker. */
+    fun suspendForDuckIdler() {
+        synchronized(nativeRecoveryLock) {
+            generation.incrementAndGet()
+            latestAsyncRequest = null
+            nativeRecoveryFuture?.cancel(false)
+            nativeRecoveryFuture = null
+            executor.queue.clear()
+            executor.purge()
+        }
+        requestActiveSearchStop()
+        destroyProcess()
+        wasmEngine.destroy()
+        nativeFailed = false
+        nativeFailureStreak = 0
+        nextNativeRetryAtMs = 0L
+        activeEngineMode = null
+        activeBackendStatus = "DuckIdler idle"
+        synchronized(cacheLock) { analysisCache.clear() }
+    }
+
     private fun requestActiveSearchStop() {
         if (nativeSearchActive) {
             val searchGeneration = activeNativeSearchGeneration
@@ -796,14 +817,6 @@ class StockfishUciEngine(private val context: Context) {
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null
     ): AnalysisSnapshot {
         val legalCount = pos.legalMoves().size
-        if (legalCount == 0) {
-            val eval = if (pos.isInCheck()) {
-                EvalScore(EvalType.MATE, if (pos.whiteToMove) -1 else 1)
-            } else {
-                EvalScore(EvalType.CP, 0)
-            }
-            return AnalysisSnapshot(pos.toFen(), null, null, eval, 0, emptyList())
-        }
 
         val (proc, r) = synchronized(processLock) {
             val p = process ?: throw IOException("Native Stockfish process unavailable")
@@ -861,7 +874,7 @@ class StockfishUciEngine(private val context: Context) {
 
         val fullStrengthLevel = SettingsStore.get(context).settings.thinkingLevel == "maximum" ||
             SettingsStore.get(context).settings.thinkingLevel == "ultra"
-        val searchPv = if (fullStrengthLevel) 1 else multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
+        val searchPv = if (fullStrengthLevel) 1 else multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
         sendCommandChecked("setoption name MultiPV value $searchPv")
         sendCommandChecked("position fen ${pos.toFen()}")
         val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
@@ -892,6 +905,8 @@ class StockfishUciEngine(private val context: Context) {
             val turnSign = if (pos.whiteToMove) 1 else -1
             var bestMove: String? = null
             var gotBestMove = false
+            var noLegalBestMove = false
+            var sawMateZero = false
             // Continuous searches have no time ceiling: they end only when a newer position,
             // settings change or explicit stop advances the request generation. The idle watchdog
             // remains a recovery guard for a genuinely stalled native process.
@@ -919,20 +934,23 @@ class StockfishUciEngine(private val context: Context) {
                             idleGuard?.cancel(false)
                             idleGuard = armNativeWatchdog(proc, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
                         }
-                        if (line.startsWith("info ") && line.contains(" pv ")) {
-                        val parsed = parseInfoLine(pos, line, turnSign)
-                        if (parsed != null) {
+                        if (line.startsWith("info ")) {
+                            if (uciLineReportsMateZero(line)) sawMateZero = true
+                            if (line.contains(" pv ")) {
+                                val parsed = parseInfoLine(pos, line, turnSign)
+                                if (parsed != null) {
                             pvMap[parsed.rank] = parsed
                             if (!firstInfoLogged) {
                                 firstInfoLogged = true
                                 Log.i("DuckChessEngine", "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - goSentAtMs} depth=${parsed.depth}")
                             }
                             val now = System.currentTimeMillis()
-                            if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
-                                lastUpdateAt = now
-                                onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
+                                    if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
+                                        lastUpdateAt = now
+                                        onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
+                                    }
+                                }
                             }
-                        }
                         } else if (line.startsWith("bestmove ")) {
                             pendingNativeBestMoves = (pendingNativeBestMoves - 1).coerceAtLeast(0)
                             if (stopRequestedForGeneration == reqGen) {
@@ -942,6 +960,7 @@ class StockfishUciEngine(private val context: Context) {
                             }
                             gotBestMove = true
                             val parts = line.split(Regex("\\s+"))
+                            noLegalBestMove = parts.getOrNull(1) == "(none)"
                             if (parts.size >= 2 && parts[1] != "(none)") {
                                 bestMove = pos.parseUciMove(parts[1])?.uci()
                             }
@@ -957,7 +976,10 @@ class StockfishUciEngine(private val context: Context) {
                 throw IOException("Native Stockfish ended continuous search before a clean bestmove")
             }
 
-            val snapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
+            val baseSnapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
+            val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
+                baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
+            } else baseSnapshot
             if (!sentStop && gotBestMove && reqGen == generation.get() && snapshot.bestMove != null) {
                 putCachedAnalysis(cacheKey, snapshot)
             }
@@ -1028,14 +1050,6 @@ class StockfishUciEngine(private val context: Context) {
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null
     ): AnalysisSnapshot {
         val legalCount = pos.legalMoves().size
-        if (legalCount == 0) {
-            val eval = if (pos.isInCheck()) {
-                EvalScore(EvalType.MATE, if (pos.whiteToMove) -1 else 1)
-            } else {
-                EvalScore(EvalType.CP, 0)
-            }
-            return AnalysisSnapshot(pos.toFen(), null, null, eval, 0, emptyList())
-        }
 
         // Drain any pending bestmove from a previously interrupted search BEFORE sending isready
         if (pendingWasmBestMoves > 0) {
@@ -1079,7 +1093,7 @@ class StockfishUciEngine(private val context: Context) {
         }
 
         wasmEngine.sendCommand("setoption name UCI_ShowWDL value true")
-        val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount))
+        val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         if (wasmHashMb != configuredWasmHashMb) {
             wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
@@ -1105,6 +1119,8 @@ class StockfishUciEngine(private val context: Context) {
             val turnSign = if (pos.whiteToMove) 1 else -1
             var bestMove: String? = null
             var gotBestMove = false
+            var noLegalBestMove = false
+            var sawMateZero = false
             val timeoutAt = if (continuous) Long.MAX_VALUE else System.currentTimeMillis() + clampedMovetime + 2800L
 
             var lastUpdateAt = 0L
@@ -1133,20 +1149,24 @@ class StockfishUciEngine(private val context: Context) {
                     WebViewStockfishEngine.EngineEvent.Booted -> continue
                     is WebViewStockfishEngine.EngineEvent.UciLine -> {
                         val line = ev.text
-                        if (line.startsWith("info ") && line.contains(" pv ")) {
-                            val parsed = parseInfoLine(pos, line, turnSign)
-                            if (parsed != null) {
+                        if (line.startsWith("info ")) {
+                            if (uciLineReportsMateZero(line)) sawMateZero = true
+                            if (line.contains(" pv ")) {
+                                val parsed = parseInfoLine(pos, line, turnSign)
+                                if (parsed != null) {
                                 pvMap[parsed.rank] = parsed
                                 val now = System.currentTimeMillis()
-                                if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
-                                    lastUpdateAt = now
-                                    onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
+                                    if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
+                                        lastUpdateAt = now
+                                        onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
+                                    }
                                 }
                             }
                         } else if (line.startsWith("bestmove ")) {
                             pendingWasmBestMoves = (pendingWasmBestMoves - 1).coerceAtLeast(0)
                             gotBestMove = true
                             val parts = line.split(Regex("\\s+"))
+                            noLegalBestMove = parts.getOrNull(1) == "(none)"
                             if (parts.size >= 2 && parts[1] != "(none)") {
                                 bestMove = pos.parseUciMove(parts[1])?.uci()
                             }
@@ -1160,7 +1180,10 @@ class StockfishUciEngine(private val context: Context) {
                 throw IOException("WASM Stockfish ended continuous search before a clean bestmove")
             }
 
-            val snapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
+            val baseSnapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
+            val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
+                baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
+            } else baseSnapshot
             if (!sentStop && gotBestMove && reqGen == generation.get() && snapshot.bestMove != null) {
                 putCachedAnalysis(cacheKey, snapshot)
             }
@@ -1194,6 +1217,14 @@ class StockfishUciEngine(private val context: Context) {
             depth = top?.depth ?: 0,
             suggestions = suggestions
         )
+    }
+
+    private fun uciLineReportsMateZero(line: String): Boolean {
+        if (!line.startsWith("info ") || line.length > MAX_UCI_LINE_LEN) return false
+        val tokens = line.trim().split(Regex("\\s+"))
+        val scoreIndex = tokens.indexOf("score")
+        return scoreIndex >= 0 && scoreIndex + 2 < tokens.size &&
+            tokens[scoreIndex + 1] == "mate" && tokens[scoreIndex + 2] == "0"
     }
 
     private fun parseInfoLine(pos: ChessPosition, line: String, turnSign: Int): EngineLine? {
