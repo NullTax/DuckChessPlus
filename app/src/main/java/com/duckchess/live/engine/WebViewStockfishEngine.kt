@@ -537,7 +537,7 @@ class WebViewStockfishEngine(private val context: Context) {
         private const val QUEUE_CAPACITY = 1024
         private const val TERMINAL_RESERVE_SLOTS = 64
         private const val MAX_UCI_LINE_CHARS = 4096
-        private const val MAX_UCI_CMD_CHARS = 256
+        private const val MAX_UCI_CMD_CHARS = 8_192
 
         private val SECURE_RANDOM = SecureRandom()
         private val HEX_DIGITS = "0123456789abcdef".toCharArray()
