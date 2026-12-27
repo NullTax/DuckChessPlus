@@ -97,6 +97,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     @Volatile private var currentPosition: ChessPosition = ChessPosition.start()
     @Volatile private var currentOrientation: String = "white"
     @Volatile private var currentBoardGeneration: Long = 0L
+    @Volatile private var duckIdlerIdle = false
     @Volatile private var lastMoveUci: String? = null
 
     private lateinit var workspaceContainer: FrameLayout
@@ -378,7 +379,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
         if (needReanalysis) {
             analysisHandler?.post {
-                if (activityResumed &&
+                if (!duckIdlerIdle && activityResumed &&
                     hasValidBoardSync &&
                     !modalOccludedActive &&
                     !currentPosition.isGameOver()
@@ -1376,6 +1377,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             return
         }
         if (result.stale) return
+        handleDuckIdlerMode(result.duckIdlerMode)
 
         val norm = if (result.size > 0) {
             NormalizedRect(
@@ -1499,8 +1501,56 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
     }
 
+    private fun handleDuckIdlerMode(mode: String) {
+        val idle = mode != "ACTIVE"
+        if (idle) {
+            if (duckIdlerIdle) return
+            duckIdlerIdle = true
+            val checkmateIdle = mode == "CHECKMATE_IDLE"
+            val status = if (checkmateIdle) {
+                "DuckIdler · checkmate · waiting for the next game"
+            } else {
+                "DuckIdler · idle · board not detected"
+            }
+            if (!checkmateIdle) detectedNormRect = null
+            currentSuggestions = emptyList()
+            NativeLivePipeline.invalidateEngine(nativeSessionId)
+            NativeLivePipeline.cancelAutoPlay(nativeSessionId)
+            if (::stockfish.isInitialized) stockfish.suspendForDuckIdler()
+            NativeLivePipeline.arrowCoordinates(
+                nativeSessionId, currentBoardGeneration, currentPosition.toFen(), currentOrientation == "black",
+                emptyArray(), IntArray(0), maskOnlyMove = null, replaceEmpty = true
+            )
+            LiveStateRepository.update {
+                it.copy(
+                    analysis = null,
+                    engineStatus = if (::stockfish.isInitialized) stockfish.engineStatus else it.engineStatus,
+                    statusMessage = status,
+                    captureDiagnostics = status,
+                    boardNormRect = if (checkmateIdle) it.boardNormRect else null
+                )
+            }
+            mainHandler.post {
+                if (!checkmateIdle) boardOverlayView.setBoardNormRect(null)
+                val settings = settingsStore.settings
+                boardOverlayView.updateDisplay(
+                    suggestions = emptyList(),
+                    evaluation = null,
+                    orientation = currentOrientation,
+                    showArrows = settings.showOverlayArrows,
+                    showEvalBar = settings.showOverlayEvalBar,
+                    arrowOpacityPercent = settings.arrowOpacityPercent,
+                    nativeCoordinates = FloatArray(0)
+                )
+                floatingHudView.render(LiveStateRepository.current)
+            }
+        } else {
+            duckIdlerIdle = false
+        }
+    }
+
     private fun runEngineForCurrentPosition() {
-        if (modalOccludedActive || !hasValidBoardSync) return
+        if (duckIdlerIdle || modalOccludedActive || !hasValidBoardSync) return
         val position = currentPosition
         val expectedFen = position.toFen()
         val boardGeneration = currentBoardGeneration
@@ -1534,6 +1584,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         finalResult: Boolean
     ) {
         if (raw.fen != fen) return
+        if (finalResult && raw.isCheckmate) {
+            if (NativeLivePipeline.enterDuckIdlerCheckmate(nativeSessionId, request, boardGeneration, fen)) {
+                handleDuckIdlerMode("CHECKMATE_IDLE")
+            }
+            return
+        }
+        if (duckIdlerIdle) return
         val cfg = settingsStore.settings
         val previous = LiveStateRepository.current.analysis?.takeIf { it.fen == fen }?.suggestions.orEmpty()
         val publication = NativeLivePipeline.prepareEnginePublication(
