@@ -731,8 +731,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     TAG,
                     "board_ui_render generation=${result.generation} acceptedToUiMs=${SystemClock.elapsedRealtime() - boardAcceptedAtElapsedMs}"
                 )
+            } else {
+                floatingHudView?.render(LiveStateRepository.current)
             }
-            floatingHudView?.render(LiveStateRepository.current)
         }
     }
 
