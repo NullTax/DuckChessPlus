@@ -751,6 +751,45 @@ pub mod live {
         }
         
         #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeEnterDuckIdlerCheckmate(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            request_generation: jlong, board_generation: jlong, fen: JString<'_>
+        ) -> jboolean {
+            if session_id <= 0 || request_generation <= 0 || board_generation <= 0 {
+                return JNI_FALSE;
+            }
+            let Some(fen) = read_string(&mut env, &fen) else { return JNI_FALSE; };
+            let Some(s) = session(session_id) else { return JNI_FALSE; };
+            let transitioned = {
+                let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
+                let current = &pipeline.state.snapshot;
+                let Some(position) = current.position.as_ref() else { return JNI_FALSE; };
+                let current_fen = position.fen();
+                if current.board_generation != board_generation as u64 || current_fen != fen ||
+                    !position.is_terminal() || !pipeline.engine.accepts(
+                        request_generation as u64, board_generation as u64, &fen,
+                        current.board_generation, &current_fen
+                    ) {
+                    return JNI_FALSE;
+                }
+                let changed = pipeline.duck_idler.enter_checkmate(
+                    board_generation as u64, fen, position.board
+                );
+                if changed {
+                    pipeline.invalidate_after_board_change();
+                    pipeline.duck_fusion.reset();
+                }
+                changed
+            };
+            if transitioned {
+                super::move_quality_worker::worker().invalidate_session(session_id);
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }
+
+        #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeProcessFrame(
             mut env: JNIEnv<'_>, _class: JClass<'_>,
             session_id: jlong, pixels: JIntArray<'_>, width: jint, height: jint,
@@ -821,7 +860,8 @@ pub mod live {
                             "stale":false,
                             "boardChanged":false,
                             "engineInvalidated":false,
-                            "statusMessage":"Board stable · monitoring",
+                            "statusMessage":if pipeline.duck_idler.mode() == DuckIdlerMode::Active { "Board stable · monitoring" } else { "DuckIdler · idle · waiting for board activity" },
+                            "duckIdlerMode":pipeline.duck_idler.mode().as_wire(),
                             "generation":pipeline.state.snapshot.board_generation,
                             "frameSequence":frame_sequence,
                             "fen":pipeline.state.snapshot.position.as_ref().map(Position::fen).unwrap_or_default(),
@@ -844,10 +884,13 @@ pub mod live {
                 ticket
             };
             let Some(ticket) = ticket else {
+                let mode = s.lock().map(|pipeline| pipeline.duck_idler.mode().as_wire())
+                    .unwrap_or("ACTIVE");
                 return json_string(&mut env, json!({
                     "status":"STALE", "accepted":false, "stale":true,
                     "boardChanged":false, "engineInvalidated":false,
                     "statusMessage":"Discarded an obsolete capture",
+                    "duckIdlerMode":mode,
                     "generation":0, "frameSequence":frame_sequence,
                     "requestSync":false, "requestNudge":false, "diagnostics":"out-of-order capture dropped"
                 }));
@@ -881,14 +924,111 @@ pub mod live {
             // before taking the state lock or publishing any board/engine decisions.
             drop(reusable_capture);
             let vision_cache_diagnostics = super::vision::cache_diagnostics();
+            if scan_failure == Some("board_not_detected") {
+                super::live_intelligence::set_board_presence(false, timestamp_ms);
+                let (mode, transitioned, generation, fen, board_fen) = {
+                    let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                    let transitioned = pipeline.duck_idler.note_board_absent();
+                    if transitioned {
+                        pipeline.invalidate_after_board_change();
+                        pipeline.duck_fusion.reset();
+                    }
+                    let snapshot = &pipeline.state.snapshot;
+                    (
+                        pipeline.duck_idler.mode().as_wire(), transitioned,
+                        snapshot.board_generation,
+                        snapshot.position.as_ref().map(Position::fen).unwrap_or_default(),
+                        snapshot.position.as_ref().map(Position::placement).unwrap_or_default()
+                    )
+                };
+                if transitioned {
+                    super::move_quality_worker::worker().invalidate_session(session_id);
+                }
+                return json_string(&mut env, json!({
+                    "status":"DUCKIDLER_IDLE",
+                    "accepted":false,
+                    "stale":false,
+                    "boardChanged":false,
+                    "engineInvalidated":transitioned,
+                    "statusMessage":"DuckIdler · idle · board not detected",
+                    "duckIdlerMode":mode,
+                    "duckIdlerTransition":transitioned,
+                    "generation":generation,
+                    "frameSequence":frame_sequence,
+                    "fen":fen,
+                    "boardFen":board_fen,
+                    "orientation":"white",
+                    "whiteToMove":true,
+                    "fullmoveNumber":1,
+                    "left":0,
+                    "top":0,
+                    "size":0,
+                    "confidence":0.0,
+                    "changedSquares":[],
+                    "moves":[],
+                    "requestSync":false,
+                    "requestNudge":false,
+                    "diagnostics":format!("DuckIdler skipped ChessTal/APR/DuckFusion work · frame={}", frame_sequence)
+                }));
+            }
+            super::live_intelligence::set_board_presence(true, timestamp_ms);
+            let idler_state_before_scan = {
+                let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                pipeline.duck_idler.mode()
+            };
+            let checkmate_resume_candidate = if idler_state_before_scan == DuckIdlerMode::Checkmate {
+                let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                observation.as_ref().is_some_and(|value| pipeline.duck_idler.is_new_game_candidate(&value.board))
+            } else { false };
+            if idler_state_before_scan == DuckIdlerMode::Checkmate && !checkmate_resume_candidate {
+                let (generation, fen, board_fen, mode) = {
+                    let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                    let snapshot = &pipeline.state.snapshot;
+                    (
+                        snapshot.board_generation,
+                        snapshot.position.as_ref().map(Position::fen).unwrap_or_default(),
+                        snapshot.position.as_ref().map(Position::placement).unwrap_or_default(),
+                        pipeline.duck_idler.mode().as_wire()
+                    )
+                };
+                return json_string(&mut env, json!({
+                    "status":"DUCKIDLER_CHECKMATE_IDLE",
+                    "accepted":false,
+                    "stale":false,
+                    "boardChanged":false,
+                    "engineInvalidated":false,
+                    "statusMessage":"DuckIdler · checkmate · waiting for the next game",
+                    "duckIdlerMode":mode,
+                    "duckIdlerTransition":false,
+                    "generation":generation,
+                    "frameSequence":frame_sequence,
+                    "fen":fen,
+                    "boardFen":board_fen,
+                    "changedSquares":[],
+                    "moves":[],
+                    "requestSync":false,
+                    "requestNudge":false,
+                    "diagnostics":format!("DuckIdler kept all expensive workloads idle · frame={}", frame_sequence)
+                }));
+            }
+            let mut ticket = ticket;
             let (decision, board_changed, preserve_quality) = {
                 let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                let idler_mode_before_apply = pipeline.duck_idler.mode();
+                let resuming_from_idle = idler_mode_before_apply == DuckIdlerMode::BoardAbsent ||
+                    (idler_mode_before_apply == DuckIdlerMode::Checkmate && checkmate_resume_candidate);
+                if resuming_from_idle {
+                    ticket.force_sync = true;
+                    pipeline.state.snapshot.sync_pending = true;
+                }
                 let previous_position = pipeline.state.snapshot.position.clone();
                 let previous_fen = previous_position.as_ref().map(Position::fen).unwrap_or_default();
                 let previous_generation = pipeline.state.snapshot.board_generation;
-                let correction = pipeline.duck_fusion.observe(
-                    frame_sequence as u64, previous_generation, observation.as_ref()
-                );
+                let correction = if resuming_from_idle { None } else {
+                    pipeline.duck_fusion.observe(
+                        frame_sequence as u64, previous_generation, observation.as_ref()
+                    )
+                };
                 let correction_decision = if let (Some(proposal), Some(current_observation)) =
                     (correction, observation.as_ref()) {
                     pipeline.state.apply_duckfusion_restore(
@@ -910,7 +1050,7 @@ pub mod live {
                 let accepted_position = matches!(
                     decision.status,
                     "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" |
-                    "ACCEPTED_DUCKFUSION_CORRECTION"
+                    "ACCEPTED_DUCKFUSION_CORRECTION" | "RECOVERED_UNCHANGED"
                 );
                 let changed = accepted_position &&
                     (decision.generation != previous_generation || decision.fen != previous_fen);
@@ -931,10 +1071,23 @@ pub mod live {
                     pipeline.watchdog.reset();
                     if decision.status == "ACCEPTED_DUCKFUSION_CORRECTION" {
                         pipeline.duck_fusion.reset();
-                    } else if let Some(accepted) = pipeline.state.snapshot.position.clone() {
-                        pipeline.duck_fusion.begin(
-                            decision.generation, frame_sequence as u64, accepted, previous_position
-                        );
+                    } else if !resuming_from_idle {
+                        if let Some(accepted) = pipeline.state.snapshot.position.clone() {
+                            pipeline.duck_fusion.begin(
+                                decision.generation, frame_sequence as u64, accepted, previous_position
+                            );
+                        }
+                    } else {
+                        pipeline.duck_fusion.reset();
+                    }
+                }
+                if resuming_from_idle {
+                    if accepted_position {
+                        pipeline.duck_idler.activate_after_sync();
+                        pipeline.duck_fusion.reset();
+                    } else {
+                        // The next idle probe retries the same existing recognition path.
+                        pipeline.frame_gate.reset();
                     }
                 }
                 if decision.request_sync {
@@ -956,9 +1109,14 @@ pub mod live {
             let status_message = frame_status_message(
                 decision.status, board_changed, &decision.moves, decision.request_sync
             );
+            let duck_idler_mode = {
+                let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                pipeline.duck_idler.mode().as_wire()
+            };
 
             json_string(&mut env, json!({
                 "status":decision.status,
+                "duckIdlerMode":duck_idler_mode,
                 "accepted":matches!(
                     decision.status,
                     "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" |
@@ -1311,6 +1469,7 @@ pub mod live {
         ) -> jint {
             let Some(s) = session(session_id) else { return 165; };
             let Ok(pipeline) = s.lock() else { return 165; };
+            if pipeline.duck_idler.mode() != DuckIdlerMode::Active { return 1_000; }
             let state = &pipeline.state.snapshot;
             pipeline.scheduler.capture_interval_ms(
                 pipeline.scheduler.force_sync || state.sync_pending,
@@ -1329,12 +1488,12 @@ pub mod live {
             let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
             let state = &pipeline.state.snapshot;
             let text = format!(
-                "captureGen={} boardGen={} latestFrame={} acceptedFrame={} scans={} rejected={} skipped={} {} disputedAgeMs={} syncPending={}",
+                "captureGen={} boardGen={} latestFrame={} acceptedFrame={} scans={} rejected={} skipped={} {} disputedAgeMs={} syncPending={} duckIdler={}",
                 state.capture_generation, state.board_generation, state.latest_frame_sequence,
                 state.last_accepted_frame_sequence, state.recognition_frames, state.rejected_frames,
                 pipeline.frame_gate.skipped_frames, pipeline.duck_fusion.diagnostics(),
                 pipeline.watchdog.unresolved_age_ms(state.latest_timestamp_ms),
-                state.sync_pending
+                state.sync_pending, pipeline.duck_idler.mode().as_wire()
             );
             env.new_string(text).map_or(std::ptr::null_mut(), |v| v.into_raw())
         }
@@ -3445,7 +3604,7 @@ pub mod live {
         use std::sync::atomic::Ordering;
         use std::time::Instant;
         
-        use crate::chesstal::{Image, PieceRecognizer, slice_board};
+        use crate::chesstal::{Image, Level, PieceRecognizer, slice_board};
         use crate::vision_performance;
         use super::arrows::Arrow;
         
@@ -3939,6 +4098,10 @@ pub mod live {
                     fill_rgb_frame(&mut frame, argb, width, height);
                     slice_board(&frame)
                 };
+                // Reuse the existing crop/grid confidence to stop before CNN/APR when no board is present.
+                if sliced.level != Level::SceneSearch && sliced.score < crate::slicer::TRUST_SCORE {
+                    return Err("board_not_detected");
+                }
                 let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
                 let bottom = *sliced.grid.0.last().ok_or("missing_horizontal_grid")? as i32;
                 let left = *sliced.grid.1.first().ok_or("missing_vertical_grid")? as i32;
@@ -4356,7 +4519,147 @@ pub mod live {
     use super::duck_fusion::LiveFusionObserver;
     use state::StateOwner;
     use themes::ThemeBank;
-    
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum DuckIdlerMode {
+        #[default]
+        Active,
+        BoardAbsent,
+        Checkmate,
+    }
+
+    impl DuckIdlerMode {
+        pub fn as_wire(self) -> &'static str {
+            match self {
+                Self::Active => "ACTIVE",
+                Self::BoardAbsent => "BOARD_ABSENT_IDLE",
+                Self::Checkmate => "CHECKMATE_IDLE",
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct DuckIdler {
+        mode: DuckIdlerMode,
+        checkmate_generation: u64,
+        checkmate_fen: Option<String>,
+        checkmate_board: Option<[u8; 64]>,
+    }
+
+    impl DuckIdler {
+        pub fn mode(&self) -> DuckIdlerMode { self.mode }
+
+        pub fn note_board_absent(&mut self) -> bool {
+            if self.mode == DuckIdlerMode::Checkmate || self.mode == DuckIdlerMode::BoardAbsent {
+                return false;
+            }
+            self.mode = DuckIdlerMode::BoardAbsent;
+            true
+        }
+
+        pub fn enter_checkmate(&mut self, generation: u64, fen: String, board: [u8; 64]) -> bool {
+            if self.mode != DuckIdlerMode::Active || generation == 0 || fen.is_empty() {
+                return false;
+            }
+            self.mode = DuckIdlerMode::Checkmate;
+            self.checkmate_generation = generation;
+            self.checkmate_fen = Some(fen);
+            self.checkmate_board = Some(board);
+            true
+        }
+
+        pub fn is_new_game_candidate(&self, observed: &[u8; 64]) -> bool {
+            if self.mode != DuckIdlerMode::Checkmate ||
+                self.checkmate_board.as_ref().map_or(true, |previous| previous == observed) {
+                return false;
+            }
+            const START: [u8; 64] = [
+                b'R', b'N', b'B', b'Q', b'K', b'B', b'N', b'R',
+                b'P', b'P', b'P', b'P', b'P', b'P', b'P', b'P',
+                b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
+                b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
+                b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
+                b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
+                b'p', b'p', b'p', b'p', b'p', b'p', b'p', b'p',
+                b'r', b'n', b'b', b'q', b'k', b'b', b'n', b'r',
+            ];
+            let changed_from_start = observed.iter().zip(START.iter())
+                .filter(|(actual, initial)| actual != initial).count();
+            let pieces = observed.iter().filter(|piece| **piece != b'.').count();
+            // Permit the normal opening and its first few plies, including one early
+            // capture. This is a position-shape gate, not a second board detector.
+            changed_from_start <= 10 && pieces >= 30 && observed[4] == b'K' && observed[60] == b'k'
+        }
+
+        pub fn activate_after_sync(&mut self) {
+            self.mode = DuckIdlerMode::Active;
+            self.checkmate_generation = 0;
+            self.checkmate_fen = None;
+            self.checkmate_board = None;
+        }
+
+        pub fn checkmate_generation(&self) -> u64 { self.checkmate_generation }
+        pub fn checkmate_fen(&self) -> Option<&str> { self.checkmate_fen.as_deref() }
+    }
+
+    #[cfg(test)]
+    mod duck_idler_tests {
+        use super::*;
+
+        const START: [u8; 64] = [
+            b'R', b'N', b'B', b'Q', b'K', b'B', b'N', b'R',
+            b'P', b'P', b'P', b'P', b'P', b'P', b'P', b'P',
+            b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
+            b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
+            b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
+            b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
+            b'p', b'p', b'p', b'p', b'p', b'p', b'p', b'p',
+            b'r', b'n', b'b', b'q', b'k', b'b', b'n', b'r',
+        ];
+
+        #[test]
+        fn absent_board_idles_until_existing_recognition_returns_it() {
+            let mut idler = DuckIdler::default();
+            assert!(idler.note_board_absent());
+            assert_eq!(idler.mode(), DuckIdlerMode::BoardAbsent);
+            assert!(!idler.note_board_absent());
+            idler.activate_after_sync();
+            assert_eq!(idler.mode(), DuckIdlerMode::Active);
+        }
+
+        #[test]
+        fn checkmate_idle_does_not_wake_for_the_same_or_midgame_board() {
+            let mut idler = DuckIdler::default();
+            assert!(idler.enter_checkmate(9, "terminal-fen".into(), START));
+            assert!(!idler.is_new_game_candidate(&START));
+            let mut midgame = START;
+            midgame[12] = b'.'; midgame[28] = b'P';
+            midgame[52] = b'.'; midgame[36] = b'p';
+            midgame[1] = b'.'; midgame[18] = b'N';
+            assert!(!idler.is_new_game_candidate(&midgame));
+            assert_eq!(idler.mode(), DuckIdlerMode::Checkmate);
+        }
+
+        #[test]
+        fn checkmate_idle_wakes_for_a_fresh_opening_like_position() {
+            let mut idler = DuckIdler::default();
+            let terminal = [b'.'; 64];
+            assert!(idler.enter_checkmate(11, "mate-fen".into(), terminal));
+            let mut opening = START;
+            opening[12] = b'.'; opening[28] = b'P';
+            opening[52] = b'.'; opening[36] = b'p';
+            assert!(idler.is_new_game_candidate(&opening));
+        }
+
+        #[test]
+        fn checkmate_requires_a_nonzero_generation_and_nonempty_fen() {
+            let mut idler = DuckIdler::default();
+            assert!(!idler.enter_checkmate(0, "mate".into(), START));
+            assert!(!idler.enter_checkmate(1, String::new(), START));
+            assert_eq!(idler.mode(), DuckIdlerMode::Active);
+        }
+    }
+
     pub struct LivePipeline {
         pub state: StateOwner,
         pub themes: Arc<Mutex<ThemeBank>>,
@@ -4369,6 +4672,7 @@ pub mod live {
         pub engine: EngineCoordinator,
         pub arrows: ArrowPublisher,
         pub auto_play: AutoPlayGate,
+        pub duck_idler: DuckIdler,
     }
     
     impl Default for LivePipeline {
@@ -4385,6 +4689,7 @@ pub mod live {
                 engine: EngineCoordinator::default(),
                 arrows: ArrowPublisher::default(),
                 auto_play: AutoPlayGate::default(),
+                duck_idler: DuckIdler::default(),
             }
         }
     }
@@ -4399,6 +4704,7 @@ pub mod live {
             self.engine.invalidate();
             self.arrows = ArrowPublisher::default();
             self.auto_play.cancel();
+            self.duck_idler = DuckIdler::default();
         }
     
         pub fn invalidate_after_board_change(&mut self) {
@@ -6219,7 +6525,7 @@ use crate::board_finder::{Grid, checker_score, locate};
 use crate::imaging::{Image, resize_lanczos4, round_even, to_gray};
 
 /// Above this alternation score, Level 1 is trusted and Level 2 is not tried.
-const TRUST_SCORE: f64 = 1.0;
+pub const TRUST_SCORE: f64 = 1.0;
 
 /// Boards smaller than this (on the longest side) are enlarged with Lanczos before cropping.
 const MIN_BOARD_PX: usize = 640;
