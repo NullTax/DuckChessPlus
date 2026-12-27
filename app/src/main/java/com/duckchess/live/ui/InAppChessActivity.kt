@@ -1507,6 +1507,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             val enteringIdle = !duckIdlerIdle
             duckIdlerIdle = true
             val checkmateIdle = mode == "CHECKMATE_IDLE" && boardDetected
+            pendingSync = false
+            pendingManualSync = false
+            pendingScrollRelocate = false
             if (!enteringIdle) {
                 if (!boardDetected) {
                     detectedNormRect = null
