@@ -479,14 +479,23 @@ class LiveAnalyzerService : Service(), SettingsListener {
         triggerCleanSync(0L, false)
     }
 
-    private fun handleDuckIdlerMode(mode: String) {
+    private fun handleDuckIdlerMode(mode: String, boardDetected: Boolean = true) {
         val idle = mode != "ACTIVE"
         duckIdlerProbeIdle = idle
         if (idle) {
             val enteringIdle = !duckIdlerIdle
             duckIdlerIdle = true
-            if (!enteringIdle) return
-            val checkmateIdle = mode == "CHECKMATE_IDLE"
+            val checkmateIdle = mode == "CHECKMATE_IDLE" && boardDetected
+            if (!enteringIdle) {
+                if (!boardDetected) {
+                    currentBoardRect = null
+                    LiveStateRepository.update { it.copy(boardNormRect = null) }
+                    mainHandler.post { boardOverlayView?.setBoardNormRect(null) }
+                } else if (checkmateIdle) {
+                    LiveStateRepository.update { it.copy(statusMessage = "DuckIdler · checkmate · waiting for the next game") }
+                }
+                return
+            }
             val status = if (checkmateIdle) {
                 "DuckIdler · checkmate · waiting for the next game"
             } else {
@@ -566,7 +575,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (result == null) {
                     publishCaptureDiagnostic("Native Rust frame processing failed")
                 } else {
-                    handleDuckIdlerMode(result.duckIdlerMode)
+                    handleDuckIdlerMode(result.duckIdlerMode, boardDetected = result.status != "DUCKIDLER_IDLE")
                     handleNativeFrameResult(
                         result.copy(
                             diagnostics = "${result.diagnostics} captureConvertUs=$captureConvertUs nativeRoundTripUs=$nativeRoundTripUs"
