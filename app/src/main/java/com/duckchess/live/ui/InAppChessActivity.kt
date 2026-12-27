@@ -1377,7 +1377,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             return
         }
         if (result.stale) return
-        handleDuckIdlerMode(result.duckIdlerMode)
+        handleDuckIdlerMode(result.duckIdlerMode, boardDetected = result.status != "DUCKIDLER_IDLE")
 
         val norm = if (result.size > 0) {
             NormalizedRect(
@@ -1501,12 +1501,22 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
     }
 
-    private fun handleDuckIdlerMode(mode: String) {
+    private fun handleDuckIdlerMode(mode: String, boardDetected: Boolean = true) {
         val idle = mode != "ACTIVE"
         if (idle) {
-            if (duckIdlerIdle) return
+            val enteringIdle = !duckIdlerIdle
             duckIdlerIdle = true
-            val checkmateIdle = mode == "CHECKMATE_IDLE"
+            val checkmateIdle = mode == "CHECKMATE_IDLE" && boardDetected
+            if (!enteringIdle) {
+                if (!boardDetected) {
+                    detectedNormRect = null
+                    LiveStateRepository.update { it.copy(boardNormRect = null) }
+                    mainHandler.post { boardOverlayView.setBoardNormRect(null) }
+                } else if (checkmateIdle) {
+                    LiveStateRepository.update { it.copy(statusMessage = "DuckIdler · checkmate · waiting for the next game") }
+                }
+                return
+            }
             val status = if (checkmateIdle) {
                 "DuckIdler · checkmate · waiting for the next game"
             } else {
