@@ -26,6 +26,14 @@ class NativeEngineSelectionPolicyTest {
     }
 
     @Test
+    fun confirmedMoveHistoryIsExclusiveToUltra() {
+        assertEquals(false, NativeEngineSelectionPolicy.usesConfirmedMoveHistory("maximum"))
+        assertEquals(true, NativeEngineSelectionPolicy.usesConfirmedMoveHistory("ultra"))
+        assertEquals(false, NativeEngineSelectionPolicy.usesConfirmedMoveHistory("fast"))
+        assertEquals(false, NativeEngineSelectionPolicy.usesConfirmedMoveHistory("balanced"))
+    }
+
+    @Test
     fun maximumAndUltraHashBudgetsAreCapsRatherThanForcedAllocations() {
         assertEquals(878, NativeEngineSelectionPolicy.hashCeiling("maximum", 878) ?: -1)
         assertEquals(878, NativeEngineSelectionPolicy.hashCeiling("maximum", 1_024) ?: -1)

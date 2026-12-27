@@ -26,8 +26,8 @@
 
 ### Changes
 - **Lite and Full selection is respected in every thinking level:** Maximum and Ultra no longer silently replace a user's Lite selection with Full. Both modes retain continuous live search, full-strength settings, and Elo-handicap removal while using the selected backend.
-- **Shared backend improvements:** Lite and Full use the same generation-safe confirmed move-history handoff and telemetry interpretation wherever their UCI backend reports the relevant metrics. Lite remains a single-threaded WASM backend with a 128 MB Hash ceiling; Full uses the existing native ARM64 engine and adaptive device-resource profile.
-- **Complete confirmed move context:** Stockfish receives an anchor FEN followed by Rust-accepted UCI moves when the chain replays exactly to the current trusted FEN. DuckFusion corrections, forced/initial resynchronization, uncertain transitions, mismatched histories, and histories beyond the bounded 384-half-move window re-anchor safely at the current FEN. A mid-game anchor cannot recover repetition history from before that anchor.
+- **Shared backend improvements:** Lite and Full use the same generation-safe confirmed move-history handoff for Ultra and the same telemetry interpretation wherever their UCI backend reports the relevant metrics. Lite remains a single-threaded WASM backend with a 128 MB Hash ceiling; Full uses the existing native ARM64 engine and adaptive device-resource profile.
+- **Complete confirmed move context:** Ultra sends Stockfish an anchor FEN followed by Rust-accepted UCI moves when the chain replays exactly to the current trusted FEN. Maximum retains its original FEN-only position handoff. DuckFusion corrections, forced/initial resynchronization, uncertain transitions, mismatched histories, and histories beyond the bounded 384-half-move window re-anchor safely at the current FEN. A mid-game anchor cannot recover repetition history from before that anchor.
 - **Adaptive native resource ceilings:** Maximum is capped at 878 MB Hash and Ultra at 1,024 MB. These are upper limits, not forced allocations: available RAM, low-memory state, power saving, and thermal status can lower the actual profile. Resource changes are re-evaluated at safe engine process boundaries; Hash and Threads are not resized in the middle of a live search. Resource records distinguish pre-dispatch requested ceilings from post-start configured Threads/Hash and the contemporaneous RAM, power-save, and thermal conditions.
 - **Search telemetry:** parses depth, selective depth, nodes, nodes per second, hash occupancy, tablebase hits, and elapsed search time when reported by the engine. Search samples are persisted at a throttled interval and at final results rather than on every UI update.
 - **Bounded log retention:** tracking files rotate at approximately 1 MB and retain up to 12 recent files per event type, preventing an indefinitely growing diagnostic log set.
@@ -35,8 +35,8 @@
 ### Fix
 - Prevented Maximum and Ultra from overriding the selected Lite backend.
 - Prevented a scheduled Hash ceiling from bypassing device-aware memory and thermal limits.
-- Included confirmed move-history identity in the analysis cache key so the same FEN with different repetition context cannot reuse an incompatible cached result.
-- Preserved move history when a newer request retries native Full after a transient failure.
+- Included Ultra's confirmed move-history identity in the analysis cache key so the same FEN with different repetition context cannot reuse an incompatible cached result.
+- Preserved Ultra's move history when a newer request retries native Full after a transient failure.
 
 ### Improvements
 - Added regression tests for respecting Lite/Full selection and for replaying confirmed move histories, unchanged frames, DuckFusion correction re-anchoring, and mismatched move-chain fallback.

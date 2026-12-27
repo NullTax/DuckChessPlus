@@ -61,6 +61,8 @@ internal object NativeEngineSelectionPolicy {
         return if (configuredEngineMode == "full") "full" else "lite"
     }
 
+    fun usesConfirmedMoveHistory(thinkingLevel: String): Boolean = thinkingLevel == "ultra"
+
     fun thinkingLevelLabel(thinkingLevel: String): String = when (thinkingLevel) {
         "fast" -> "Fast"
         "balanced" -> "Balanced"
@@ -450,7 +452,13 @@ class StockfishUciEngine(private val context: Context) {
         }
         val requestedPv = multipv.coerceIn(1, MAX_MULTIPV)
         val clampedCacheMovetime = movetimeMs.coerceIn(50, 120_000)
-        val cacheKey = AnalysisCacheKey(pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel, positionHistory?.cacheKey.orEmpty())
+        val effectivePositionHistory = positionHistory.takeIf {
+            NativeEngineSelectionPolicy.usesConfirmedMoveHistory(thinkingLevel)
+        }
+        val cacheKey = AnalysisCacheKey(
+            pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel,
+            effectivePositionHistory?.cacheKey.orEmpty()
+        )
 
         // A native crash is recoverable: retry after a bounded cooldown instead of
         // permanently pinning this engine selection to Lite until the user changes settings.
@@ -470,7 +478,7 @@ class StockfishUciEngine(private val context: Context) {
             val profile = resourceProfile(hashMbOverride)
             activeBackendStatus = nativeBackendLabel(profile)
             try {
-                val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, positionHistory)
+                val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionHistory)
                 clearNativeFailureState()
                 return snapshot
             } catch (e: Exception) {
@@ -486,7 +494,7 @@ class StockfishUciEngine(private val context: Context) {
                 if (stableFallbackReady) {
                     activeBackendStatus = nativeBackendLabel(resourceProfile(hashMbOverride))
                     try {
-                        val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, positionHistory)
+                        val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionHistory)
                         clearNativeFailureState()
                         return snapshot
                     } catch (e: Exception) {
@@ -567,7 +575,7 @@ class StockfishUciEngine(private val context: Context) {
                 else -> "$levelLabel · Stockfish 19 Lite · WASM · 1T/${wasmHashMb}MB"
             } + recoverySuffix
             try {
-                val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, positionHistory)
+                val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionHistory)
                 consecutiveWasmTimeouts = 0
                 return result
             } catch (e: Exception) {

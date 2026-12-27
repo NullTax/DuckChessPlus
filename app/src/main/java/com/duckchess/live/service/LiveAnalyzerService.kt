@@ -974,7 +974,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
             elo = dispatch.elo,
             hashMb = dispatch.hashMb,
             continuous = dispatch.continuous,
-            positionHistory = positionHistory?.takeIf { it.anchorFen.isNotBlank() },
+            positionHistory = positionHistory?.takeIf {
+                settings.thinkingLevel == "ultra" && it.anchorFen.isNotBlank()
+            },
             onUpdate = { snapshot ->
                 publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
             },
