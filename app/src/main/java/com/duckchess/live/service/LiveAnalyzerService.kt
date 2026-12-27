@@ -78,6 +78,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
     @Volatile private var currentFen = ""
     @Volatile private var currentOrientation = "white"
     @Volatile private var currentBoardRect: NormalizedRect? = null
+    @Volatile private var duckIdlerIdle = false
+    @Volatile private var duckIdlerProbeIdle = false
+    @Volatile private var lastDuckIdlerProbeAtMs = 0L
 
     private var mediaProjection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
@@ -251,7 +254,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         }
         if (settings.requiresEngineReanalysis(old)) {
             captureHandler?.post {
-                if (currentFen.isNotBlank() && currentBoardGeneration > 0L) {
+                if (!duckIdlerIdle && currentFen.isNotBlank() && currentBoardGeneration > 0L) {
                     NativeLivePipeline.invalidateEngine(sessionId)
                     stockfish.stopCurrentSearch()
                     runEngineForCurrentPosition(currentFen, currentBoardGeneration)
@@ -476,9 +479,75 @@ class LiveAnalyzerService : Service(), SettingsListener {
         triggerCleanSync(0L, false)
     }
 
+    private fun handleDuckIdlerMode(mode: String) {
+        val idle = mode != "ACTIVE"
+        duckIdlerProbeIdle = idle
+        if (idle) {
+            val enteringIdle = !duckIdlerIdle
+            duckIdlerIdle = true
+            if (!enteringIdle) return
+            val checkmateIdle = mode == "CHECKMATE_IDLE"
+            val status = if (checkmateIdle) {
+                "DuckIdler · checkmate · waiting for the next game"
+            } else {
+                "DuckIdler · idle · board not detected"
+            }
+            if (!checkmateIdle) currentBoardRect = null
+            activeAutoPlaySignature = null
+            NativeLivePipeline.cancelAutoPlay(sessionId)
+            NativeLivePipeline.invalidateEngine(sessionId)
+            cancelMoveQualityPolling()
+            pendingMoveQuality = null
+            submittedMoveQualityGeneration = -1L
+            if (::stockfish.isInitialized) stockfish.suspendForDuckIdler()
+            if (currentFen.isNotBlank() && currentBoardGeneration > 0L) {
+                NativeLivePipeline.arrowCoordinates(
+                    sessionId, currentBoardGeneration, currentFen, currentOrientation == "black",
+                    emptyArray(), IntArray(0), maskOnlyMove = null, replaceEmpty = true
+                )
+            }
+            LiveStateRepository.update {
+                it.copy(
+                    analysis = null,
+                    moveQualityFeedback = null,
+                    engineStatus = if (::stockfish.isInitialized) stockfish.engineStatus else it.engineStatus,
+                    statusMessage = status,
+                    captureDiagnostics = status,
+                    boardNormRect = if (checkmateIdle) it.boardNormRect else null
+                )
+            }
+            mainHandler.post {
+                if (!checkmateIdle) boardOverlayView?.setBoardNormRect(null)
+                val settings = settingsStore.settings
+                boardOverlayView?.updateDisplay(
+                    suggestions = emptyList(),
+                    evaluation = null,
+                    orientation = currentOrientation,
+                    showArrows = settings.showOverlayArrows,
+                    showEvalBar = settings.showOverlayEvalBar,
+                    arrowOpacityPercent = settings.arrowOpacityPercent,
+                    nativeCoordinates = FloatArray(0)
+                )
+                boardOverlayView?.setMoveQualityFeedback(null, settings.showMoveQualityFeedback)
+                floatingHudView?.render(LiveStateRepository.current)
+            }
+        } else {
+            duckIdlerIdle = false
+            lastDuckIdlerProbeAtMs = 0L
+        }
+    }
+
     private fun processLatestImage(reader: ImageReader) {
         try {
             if (!alive || reader !== imageReader) return
+            if (duckIdlerProbeIdle && !syncPending && !manualSyncPending) {
+                val now = SystemClock.elapsedRealtime()
+                if (lastDuckIdlerProbeAtMs > 0L && now - lastDuckIdlerProbeAtMs < 1_000L) {
+                    try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
+                    return
+                }
+                lastDuckIdlerProbeAtMs = now
+            }
             val image = reader.acquireLatestImage() ?: return
             image.use {
                 val captureStartedNs = SystemClock.elapsedRealtimeNanos()
@@ -497,6 +566,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (result == null) {
                     publishCaptureDiagnostic("Native Rust frame processing failed")
                 } else {
+                    handleDuckIdlerMode(result.duckIdlerMode)
                     handleNativeFrameResult(
                         result.copy(
                             diagnostics = "${result.diagnostics} captureConvertUs=$captureConvertUs nativeRoundTripUs=$nativeRoundTripUs"
@@ -817,7 +887,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
         boardGeneration: Long,
         boardAcceptedAtElapsedMs: Long = 0L
     ) {
-        if (!alive || fen.isBlank() || boardGeneration <= 0L) return
+        if (!alive || duckIdlerIdle || fen.isBlank() || boardGeneration <= 0L) return
         val position = ChessPosition.fromFen(fen) ?: run {
             if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
             Log.w(TAG, "engine_dispatch_rejected generation=${boardGeneration} reason=invalid_fen")
@@ -860,6 +930,14 @@ class LiveAnalyzerService : Service(), SettingsListener {
         finalResult: Boolean
     ) {
         if (snapshot.fen != fen) return
+        if (finalResult && snapshot.isCheckmate) {
+            if (NativeLivePipeline.enterDuckIdlerCheckmate(sessionId, request, generation, fen)) {
+                Log.i(TAG, "duck_idler_checkmate generation=$generation request=$request")
+                handleDuckIdlerMode("CHECKMATE_IDLE")
+            }
+            return
+        }
+        if (duckIdlerIdle) return
         val settings = settingsStore.settings
         val repositorySnapshot = LiveStateRepository.current
         val previousSuggestions = repositorySnapshot.analysis
