@@ -90,7 +90,8 @@ class StockfishUciEngine(private val context: Context) {
         val onUpdate: ((AnalysisSnapshot) -> Unit)?,
         val onResult: (AnalysisSnapshot) -> Unit,
         val generation: Long,
-        val submittedAtElapsedMs: Long
+        val submittedAtElapsedMs: Long,
+        val hashMb: Int?
     )
 
     private val executor = ThreadPoolExecutor(
@@ -165,7 +166,7 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile
     private var wasmSearchActive = false
 
-    private fun resourceProfile(): Pair<Int, Int> {
+    private fun resourceProfile(hashMbOverride: Int? = null): Pair<Int, Int> {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
         if (level == "ultra") return availableCores to 1_024
@@ -188,7 +189,10 @@ class StockfishUciEngine(private val context: Context) {
 
         RustChessCore.computeNativeEngineResourceProfile(
             totalRamMb, availableRamMb, availableCores, lowMemory, powerSave, thermalStatus
-        )?.let { return it[0] to it[1] }
+        )?.let {
+            val requestedHash = if (level == "maximum") hashMbOverride?.takeIf { value -> value in 32..1_024 } else null
+            return it[0] to (requestedHash ?: it[1])
+        }
 
         // Conservative fallback for unsupported ABIs and JVM-only tests.
         var threads = min(8, availableCores)
@@ -214,7 +218,8 @@ class StockfishUciEngine(private val context: Context) {
         if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) fraction = min(fraction, 0.24)
         if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) fraction = min(fraction, 0.16)
         val hashMb = (((totalRamMb * fraction).toInt() / 64) * 64).coerceAtLeast(32).coerceAtMost(physicalCeiling)
-        return threads.coerceIn(1, availableCores) to hashMb
+        val requestedHash = if (level == "maximum") hashMbOverride?.takeIf { it in 32..1_024 } else null
+        return threads.coerceIn(1, availableCores) to (requestedHash ?: hashMb)
     }
     private fun nativeBackendLabel(profile: Pair<Int, Int>): String {
         val level = SettingsStore.get(context).settings.thinkingLevel
@@ -309,14 +314,15 @@ class StockfishUciEngine(private val context: Context) {
         elo: Int?,
         continuous: Boolean = false,
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
-        onResult: (AnalysisSnapshot) -> Unit
+        onResult: (AnalysisSnapshot) -> Unit,
+        hashMb: Int? = null
     ) {
         synchronized(nativeRecoveryLock) {
             val reqGen = generation.incrementAndGet()
             val submittedAtElapsedMs = SystemClock.elapsedRealtime()
             val request = PendingAnalysisRequest(
                 pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult,
-                reqGen, submittedAtElapsedMs
+                reqGen, submittedAtElapsedMs, hashMb
             )
             Log.i("DuckChessEngine", "analysis_queued generation=${reqGen} continuous=${continuous} multipv=${multipv}")
             latestAsyncRequest = request
@@ -342,7 +348,8 @@ class StockfishUciEngine(private val context: Context) {
                     request.elo,
                     request.generation,
                     request.continuous,
-                    request.onUpdate
+                    request.onUpdate,
+                    request.hashMb
                 )
                 if (request.generation == generation.get()) {
                     request.onResult(result)
@@ -359,7 +366,8 @@ class StockfishUciEngine(private val context: Context) {
         elo: Int?,
         reqGen: Long = generation.get(),
         continuous: Boolean = false,
-        onUpdate: ((AnalysisSnapshot) -> Unit)? = null
+        onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
+        hashMbOverride: Int? = null
     ): AnalysisSnapshot {
         check(Thread.currentThread().name == ENGINE_WORKER_THREAD_NAME) {
             "Stockfish UCI reads must remain on the single engine worker"
@@ -399,8 +407,8 @@ class StockfishUciEngine(private val context: Context) {
             getCachedAnalysis(cacheKey)?.let { return it }
         }
         if (selectedMode == "full" && !nativeFailed &&
-            ensureNativeStartedOnce(currentSettings.nativeEngineVersion)) {
-            val profile = resourceProfile()
+            ensureNativeStartedOnce(currentSettings.nativeEngineVersion, hashMbOverride)) {
+            val profile = resourceProfile(hashMbOverride)
             activeBackendStatus = nativeBackendLabel(profile)
             try {
                 val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
@@ -417,7 +425,7 @@ class StockfishUciEngine(private val context: Context) {
                 val stableFallbackReady = currentSettings.nativeEngineVersion == "pr" &&
                     ensureNativeStartedOnce("stable")
                 if (stableFallbackReady) {
-                    activeBackendStatus = nativeBackendLabel(resourceProfile())
+                    activeBackendStatus = nativeBackendLabel(resourceProfile(hashMbOverride))
                     try {
                         val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate)
                         clearNativeFailureState()
@@ -528,8 +536,8 @@ class StockfishUciEngine(private val context: Context) {
      * blocked the single engine worker and made live position updates appear frozen.
      * Transient failures are retried by the recovery backoff on later fresh requests.
      */
-    private fun ensureNativeStartedOnce(nativeEngineVersion: String): Boolean =
-        ensureStarted(nativeEngineVersion)
+    private fun ensureNativeStartedOnce(nativeEngineVersion: String, hashMbOverride: Int? = null): Boolean =
+        ensureStarted(nativeEngineVersion, hashMbOverride)
 
     private fun clearNativeFailureState() {
         nativeFailed = false
@@ -604,7 +612,8 @@ class StockfishUciEngine(private val context: Context) {
                                 latest.elo,
                                 latest.continuous,
                                 latest.onUpdate,
-                                latest.onResult
+                                latest.onResult,
+                                latest.hashMb
                             )
                         }
                     }
@@ -615,7 +624,7 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
-    private fun ensureStarted(nativeEngineVersion: String): Boolean {
+    private fun ensureStarted(nativeEngineVersion: String, hashMbOverride: Int? = null): Boolean {
         lastNativeLaunchFailure = null
         val launchStartedAtMs = SystemClock.elapsedRealtime()
         val existing = synchronized(processLock) { process }
@@ -692,7 +701,7 @@ class StockfishUciEngine(private val context: Context) {
             }
             activeNativeEngineName = detectedEngineName?.takeIf { it.isNotBlank() }
                 ?: "Unidentified Stockfish native"
-            val profile = resourceProfile()
+            val profile = resourceProfile(hashMbOverride)
             sendCommandChecked("setoption name Threads value ${profile.first}")
             sendCommandChecked("setoption name Hash value ${profile.second}")
             sendCommandChecked("setoption name Skill Level value 20")
