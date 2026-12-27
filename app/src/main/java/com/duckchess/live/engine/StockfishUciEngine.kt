@@ -939,12 +939,12 @@ class StockfishUciEngine(private val context: Context) {
                             if (line.contains(" pv ")) {
                                 val parsed = parseInfoLine(pos, line, turnSign)
                                 if (parsed != null) {
-                            pvMap[parsed.rank] = parsed
-                            if (!firstInfoLogged) {
-                                firstInfoLogged = true
-                                Log.i("DuckChessEngine", "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - goSentAtMs} depth=${parsed.depth}")
-                            }
-                            val now = System.currentTimeMillis()
+                                    pvMap[parsed.rank] = parsed
+                                    if (!firstInfoLogged) {
+                                        firstInfoLogged = true
+                                        Log.i("DuckChessEngine", "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - goSentAtMs} depth=${parsed.depth}")
+                                    }
+                                    val now = System.currentTimeMillis()
                                     if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
                                         lastUpdateAt = now
                                         onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
@@ -1154,8 +1154,8 @@ class StockfishUciEngine(private val context: Context) {
                             if (line.contains(" pv ")) {
                                 val parsed = parseInfoLine(pos, line, turnSign)
                                 if (parsed != null) {
-                                pvMap[parsed.rank] = parsed
-                                val now = System.currentTimeMillis()
+                                    pvMap[parsed.rank] = parsed
+                                    val now = System.currentTimeMillis()
                                     if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
                                         lastUpdateAt = now
                                         onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
