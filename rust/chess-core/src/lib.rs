@@ -934,6 +934,8 @@ pub mod live {
                 super::live_intelligence::set_board_presence(false, timestamp_ms);
                 let (mode, transitioned, generation, fen, board_fen) = {
                     let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                    pipeline.scheduler.force_sync = false;
+                    pipeline.state.snapshot.sync_pending = false;
                     let transitioned = pipeline.duck_idler.note_board_absent();
                     if transitioned {
                         pipeline.invalidate_after_board_change();
@@ -988,7 +990,9 @@ pub mod live {
             } else { false };
             if idler_state_before_scan == DuckIdlerMode::Checkmate && !checkmate_resume_candidate {
                 let (generation, fen, board_fen, mode, orientation, left, top, size, confidence, white_to_move, fullmove_number) = {
-                    let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                    let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                    pipeline.scheduler.force_sync = false;
+                    pipeline.state.snapshot.sync_pending = false;
                     let snapshot = &pipeline.state.snapshot;
                     let observed = observation.as_ref();
                     (
