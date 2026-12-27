@@ -9,13 +9,40 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v4.7-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v4.8-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v4.8
+
+### New
+- **Persistent Chess+ storage:** added a user-selected Android Storage Access Framework (SAF) folder containing `Chess+/Config`, `Chess+/Tracking/search_sessions`, `Chess+/Tracking/position_history`, `Chess+/Tracking/resource_history`, `Chess+/Diagnostics`, and a reserved `Chess+/Games` directory. The app requests only read/write access to the chosen directory tree; it does not request broad all-files access.
+- **Settings backup and restore:** writes a schema-versioned `Config/settings.json` containing supported app settings, plus a device profile with Android API level, supported ABIs, and total RAM. When the user connects a folder containing a supported settings backup, recognized values are validated and restored into the app's normal private settings store.
+- **Persistent performance records:** writes newline-delimited JSON records for accepted positions, confirmed move history, engine search telemetry, selected engine mode, requested resource ceilings, applied native/WASM resource settings, engine UCI identity, and the reported NNUE evaluation-file identity. Engine start/failure events are recorded in diagnostics. Tracking is best-effort and does not capture screenshots or unrelated phone files.
+
+### Changes
+- **Lite and Full selection is respected in every thinking level:** Maximum and Ultra no longer silently replace a user's Lite selection with Full. Both modes retain continuous live search, full-strength settings, and Elo-handicap removal while using the selected backend.
+- **Shared backend improvements:** Lite and Full use the same generation-safe confirmed move-history handoff and telemetry interpretation wherever their UCI backend reports the relevant metrics. Lite remains a single-threaded WASM backend with a 128 MB Hash ceiling; Full uses the existing native ARM64 engine and adaptive device-resource profile.
+- **Complete confirmed move context:** Stockfish receives an anchor FEN followed by Rust-accepted UCI moves when the chain replays exactly to the current trusted FEN. DuckFusion corrections, forced/initial resynchronization, uncertain transitions, mismatched histories, and histories beyond the bounded 384-half-move window re-anchor safely at the current FEN. A mid-game anchor cannot recover repetition history from before that anchor.
+- **Adaptive native resource ceilings:** Maximum is capped at 878 MB Hash and Ultra at 1,024 MB. These are upper limits, not forced allocations: available RAM, low-memory state, power saving, and thermal status can lower the actual profile. Resource changes are re-evaluated at safe engine process boundaries; Hash and Threads are not resized in the middle of a live search. Resource records distinguish pre-dispatch requested ceilings from post-start configured Threads/Hash and the contemporaneous RAM, power-save, and thermal conditions.
+- **Search telemetry:** parses depth, selective depth, nodes, nodes per second, hash occupancy, tablebase hits, and elapsed search time when reported by the engine. Search samples are persisted at a throttled interval and at final results rather than on every UI update.
+- **Bounded log retention:** tracking files rotate at approximately 1 MB and retain up to 12 recent files per event type, preventing an indefinitely growing diagnostic log set.
+
+### Fix
+- Prevented Maximum and Ultra from overriding the selected Lite backend.
+- Prevented a scheduled Hash ceiling from bypassing device-aware memory and thermal limits.
+- Included confirmed move-history identity in the analysis cache key so the same FEN with different repetition context cannot reuse an incompatible cached result.
+- Preserved move history when a newer request retries native Full after a transient failure.
+
+### Improvements
+- Added regression tests for respecting Lite/Full selection and for replaying confirmed move histories, unchanged frames, DuckFusion correction re-anchoring, and mismatched move-chain fallback.
+- Added storage and tracking without making the chess analyzer depend on external-folder availability. If folder access is skipped, removed, or revoked, private app settings and chess functionality continue working.
+- The folder contents can remain after uninstall, but Android removes the app's persisted SAF permission. After reinstall, the user must select the same folder again before DuckChess+ can read the settings backup or continue tracking there.
+- Tracking preserves performance evidence for later comparison; it does not train Stockfish's NNUE network or autonomously change engine weights. The verified Stockfish 19 Lite and Full binaries remain the selected engines; no unverified development executable is substituted.
 
 ## v4.7
 

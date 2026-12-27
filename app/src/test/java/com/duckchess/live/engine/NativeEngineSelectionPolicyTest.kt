@@ -1,25 +1,38 @@
 package com.duckchess.live.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class NativeEngineSelectionPolicyTest {
     @Test
     fun fastAndBalancedCanSelectNativeFull() {
-        assertEquals("full", NativeEngineSelectionPolicy.selectedMode("fast", "full"))
-        assertEquals("full", NativeEngineSelectionPolicy.selectedMode("balanced", "full"))
+        assertEquals("full", NativeEngineSelectionPolicy.selectedMode("full"))
+        assertEquals("full", NativeEngineSelectionPolicy.selectedMode("full"))
     }
 
     @Test
     fun fastAndBalancedCanStillSelectLite() {
-        assertEquals("lite", NativeEngineSelectionPolicy.selectedMode("fast", "lite"))
-        assertEquals("lite", NativeEngineSelectionPolicy.selectedMode("balanced", "lite"))
+        assertEquals("lite", NativeEngineSelectionPolicy.selectedMode("lite"))
+        assertEquals("lite", NativeEngineSelectionPolicy.selectedMode("lite"))
     }
 
     @Test
-    fun maximumAndUltraKeepTheirFullEngineOverride() {
-        assertEquals("full", NativeEngineSelectionPolicy.selectedMode("maximum", "lite"))
-        assertEquals("full", NativeEngineSelectionPolicy.selectedMode("ultra", "lite"))
+    fun maximumAndUltraRespectTheSelectedLiteOrFullBackend() {
+        assertEquals("lite", NativeEngineSelectionPolicy.selectedMode("lite"))
+        assertEquals("lite", NativeEngineSelectionPolicy.selectedMode("lite"))
+        assertEquals("full", NativeEngineSelectionPolicy.selectedMode("full"))
+        assertEquals("full", NativeEngineSelectionPolicy.selectedMode("full"))
+    }
+
+    @Test
+    fun maximumAndUltraHashBudgetsAreCapsRatherThanForcedAllocations() {
+        assertEquals(878, NativeEngineSelectionPolicy.hashCeiling("maximum", 878) ?: -1)
+        assertEquals(878, NativeEngineSelectionPolicy.hashCeiling("maximum", 1_024) ?: -1)
+        assertEquals(512, NativeEngineSelectionPolicy.hashCeiling("maximum", 512) ?: -1)
+        assertEquals(1_024, NativeEngineSelectionPolicy.hashCeiling("ultra", 1_024) ?: -1)
+        assertEquals(768, NativeEngineSelectionPolicy.hashCeiling("ultra", 768) ?: -1)
+        assertNull(NativeEngineSelectionPolicy.hashCeiling("balanced", 512))
     }
 
     @Test

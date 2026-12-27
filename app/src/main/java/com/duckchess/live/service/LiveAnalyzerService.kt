@@ -35,6 +35,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.duckchess.live.R
 import com.duckchess.live.chess.ChessPosition
+import com.duckchess.live.chess.ConfirmedMoveHistory
+import com.duckchess.live.chess.UciPositionHistory
 import com.duckchess.live.config.SettingsListener
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.engine.StockfishUciEngine
@@ -49,6 +51,9 @@ import com.duckchess.live.overlay.BoardOverlayView
 import com.duckchess.live.overlay.FloatingHudView
 import com.duckchess.live.ui.InAppChessActivity
 import com.duckchess.live.ui.LiveMainActivity
+import com.duckchess.live.storage.ChessPlusStorage
+import org.json.JSONArray
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -70,6 +75,10 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private lateinit var settingsStore: SettingsStore
     private lateinit var stockfish: StockfishUciEngine
     private var previousSettings: LiveSettings? = null
+    private val confirmedMoveHistory = ConfirmedMoveHistory()
+    @Volatile private var currentPositionHistory: UciPositionHistory? = null
+    @Volatile private var lastTelemetryGeneration = -1L
+    @Volatile private var lastTelemetryElapsedMs = 0L
 
     @Volatile private var alive = false
     @Volatile private var syncPending = false
@@ -257,7 +266,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (!duckIdlerIdle && currentFen.isNotBlank() && currentBoardGeneration > 0L) {
                     NativeLivePipeline.invalidateEngine(sessionId)
                     stockfish.stopCurrentSearch()
-                    runEngineForCurrentPosition(currentFen, currentBoardGeneration)
+                    runEngineForCurrentPosition(
+                        currentFen, currentBoardGeneration, positionHistory = currentPositionHistory
+                    )
                 }
             }
         }
@@ -714,6 +725,25 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
 
             boardAcceptedAtElapsedMs = SystemClock.elapsedRealtime()
+            val previousTrustedFen = currentFen.takeIf { it.isNotBlank() }
+                ?: previousSnapshot.fen.takeIf { it.isNotBlank() }
+            val acceptedHistory = confirmedMoveHistory.accept(
+                previousTrustedFen, result.fen, result.status, result.boardChanged, result.moves
+            )
+            currentPositionHistory = acceptedHistory
+            ChessPlusStorage.recordEvent(
+                this, "position",
+                JSONObject()
+                    .put("generation", result.generation)
+                    .put("frame_sequence", result.frameSequence)
+                    .put("status", result.status)
+                    .put("board_changed", result.boardChanged)
+                    .put("fen", result.fen)
+                    .put("accepted_moves", JSONArray(result.moves))
+                    .put("history_anchor_fen", acceptedHistory.anchorFen)
+                    .put("history_move_count", acceptedHistory.moves.size)
+                    .put("duckfusion_correction", isDuckFusionCorrection)
+            )
             currentFen = result.fen
             currentBoardGeneration = result.generation
             currentOrientation = if (result.orientation == "black") "black" else "white"
@@ -788,7 +818,9 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 TAG,
                 "board_accepted generation=${result.generation} frame=${result.frameSequence} boardChanged=${result.boardChanged} playerTurn=${playerTurnAfterAccepted} diagnostics=${result.diagnostics}"
             )
-            runEngineForCurrentPosition(result.fen, result.generation, boardAcceptedAtElapsedMs)
+            runEngineForCurrentPosition(
+                result.fen, result.generation, boardAcceptedAtElapsedMs, acceptedHistory
+            )
         } else {
             if (rect != null) {
                 currentBoardRect = rect
@@ -898,7 +930,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private fun runEngineForCurrentPosition(
         fen: String,
         boardGeneration: Long,
-        boardAcceptedAtElapsedMs: Long = 0L
+        boardAcceptedAtElapsedMs: Long = 0L,
+        positionHistory: UciPositionHistory? = currentPositionHistory
     ) {
         if (!alive || duckIdlerIdle || fen.isBlank() || boardGeneration <= 0L) return
         val position = ChessPosition.fromFen(fen) ?: run {
@@ -919,6 +952,21 @@ class LiveAnalyzerService : Service(), SettingsListener {
             TAG,
             "engine_dispatch generation=${boardGeneration} acceptedToDispatchMs=${if (boardAcceptedAtElapsedMs > 0L) SystemClock.elapsedRealtime() - boardAcceptedAtElapsedMs else -1L} playerTurn=${dispatch.isPlayerTurn} continuous=${dispatch.continuous}"
         )
+        ChessPlusStorage.recordEvent(
+            this, "resource",
+            JSONObject()
+                .put("request_generation", dispatch.requestGeneration)
+                .put("board_generation", boardGeneration)
+                .put("thinking_level", settings.thinkingLevel)
+                .put("selected_engine_mode", settings.engineMode)
+                .put("native_engine_version", settings.nativeEngineVersion)
+                .put("requested_hash_cap_mb", dispatch.hashMb)
+                .put("continuous", dispatch.continuous)
+                .put("multipv", dispatch.multipv)
+                .put("backend_selection", if (settings.engineMode == "full") "full" else "lite")
+                .put("phase", "pre_dispatch")
+                .put("device_and_applied_profile", stockfish.resourceTrackingSnapshot())
+        )
         stockfish.analyzeAsync(
             pos = position,
             movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
@@ -926,6 +974,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             elo = dispatch.elo,
             hashMb = dispatch.hashMb,
             continuous = dispatch.continuous,
+            positionHistory = positionHistory?.takeIf { it.anchorFen.isNotBlank() },
             onUpdate = { snapshot ->
                 publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
             },
@@ -943,7 +992,35 @@ class LiveAnalyzerService : Service(), SettingsListener {
         fen: String,
         finalResult: Boolean
     ) {
-        if (snapshot.fen != fen) return
+        if (snapshot.fen != fen ||
+            !NativeLivePipeline.acceptsEngineResult(sessionId, request, generation, fen)
+        ) return
+        val telemetryNow = SystemClock.elapsedRealtime()
+        if (generation != lastTelemetryGeneration || finalResult ||
+            telemetryNow - lastTelemetryElapsedMs >= 1_500L
+        ) {
+            lastTelemetryGeneration = generation
+            lastTelemetryElapsedMs = telemetryNow
+            val metrics = snapshot.telemetry
+            ChessPlusStorage.recordEvent(
+                this, "search",
+                JSONObject()
+                    .put("request_generation", request)
+                    .put("board_generation", generation)
+                    .put("fen", fen)
+                    .put("final_result", finalResult)
+                    .put("engine_status", stockfish.engineStatus)
+                    .put("depth", snapshot.depth)
+                    .put("seldepth", metrics?.selDepth ?: 0)
+                    .put("nodes", metrics?.nodes ?: 0L)
+                    .put("nodes_per_second", metrics?.nodesPerSecond ?: 0L)
+                    .put("hashfull_permille", metrics?.hashFullPermille ?: 0)
+                    .put("tablebase_hits", metrics?.tablebaseHits ?: 0L)
+                    .put("elapsed_ms", metrics?.elapsedMs ?: 0L)
+                    .put("phase", "search_sample")
+                    .put("device_and_applied_profile", stockfish.resourceTrackingSnapshot())
+            )
+        }
         if (finalResult && snapshot.isCheckmate) {
             if (NativeLivePipeline.enterDuckIdlerCheckmate(sessionId, request, generation, fen)) {
                 Log.i(TAG, "duck_idler_checkmate generation=$generation request=$request")

@@ -54,6 +54,7 @@ import com.duckchess.live.model.LiveStateRepository
 import com.duckchess.live.model.LiveStatusSnapshot
 import com.duckchess.live.security.UrlSecurityValidator
 import com.duckchess.live.security.WebSessionCleaner
+import com.duckchess.live.storage.ChessPlusStorage
 import com.duckchess.live.service.LiveAnalyzerService
 import com.duckchess.live.service.DuckChessAccessibilityService
 import org.json.JSONObject
@@ -86,10 +87,12 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     private var isTrackingEloSeek = false
     private var batteryOptimizationButton: Button? = null
     private var wirelessDebuggingListener: ((WirelessDebuggingStatus) -> Unit)? = null
+    private var chessPlusStoragePromptShown = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settingsStore = SettingsStore.get(this)
+        if (ChessPlusStorage.hasValidAccess(this)) ChessPlusStorage.beginSession(this)
         WirelessDebuggingController.initialize(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -128,9 +131,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         return try {
             @Suppress("DEPRECATION")
             val raw = packageManager.getPackageInfo(packageName, 0).versionName
-            raw?.trim()?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotEmpty() } ?: "4.7"
+            raw?.trim()?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotEmpty() } ?: "4.8"
         } catch (_: Throwable) {
-            "4.7"
+            "4.8"
         }
     }
 
@@ -140,7 +143,32 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         syncControlsFromSettings()
         refreshBatteryOptimizationButton()
         maybePromptAccessibilityService()
+        window.decorView.postDelayed({ maybePromptChessPlusStorage() }, 750L)
         onStateChanged(LiveStateRepository.current)
+    }
+
+    private fun maybePromptChessPlusStorage() {
+        if (chessPlusStoragePromptShown || isFinishing || isDestroyed) return
+        if (ChessPlusStorage.hasValidAccess(this)) return
+        chessPlusStoragePromptShown = true
+        AlertDialog.Builder(this)
+            .setTitle("Set up Chess+ storage")
+            .setMessage(
+                "Choose a folder location for a Chess+ folder. It will keep a settings backup and engine, position, and performance tracking records outside the app. These files can remain after DuckChess+ is uninstalled. Android removes the folder permission when the app is uninstalled, so you must select the folder again after reinstalling. You can choose Not now; chess features will continue working and this prompt will return on a later app start."
+            )
+            .setPositiveButton("Choose folder") { _, _ ->
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    )
+                }
+                startActivityForResult(picker, REQ_CHESS_PLUS_STORAGE_TREE)
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
@@ -531,6 +559,32 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CHESS_PLUS_STORAGE_TREE) {
+            val treeUri = if (resultCode == RESULT_OK) data?.data else null
+            if (treeUri == null || data == null) return
+            ChessPlusStorage.connect(this, treeUri, data.flags) { connected, settingsJson ->
+                if (connected) {
+                    val restored = settingsJson?.let(settingsStore::restoreFromExternalJson) == true
+                    if (!restored) {
+                        ChessPlusStorage.exportSettings(this, settingsStore.exportSettingsJson())
+                    }
+                    ChessPlusStorage.beginSession(this)
+                    Toast.makeText(
+                        this,
+                        if (restored) "Chess+ storage connected · Settings restored"
+                        else "Chess+ storage connected",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Chess+ storage could not be opened · Chess features remain available",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            return
+        }
         if (requestCode == REQ_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
             if (!Settings.canDrawOverlays(this)) return
             val svc = Intent(this, LiveAnalyzerService::class.java).apply {
@@ -996,7 +1050,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         box.addView(makeInfoLabel(
             "ENGINE",
-            "Lite uses the compact built-in Stockfish 19 engine. Full uses stable Stockfish 19 native ARM64, with the WASM Full download on unsupported devices. Maximum and Ultra always request Full-strength search. Full PR is an optional ARM64 development build."
+            "Lite uses the compact built-in Stockfish 19 WASM engine. Full selects the verified Stockfish 19 native ARM64 engine. Maximum and Ultra honor the selected Lite or Full backend while using continuous full-strength search without the Elo handicap. Full PR remains an optional ARM64 development build."
         ))
         val hasNativeArm64 = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
         val nativeFullPackaged = hasNativeArm64 && StockfishEngineAssets.isNativeFullPackaged(this)
@@ -1556,6 +1610,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
     companion object {
         private const val REQ_MEDIA_PROJECTION = 4101
+        private const val REQ_CHESS_PLUS_STORAGE_TREE = 4108
         private const val MAX_UPDATE_JSON_BYTES = 256 * 1024
         private const val GITHUB_LATEST_RELEASE_API =
             "https://api.github.com/repos/NullTax/duckchess-android/releases/latest"

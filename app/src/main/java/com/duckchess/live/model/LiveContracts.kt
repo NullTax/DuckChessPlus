@@ -88,13 +88,23 @@ data class MoveSuggestion(
     }
 }
 
+data class EngineTelemetry(
+    val selDepth: Int = 0,
+    val nodes: Long = 0L,
+    val nodesPerSecond: Long = 0L,
+    val hashFullPermille: Int = 0,
+    val tablebaseHits: Long = 0L,
+    val elapsedMs: Long = 0L
+)
+
 data class EngineLine(
     val rank: Int,
     val move: String,
     val san: String,
     val evaluation: EvalScore?,
     val depth: Int,
-    val pv: List<String>
+    val pv: List<String>,
+    val telemetry: EngineTelemetry? = null
 )
 
 data class AnalysisSnapshot(
@@ -105,7 +115,8 @@ data class AnalysisSnapshot(
     val depth: Int,
     val suggestions: List<MoveSuggestion>,
     val isPremove: Boolean = false,
-    val isCheckmate: Boolean = false
+    val isCheckmate: Boolean = false,
+    val telemetry: EngineTelemetry? = null
 )
 
 /** Move-quality result for the player's most recently completed move. */
