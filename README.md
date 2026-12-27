@@ -9,13 +9,30 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v4.5-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v4.6-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v4.6
+
+### New
+- **Multi-variant V-Caching:** retain up to four exact crop variants per visual square under an 8 MiB global budget, with per-square and global LRU eviction.
+
+### Changes
+- **Geometry-tolerant cache reuse:** small board-location or scale changes no longer flush every square-cache entry. A cache hit still requires matching dimensions, model/preprocessing versions, sampled fingerprint, and exact pixel bytes.
+- **Tracked crop consistency:** direct tracked crops now use ties-to-even eighth-board boundaries and the same fixed-point RGB-to-grayscale conversion as the shared image path.
+
+### Fixes
+- Prevented unnecessary full-cache invalidation when detected board geometry changes while preserving exact-pixel validation and stale-scan ordering.
+- Bumped the square-preprocessing cache version so results created with the previous tracked-crop grayscale conversion cannot be reused.
+
+### Improvements
+- Changed tracked square extraction to row-wise source/destination slices to reduce repeated per-pixel address calculations.
+- Added regression coverage for multi-variant reuse, LRU eviction, geometry changes, exact-pixel fingerprint collisions, crop boundary alignment, and grayscale consistency.
 
 ## v4.5
 
