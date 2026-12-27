@@ -363,7 +363,7 @@ class StockfishUciEngine(private val context: Context) {
         if (wasmSearchActive) wasmEngine.sendCommand("stop")
     }
 
-    fun analyzeAsync(
+    internal fun analyzeAsync(
         pos: ChessPosition,
         movetimeMs: Int,
         multipv: Int,
