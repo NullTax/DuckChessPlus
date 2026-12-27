@@ -4564,8 +4564,6 @@ pub mod live {
     #[derive(Clone, Debug, Default)]
     pub struct DuckIdler {
         mode: DuckIdlerMode,
-        checkmate_generation: u64,
-        checkmate_fen: Option<String>,
         checkmate_board: Option<[u8; 64]>,
     }
 
@@ -4585,8 +4583,6 @@ pub mod live {
                 return false;
             }
             self.mode = DuckIdlerMode::Checkmate;
-            self.checkmate_generation = generation;
-            self.checkmate_fen = Some(fen);
             self.checkmate_board = Some(board);
             true
         }
@@ -4605,13 +4601,8 @@ pub mod live {
 
         pub fn activate_after_sync(&mut self) {
             self.mode = DuckIdlerMode::Active;
-            self.checkmate_generation = 0;
-            self.checkmate_fen = None;
             self.checkmate_board = None;
         }
-
-        pub fn checkmate_generation(&self) -> u64 { self.checkmate_generation }
-        pub fn checkmate_fen(&self) -> Option<&str> { self.checkmate_fen.as_deref() }
     }
 
     #[cfg(test)]
