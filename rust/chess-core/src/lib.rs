@@ -16558,8 +16558,10 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
     let bytes = board.as_bytes();
     if bytes.len() != 64 || !bytes.iter().all(|p| b".PNBRQKpnbrqk".contains(p)) { return std::ptr::null_mut(); }
     let side = white == JNI_TRUE;
-    let checked = in_check_board(bytes, side);
-    let moves = legal_moves(bytes, side, castling, ep_square);
+    let mut raw = [b'.'; 64];
+    raw.copy_from_slice(bytes);
+    let checked = in_check_board(&raw, side);
+    let moves = legal_moves(&raw, side, castling, ep_square);
     let ended = moves.is_empty();
     let mut capture = false;
     let mut gives_check = false;
@@ -16567,7 +16569,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
         let source = bytes[from as usize];
         capture = bytes[to as usize] != b'.' || (source.to_ascii_lowercase() == b'p' && to == ep_square);
         if let Some((next, next_white, _, _, _, _)) = apply_position_move(
-            bytes, side, castling, ep_square, 0, 1, from as usize, to as usize, promotion as u8
+            &raw, side, castling, ep_square, 0, 1, from as usize, to as usize, promotion as u8
         ) { gives_check = in_check_board(&next, next_white); }
     }
     let values: [jint; 6] = [
