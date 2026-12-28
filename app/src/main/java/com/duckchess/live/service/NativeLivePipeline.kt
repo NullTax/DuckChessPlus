@@ -167,6 +167,14 @@ internal object NativeLivePipeline {
           catch (_: RuntimeException) { null }
     }
 
+    fun uciLineReportsMateZero(line: String): Boolean {
+        if (!loaded || line.isBlank()) return false
+        return try { nativeUciLineReportsMateZero(line) }
+        catch (_: UnsatisfiedLinkError) { false }
+          catch (_: SecurityException) { false }
+          catch (_: RuntimeException) { false }
+    }
+
     /** Engine-line interpretation and move-quality classification live in Rust. */
     fun parseUciInfo(fen: String, line: String): NativeParsedUciInfo? {
         if (!loaded || fen.isBlank() || line.isBlank()) return null
@@ -436,6 +444,7 @@ internal object NativeLivePipeline {
         finalResult: Boolean, freshMoves: Array<String>, previousMoves: Array<String>
     ): String?
     @JvmStatic private external fun nativeParseUciInfo(fen: String, line: String): String?
+    @JvmStatic private external fun nativeUciLineReportsMateZero(line: String): Boolean
     @JvmStatic private external fun nativeClassifyEngineLines(
         fen: String, linesJson: String, maxSuggestions: Int
     ): String?
