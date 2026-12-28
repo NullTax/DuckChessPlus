@@ -13372,23 +13372,65 @@ fn masked_shift_search_mse_rust(a:&[f32],b:&[f32],mask:&[u8;1296])->f32 {
 }
 const AMBIGUOUS_MARGIN:f32=0.08;
 const AMBIGUOUS_CONFIDENCE:f32=0.5;
+const PIECE_CACHE_VARIANTS_PER_SQUARE: usize = 4;
+
 #[derive(Clone)]
 struct CachedPieceSquare {
     key: u64,
     label: u8,
     confidence: f32,
     distances: [f32; 13],
+    last_used: u64,
 }
-impl Default for CachedPieceSquare {
-    fn default() -> Self {
-        Self { key: 0, label: 0, confidence: 0.0, distances: [f32::MAX; 13] }
-    }
-}
+
 #[derive(Clone)]
 struct PieceClassificationCache {
     model_key: u64,
-    squares: [CachedPieceSquare; 64],
+    squares: [Vec<CachedPieceSquare>; 64],
+    clock: u64,
 }
+
+impl PieceClassificationCache {
+    fn new(model_key: u64) -> Self {
+        Self {
+            model_key,
+            squares: std::array::from_fn(|_| Vec::with_capacity(PIECE_CACHE_VARIANTS_PER_SQUARE)),
+            clock: 0,
+        }
+    }
+
+    fn lookup(&mut self, visual_square: usize, key: u64) -> Option<CachedPieceSquare> {
+        self.clock = self.clock.wrapping_add(1).max(1);
+        let bucket = self.squares.get_mut(visual_square)?;
+        let entry = bucket.iter_mut().find(|entry| entry.key == key)?;
+        entry.last_used = self.clock;
+        Some(entry.clone())
+    }
+
+    fn store(&mut self, visual_square: usize, mut entry: CachedPieceSquare) {
+        if visual_square >= 64 || entry.label == 0 ||
+            !entry.confidence.is_finite() || !(0.0..=1.0).contains(&entry.confidence) ||
+            entry.distances.iter().any(|distance| !distance.is_finite() && *distance != f32::MAX) {
+            return;
+        }
+        self.clock = self.clock.wrapping_add(1).max(1);
+        entry.last_used = self.clock;
+        let bucket = &mut self.squares[visual_square];
+        if let Some(existing) = bucket.iter_mut().find(|cached| cached.key == entry.key) {
+            *existing = entry;
+            return;
+        }
+        if bucket.len() >= PIECE_CACHE_VARIANTS_PER_SQUARE {
+            if let Some(victim) = bucket.iter().enumerate()
+                .min_by_key(|(_, cached)| cached.last_used)
+                .map(|(index, _)| index) {
+                bucket.remove(victim);
+            }
+        }
+        bucket.push(entry);
+    }
+}
+
 static PIECE_CLASSIFICATION_CACHE: OnceLock<Mutex<Option<PieceClassificationCache>>> = OnceLock::new();
 
 fn cache_hash(mut hash: u64, value: u64) -> u64 {
@@ -13458,10 +13500,7 @@ fn classify_piece_signatures_rust(
     let previous = cache_guard.as_ref()
         .filter(|entry| entry.model_key == model_key)
         .cloned();
-    let mut next_cache = PieceClassificationCache {
-        model_key,
-        squares: std::array::from_fn(|_| CachedPieceSquare::default()),
-    };
+    let mut next_cache = previous.unwrap_or_else(|| PieceClassificationCache::new(model_key));
     let mut result=vec![0.0f32;1+64+64+64*13+1];
     result[1+64+64..1+64+64+64*13].fill(f32::MAX);
     let mut conf_sum=0.0f32;
@@ -13471,18 +13510,14 @@ fn classify_piece_signatures_rust(
         let sq=if black_orientation {row*8+(7-col)} else {(7-row)*8+col};
         let signature=&signatures[vis*SIG_LEN..(vis+1)*SIG_LEN];
         let key=classifier_square_key(model_key,signature,mask,vis,sq,white_bb,black_bb,occ_bb,black_orientation,mask_allowed);
-        if let Some(previous_cache)=previous.as_ref() {
-            let entry=&previous_cache.squares[vis];
-            if entry.label!=0 && entry.key==key {
-                result[1+vis]=entry.label as f32;
-                result[1+64+vis]=entry.confidence;
-                let offset=1+64+64+vis*13;
-                result[offset..offset+13].copy_from_slice(&entry.distances);
-                conf_sum+=entry.confidence;
-                next_cache.squares[vis]=entry.clone();
-                cache_hits+=1;
-                continue;
-            }
+        if let Some(entry) = next_cache.lookup(vis, key) {
+            result[1+vis]=entry.label as f32;
+            result[1+64+vis]=entry.confidence;
+            let offset=1+64+64+vis*13;
+            result[offset..offset+13].copy_from_slice(&entry.distances);
+            conf_sum+=entry.confidence;
+            cache_hits+=1;
+            continue;
         }
 
         let bit=1u64<<sq;
@@ -13541,7 +13576,7 @@ fn classify_piece_signatures_rust(
         let offset=1+64+64+vis*13;
         result[offset..offset+13].copy_from_slice(&distances);
         conf_sum+=confidence;
-        next_cache.squares[vis]=CachedPieceSquare { key, label, confidence, distances };
+        next_cache.store(vis, CachedPieceSquare { key, label, confidence, distances, last_used: 0 });
     }
     result[0]=conf_sum;
     result[1+64+64+64*13]=cache_hits as f32;
@@ -13979,6 +14014,42 @@ mod tests {
         let changed = super::classifier_square_key(model, &b, &[], 0, 0, 1, 0, 1, false, false);
         assert_eq!(first, same);
         assert_ne!(first, changed);
+    }
+
+    #[test]
+    fn piece_cache_retains_multiple_exact_visual_states_per_square() {
+        let mut cache = super::PieceClassificationCache::new(77);
+        for key in 1..=4 {
+            cache.store(12, super::CachedPieceSquare {
+                key, label: b'P', confidence: 0.95,
+                distances: [0.2; 13], last_used: 0,
+            });
+        }
+        for key in 1..=4 {
+            assert_eq!(cache.lookup(12, key).map(|entry| entry.label), Some(b'P'));
+        }
+        assert_eq!(cache.squares[12].len(), super::PIECE_CACHE_VARIANTS_PER_SQUARE);
+    }
+
+    #[test]
+    fn piece_cache_evicts_only_the_least_recently_used_square_variant() {
+        let mut cache = super::PieceClassificationCache::new(77);
+        for key in 1..=4 {
+            cache.store(7, super::CachedPieceSquare {
+                key, label: b'N', confidence: 0.93,
+                distances: [0.3; 13], last_used: 0,
+            });
+        }
+        assert!(cache.lookup(7, 1).is_some());
+        cache.store(7, super::CachedPieceSquare {
+            key: 5, label: b'B', confidence: 0.96,
+            distances: [0.1; 13], last_used: 0,
+        });
+        assert!(cache.lookup(7, 1).is_some());
+        assert!(cache.lookup(7, 2).is_none());
+        assert!(cache.lookup(7, 3).is_some());
+        assert!(cache.lookup(7, 4).is_some());
+        assert!(cache.lookup(7, 5).is_some());
     }
 
     #[test]
