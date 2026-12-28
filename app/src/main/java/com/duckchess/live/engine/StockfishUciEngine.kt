@@ -66,7 +66,7 @@ internal object NativeEngineSelectionPolicy {
     fun hashCeiling(thinkingLevel: String, requestedHashMb: Int?): Int? {
         val absoluteCeiling = when (thinkingLevel) {
             "maximum" -> 878
-            "ultra" -> 878
+            "ultra" -> 1_024
             else -> return null
         }
         return requestedHashMb?.takeIf { it >= 32 }?.coerceAtMost(absoluteCeiling)
