@@ -769,7 +769,7 @@ object RustChessCore {
 
     fun shouldKeepAlienSingleArrow(fen: String, hasSuggestions: Boolean): Boolean {
         if (!available || fen.length > 160 || !hasSuggestions) return false
-        return try { nativeShouldKeepAlienSingleArrow(fen, true) }
+        return try { nativeShouldKeepAlienSingleArrow(fen, hasSuggestions) }
         catch (_: NullPointerException) { false }
         catch (_: UnsatisfiedLinkError) { false }
         catch (_: SecurityException) { false }
