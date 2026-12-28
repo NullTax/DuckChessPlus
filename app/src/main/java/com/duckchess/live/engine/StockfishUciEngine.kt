@@ -125,7 +125,8 @@ class StockfishUciEngine(private val context: Context) {
 
     private fun isCurrentRequest(requestGeneration: Long): Boolean {
         if (nativeRequestCoordination) {
-            return RustChessCore.isCurrentEngineRequest(nativeRecoverySessionId, requestGeneration) == true
+            return RustChessCore.isCurrentEngineRequest(nativeRecoverySessionId, requestGeneration)
+                ?: (requestGeneration == generation.get())
         }
         return requestGeneration == generation.get()
     }
