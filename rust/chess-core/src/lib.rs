@@ -11375,7 +11375,7 @@ fn alien_guidance(position:&crate::live::position::Position)->Option<(String,boo
         let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
         if from>=0 && to>=0 && board[from as usize]==b'N' && (to==43 || to==45) {
             if let Some(after)=position.apply_uci(uci) {
-                if crate::attack_map(&after.board,false)&(1u64<<if after.white_to_move {60}else{4})!=0 {
+                if crate::attack_map(&after.board,false)&(1u64<<if after.white_to_move {4}else{60})!=0 {
                     return Some((uci.clone(),true,"Alien Gambit · Forced Knight sacrifice!!".into()));
                 }
             }
@@ -11449,6 +11449,22 @@ mod opening_lookup_tests {
         let after="rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2";
         assert_eq!(preferred_opening_move(after,"e2e4 e7e5 g1f3"),Some("g1f3".to_owned()));
         assert_eq!(preferred_opening_move(start,"e2e5"),None);
+    }
+
+    #[test]
+    fn alien_gambit_rust_guidance_launches_and_forces_the_knight_sacrifice() {
+        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let mut position=crate::live::position::Position::parse(start).unwrap();
+        for uci in ["e2e4","c7c6","d2d4","d7d5","b1c3","d5e4","c3e4","g8f6"] {
+            position=position.apply_uci(uci).unwrap();
+        }
+        let launch=alien_guidance(&position).expect("Alien Gambit launch guidance");
+        assert_eq!(launch.0,"e4g5");
+        position=position.apply_uci("e4g5").unwrap();
+        position=position.apply_uci("h7h6").unwrap();
+        let sacrifice=alien_guidance(&position).expect("mandatory sacrifice guidance");
+        assert_eq!(sacrifice.0,"g5f7");
+        assert!(sacrifice.1);
     }
 }
 
