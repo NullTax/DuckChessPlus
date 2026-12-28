@@ -1255,14 +1255,6 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
         return true
     }
 
-    private fun sendCommand(cmd: String): Boolean {
-        if (cmd.isEmpty() || cmd.length > MAX_UCI_CMD_LEN || !cmd.all { it.code in 0x20..0x7E }) return false
-        val handle = synchronized(processLock) { nativeProcessHandle } ?: return false
-        val sent = NativeStockfishTransport.write(handle, cmd)
-        if (!sent) Log.e("DuckChessEngine", "Rust transport rejected UCI command ${cmd.substringBefore(' ')}")
-        return sent
-    }
-
     fun destroyProcess(expectedHandle: Long? = null) {
         val handle = synchronized(processLock) {
             val current = nativeProcessHandle
@@ -1272,8 +1264,6 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
             configuredNativeHashMb = -1
             current
         }
-        nativeStopAcknowledgementFuture?.cancel(false)
-        nativeStopAcknowledgementFuture = null
         handle?.let(NativeStockfishTransport::destroy)
     }
 
