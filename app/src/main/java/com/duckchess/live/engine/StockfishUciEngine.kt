@@ -65,15 +65,6 @@ internal object NativeEngineSelectionPolicy {
         else -> "Analysis"
     }
 
-    fun hashCeiling(thinkingLevel: String, requestedHashMb: Int?): Int? {
-        val absoluteCeiling = when (thinkingLevel) {
-            "maximum" -> 878
-            "ultra" -> 1_024
-            else -> return null
-        }
-        return requestedHashMb?.takeIf { it >= 32 }?.coerceAtMost(absoluteCeiling)
-            ?: absoluteCeiling
-    }
 }
 
 /**
@@ -232,11 +223,11 @@ class StockfishUciEngine(private val context: Context) {
             catch (_: Throwable) { PowerManager.THERMAL_STATUS_NONE }
         } else PowerManager.THERMAL_STATUS_NONE
 
-        val hashCap = NativeEngineSelectionPolicy.hashCeiling(level, hashMbOverride)
         RustChessCore.computeNativeEngineResourceProfile(
-            totalRamMb, availableRamMb, availableCores, lowMemory, powerSave, thermalStatus
+            totalRamMb, availableRamMb, availableCores, lowMemory, powerSave, thermalStatus,
+            level, hashMbOverride ?: -1
         )?.let { computed ->
-            return computed[0] to (hashCap?.let { cap -> min(computed[1], cap) } ?: computed[1])
+            return computed[0] to computed[1]
         }
 
         // Conservative fallback for unsupported ABIs and JVM-only tests.
