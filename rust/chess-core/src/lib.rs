@@ -11409,7 +11409,7 @@ fn alien_black_non_queen_attacks(position:&crate::live::position::Position,sq:us
             if p!=b'.' { if p==piece {return true;} break; }
             nr+=dr; nf+=df;
         }
-    }}
+    }
     false
 }
 fn alien_safe_launchpad(before:&crate::live::position::Position,uci:&str)->bool {
