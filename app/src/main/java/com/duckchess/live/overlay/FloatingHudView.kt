@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -82,6 +83,7 @@ class FloatingHudView(
     private var isQuickOpen = false
     private var activeOpeningPickerSide: String? = null // "white", "black", or null
     private var isTrackingEloSeek = false
+    private var lastLoggedActivityLabel: String? = null
 
     private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
     private val tmpScreenLoc = IntArray(2)
@@ -430,11 +432,6 @@ class FloatingHudView(
         } else {
             rawBestTxt
         }
-        summaryText.text = if (snapshot.isProtectedBlackFrame && windowManager != null) {
-            "Black screen"
-        } else {
-            "$evalTxt · $bestTxt"
-        }
         val sideSettings = settingsStore.settings
         val playingWhite = when (sideSettings.playerSide) {
             "white" -> true
@@ -445,22 +442,46 @@ class FloatingHudView(
         val sideMode = if (sideSettings.playerSide == "auto") "Auto" else "Manual"
         val statusSource = (snapshot.statusMessage + " " + snapshot.engineStatus).lowercase()
         val activityLabel = when {
+            snapshot.isProtectedBlackFrame && windowManager != null -> "Screen protected"
             statusSource.contains("checkmate") -> "Idling · Checkmate"
             statusSource.contains("duckidler") && statusSource.contains("idle") -> "Idling"
-            statusSource.contains("board not detected") -> "Idling"
-            snapshot.boardNormRect == null && !snapshot.inAppModeActive -> "Idling"
+            statusSource.contains("board not detected") -> "Scanning for board"
+            !snapshot.serviceRunning -> "Stopped"
+            !snapshot.hasProjection && !snapshot.inAppModeActive -> "Starting"
+            snapshot.boardNormRect == null && !snapshot.inAppModeActive -> "Scanning for board"
             snapshot.whiteToMove != playingWhite -> "Waiting for your turn"
+            snapshot.analysis == null -> "Analyzing"
             else -> "Playing"
         }
+        // The prominent top line is the activity state, not the old "… · -" placeholder.
+        summaryText.text = activityLabel
+        val operation = when {
+            snapshot.isProtectedBlackFrame && windowManager != null -> "Capture blocked by chess app"
+            statusSource.contains("checkmate") -> "Board complete · analysis paused"
+            statusSource.contains("duckidler") && statusSource.contains("idle") -> "DuckIdler paused recognition and analysis"
+            snapshot.boardNormRect == null && !snapshot.inAppModeActive -> "Looking for a visible chessboard"
+            snapshot.whiteToMove != playingWhite -> "Watching for your move"
+            snapshot.analysis == null -> snapshot.engineStatus
+            else -> "$evalTxt · $bestTxt"
+        }
         statusText.text = buildString {
-            append("Playing as ").append(sideLabel).append(" (").append(sideMode).append(") · ")
-            append(activityLabel)
-            // Show only actionable capture failures here. Routine frame/cache diagnostics
-            // stay out of the compact HUD so the activity state remains immediately clear.
+            append("Playing as ").append(sideLabel).append(" (").append(sideMode).append(")")
+            append("\n").append(operation)
             if (snapshot.captureDiagnostics.startsWith("ERROR:") ||
                 snapshot.captureDiagnostics.startsWith("WARN:")) {
-                append("\n").append(snapshot.captureDiagnostics.take(120))
+                append("\n").append(snapshot.captureDiagnostics.take(160))
             }
+        }
+        if (lastLoggedActivityLabel != activityLabel) {
+            lastLoggedActivityLabel = activityLabel
+            Log.i(
+                "DuckChessHUD",
+                "state=$activityLabel side=$sideLabel/$sideMode " +
+                    "service=${snapshot.serviceRunning} projection=${snapshot.hasProjection} " +
+                    "inApp=${snapshot.inAppModeActive} turn=${if (snapshot.whiteToMove) "White" else "Black"} " +
+                    "engine=${snapshot.engineStatus} status=${snapshot.statusMessage} " +
+                    "diagnostics=${snapshot.captureDiagnostics.take(240)}"
+            )
         }
 
         val shouldShowBanner = !isCollapsed && snapshot.isProtectedBlackFrame && windowManager != null
