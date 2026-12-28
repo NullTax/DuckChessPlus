@@ -2077,7 +2077,6 @@ pub mod live {
             drop(reusable_capture);
             let vision_cache_diagnostics = super::vision::cache_diagnostics();
             if scan_failure == Some("board_not_detected") {
-                crate::live_intelligence::set_board_presence(false, timestamp_ms);
                 let (mode, transitioned, generation, fen, board_fen) = {
                     let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
                     if pipeline.state.reject_stale(ticket) {
@@ -2091,6 +2090,7 @@ pub mod live {
                             "diagnostics":"stale no-board observation ignored"
                         }));
                     }
+                    crate::live_intelligence::set_board_presence(false, timestamp_ms);
                     pipeline.scheduler.force_sync = false;
                     pipeline.state.snapshot.sync_pending = false;
                     let transitioned = pipeline.duck_idler.note_board_absent();
@@ -2136,7 +2136,6 @@ pub mod live {
                     "diagnostics":format!("DuckIdler skipped ChessTal/APR/DuckFusion work · frame={}", frame_sequence)
                 }));
             }
-            crate::live_intelligence::set_board_presence(true, timestamp_ms);
             let idler_state_before_scan = {
                 let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 pipeline.duck_idler.mode()
@@ -2220,6 +2219,9 @@ pub mod live {
                 // A frame may become obsolete while CNN inference runs. Do not let its
                 // observation advance DuckFusion's multi-frame agreement/rollback counters.
                 let ticket_is_current = !pipeline.state.reject_stale(ticket);
+                if ticket_is_current {
+                    crate::live_intelligence::set_board_presence(true, timestamp_ms);
+                }
                 let correction = if resuming_from_idle || !ticket_is_current { None } else {
                     pipeline.duck_fusion.observe(
                         frame_sequence as u64, previous_generation, observation.as_ref()
