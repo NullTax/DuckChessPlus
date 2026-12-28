@@ -11564,7 +11564,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
         (Ok(f),Ok(u),Ok(k))=>(f.into(),u.into(),k.into()),
         _=>return std::ptr::null_mut()
     };
-    if fen.len()>160 || uci.len()<4 || uci.len()>5 || opening_key.len()>64 {return std::ptr::null_mut();}
+    if fen.len()>160 || !uci.is_ascii() || (uci.len()!=4 && uci.len()!=5) || key.len()>64 {return std::ptr::null_mut();}
     let Some(position)=crate::live::position::Position::parse(&fen) else{return std::ptr::null_mut();};
     let (brilliant,reason)=classify_opening_guidance(&position,&uci,&key);
     env.new_string(format!("{}\n{}",if brilliant {"BRILLIANT"} else {"BEST"},reason))
