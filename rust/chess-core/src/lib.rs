@@ -315,6 +315,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     let Some(path) = read_java_string(&mut env, &path) else {
         return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish executable path");
     };
+    super::core_log(&format!("stockfish.start handle={} threads={} hash_mb={} executable={}", handle, threads, hash_mb, path));
     let Some((child, stdin, receiver)) = start_process(&path) else {
         return return_java_string(&mut env, "\0ERROR:Could not spawn native Stockfish executable");
     };
@@ -435,6 +436,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         }
         return JNI_TRUE;
     }
+    super::core_log(&format!("stockfish.uci.send handle={} command={}", handle, command));
     if process.stdin.write_all(command.as_bytes()).is_err() ||
         process.stdin.write_all(b"\n").is_err() || process.stdin.flush().is_err() { return JNI_FALSE; }
     JNI_TRUE
@@ -447,6 +449,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     if handle <= 0 { return; }
     let entry = processes().lock().ok().and_then(|mut map| map.remove(&(handle as u64)));
     if let Some(entry) = entry {
+        super::core_log(&format!("stockfish.destroy handle={}", handle));
         if let Ok(mut process) = entry.lock() {
             let _ = process.stdin.write_all(b"quit\n");
             let _ = process.stdin.flush();
@@ -470,6 +473,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     process.stop_sent.store(false, Ordering::Release);
     process.go_sent.store(false, Ordering::Release);
     process.search_active.store(true, Ordering::Release);
+    super::core_log(&format!("stockfish.search.begin handle={}", handle));
     JNI_TRUE
 }
 
@@ -1966,6 +1970,7 @@ pub mod live {
         ) -> jstring {
             if width < 160 || height < 160 || width > 4096 || height > 4096 ||
                 frame_sequence <= 0 || timestamp_ms < 0 { return std::ptr::null_mut(); }
+            crate::core_log(&format!("vision.frame.begin session={} sequence={} size={}x{} force_sync={} side={}", session_id, frame_sequence, width, height, force_sync == JNI_TRUE, preferred_side));
             let Some(preferred_side) = read_string(&mut env, &preferred_side) else {
                 return std::ptr::null_mut();
             };
