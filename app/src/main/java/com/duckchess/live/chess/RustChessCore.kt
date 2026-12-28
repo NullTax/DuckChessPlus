@@ -819,6 +819,15 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun openingLines(white: Boolean, openingKey: String): String? {
+        if (!available || openingKey.isBlank() || openingKey.length > 64) return null
+        return try {
+            nativeOpeningLines(white, openingKey).takeIf { it.isNotBlank() && it.length <= 1_000_000 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun preferredOpeningMove(fen: String, lines: String): String? {
         if (!available || fen.length > 160 || lines.length > 1_000_000) return null
         return try {
@@ -1230,6 +1239,9 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeAlienGambitGuidance(fen: String): String
+
+    @JvmStatic
+    private external fun nativeOpeningLines(white: Boolean, openingKey: String): String
 
     @JvmStatic
     private external fun nativePreferredOpeningMove(fen: String, lines: String): String
