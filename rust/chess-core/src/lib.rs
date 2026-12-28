@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod native_stockfish;
+
 #[derive(Default)]
 struct VisionPerformance {
     board_track_hits: AtomicU64,
