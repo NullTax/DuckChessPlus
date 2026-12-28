@@ -127,7 +127,7 @@ class FloatingHudView(
             orientation = VERTICAL
         }
         summaryText = TextView(context).apply {
-            text = "0.0 · -"
+            text = "… · -"
             setTextColor(Color.parseColor("#D9FF61"))
             textSize = 12.5f
             paint.isFakeBoldText = true
