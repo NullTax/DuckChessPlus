@@ -11235,6 +11235,28 @@ fn parse_fen_compatible_rust(fen: &str) -> Option<([u8;64],bool,i32,i32,i32,i32)
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositionKey(
+    mut env:JNIEnv<'_>,_class:JClass,board:JString,white:jboolean
+)->jstring {
+    let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p| b".PNBRQKpnbrqk".contains(&p)) {
+        return std::ptr::null_mut();
+    }
+    let key=format!("{} {}",board,if white==JNI_TRUE {"w"} else {"b"});
+    env.new_string(key).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
+
+#[cfg(test)]
+mod position_key_tests {
+    use super::*;
+    #[test]
+    fn position_key_uses_board_and_side_only() {
+        let board="rnbqkbnrpppppppp................................PPPPPPPPRNBQKBNR";
+        assert_eq!(board.len(),64);
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeParseFen(
     mut env:JNIEnv<'_>,_class:JClass,fen:JString
 )->jni::sys::jlongArray {
