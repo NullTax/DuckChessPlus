@@ -839,6 +839,7 @@ struct VisionPerformance {
     overlay_mask_lock_bypasses: AtomicU64,
     workspace_lock_bypasses: AtomicU64,
     frame_buffer_lock_bypasses: AtomicU64,
+    capture_buffer_lock_bypasses: AtomicU64,
     last_cache_lookup_us: AtomicU64,
     last_cnn_us: AtomicU64,
     full_recognition_scans: AtomicU64,
@@ -2026,6 +2027,7 @@ pub mod live {
             };
             let capture_wait_started = std::time::Instant::now();
             let mut reusable_capture = capture_buffer.try_lock().ok();
+            let capture_buffer_busy = reusable_capture.is_none();
             let capture_lock_wait_us = capture_wait_started.elapsed().as_micros() as u64;
             vision_performance().last_capture_buffer_wait_us.store(
                 capture_lock_wait_us, Ordering::Relaxed
@@ -2034,8 +2036,8 @@ pub mod live {
             let needs_temporary_capture =
                 count.saturating_mul(std::mem::size_of::<i32>()) > MAX_REUSED_CAPTURE_BYTES ||
                 reusable_capture.is_none();
-            if reusable_capture.is_none() && !needs_temporary_capture {
-                vision_performance().frame_buffer_lock_bypasses.fetch_add(1, Ordering::Relaxed);
+            if capture_buffer_busy {
+                vision_performance().capture_buffer_lock_bypasses.fetch_add(1, Ordering::Relaxed);
             }
             let mut temporary_capture =
                 needs_temporary_capture.then(|| vec![0i32; count]);
@@ -5341,7 +5343,7 @@ pub mod live {
         pub(super) fn cache_diagnostics() -> String {
             let perf = vision_performance();
             format!(
-                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} boardCacheBypass={} pieceCacheBypass={} overlayMaskBypass={} workspaceBypass={} frameBufferBypass={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
+                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} boardCacheBypass={} pieceCacheBypass={} overlayMaskBypass={} workspaceBypass={} frameBufferBypass={} captureBufferBypass={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
                 perf.board_track_hits.load(Ordering::Relaxed),
                 perf.board_track_full_searches.load(Ordering::Relaxed),
                 perf.square_cache_hits.load(Ordering::Relaxed),
@@ -5354,6 +5356,7 @@ pub mod live {
                 perf.overlay_mask_lock_bypasses.load(Ordering::Relaxed),
                 perf.workspace_lock_bypasses.load(Ordering::Relaxed),
                 perf.frame_buffer_lock_bypasses.load(Ordering::Relaxed),
+                perf.capture_buffer_lock_bypasses.load(Ordering::Relaxed),
                 perf.last_cache_lookup_us.load(Ordering::Relaxed),
                 perf.last_cnn_us.load(Ordering::Relaxed),
                 perf.square_cache_evictions.load(Ordering::Relaxed),
