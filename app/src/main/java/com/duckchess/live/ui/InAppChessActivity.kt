@@ -1583,6 +1583,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             elo = dispatch.elo,
             hashMb = dispatch.hashMb,
             continuous = dispatch.continuous,
+            positionCommand = dispatch.positionCommand,
             onUpdate = { snapshot ->
                 publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
             },

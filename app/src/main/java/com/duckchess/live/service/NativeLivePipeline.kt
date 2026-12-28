@@ -57,7 +57,8 @@ internal data class NativeEngineDispatch(
     val multipv: Int,
     val elo: Int?,
     val continuous: Boolean,
-    val hashMb: Int
+    val hashMb: Int,
+    val positionCommand: String
 )
 
 internal data class NativeEnginePublication(
@@ -115,7 +116,10 @@ internal object NativeLivePipeline {
                 multipv = json.optInt("multipv", 1),
                 elo = json.optInt("elo", -1).takeIf { it >= 0 },
                 continuous = json.optBoolean("continuous"),
-                hashMb = json.optInt("hashMb")
+                hashMb = json.optInt("hashMb"),
+                positionCommand = json.optString(
+                    "positionCommand", "position fen " + json.optString("fen", fen)
+                )
             )
         } catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }

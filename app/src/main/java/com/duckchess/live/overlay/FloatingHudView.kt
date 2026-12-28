@@ -416,7 +416,7 @@ class FloatingHudView(
     }
 
     fun render(snapshot: LiveStatusSnapshot) {
-        val evalTxt = snapshot.analysis?.evaluation?.formatText() ?: "0.0"
+        val evalTxt = snapshot.analysis?.evaluation?.formatText() ?: "…"
         val bestSuggestion = snapshot.analysis?.suggestions?.firstOrNull()
         val promoVi = bestSuggestion?.promotionVietnameseLabel()
         val rawBestTxt = snapshot.analysis?.bestSan ?: bestSuggestion?.san ?: snapshot.analysis?.bestMove ?: "-"

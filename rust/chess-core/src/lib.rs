@@ -476,6 +476,116 @@ pub mod live {
             selected
         }
 
+        /// Replay-verified move history owned by the Rust board-state authority.
+        /// Only Ultra consumes this history; other levels receive a FEN position.
+        #[derive(Clone, Debug, Default)]
+        pub struct ConfirmedMoveHistory {
+            anchor_fen: Option<String>,
+            moves: Vec<String>,
+        }
+
+        impl ConfirmedMoveHistory {
+            pub fn accept(
+                &mut self,
+                previous_fen: &str,
+                current_fen: &str,
+                status: &str,
+                board_changed: bool,
+                accepted_moves: &[String],
+            ) {
+                if current_fen.is_empty() || !matches!(
+                    status,
+                    "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" |
+                    "ACCEPTED_DUCKFUSION_CORRECTION" | "RECOVERED_UNCHANGED"
+                ) {
+                    return;
+                }
+
+                if matches!(
+                    status,
+                    "ACCEPTED_SYNC" | "ACCEPTED_FORCE_RECOVERY" | "ACCEPTED_DUCKFUSION_CORRECTION"
+                ) {
+                    self.reset(current_fen);
+                    return;
+                }
+
+                if !board_changed {
+                    if self.replay().map_or(true, |position| position.fen() != current_fen) {
+                        self.reset(current_fen);
+                    }
+                    return;
+                }
+
+                if status != "ACCEPTED_MOVE" || previous_fen.is_empty() || accepted_moves.is_empty() {
+                    self.reset(current_fen);
+                    return;
+                }
+
+                if self.anchor_fen.is_none() {
+                    self.anchor_fen = Some(previous_fen.to_owned());
+                }
+                let mut replay = self.replay();
+                if replay.as_ref().map_or(true, |position| position.fen() != previous_fen) {
+                    self.anchor_fen = Some(previous_fen.to_owned());
+                    self.moves.clear();
+                    replay = super::position::Position::parse(previous_fen);
+                }
+                let Some(mut position) = replay else {
+                    self.reset(current_fen);
+                    return;
+                };
+
+                for movement in accepted_moves {
+                    let Some(next) = position.apply_uci(movement) else {
+                        self.reset(current_fen);
+                        return;
+                    };
+                    position = next;
+                }
+                if position.fen() != current_fen {
+                    self.reset(current_fen);
+                    return;
+                }
+
+                self.moves.extend(accepted_moves.iter().cloned());
+                if self.moves.len() > 384 {
+                    self.reset(current_fen);
+                }
+            }
+
+            pub fn reset(&mut self, fen: &str) {
+                self.anchor_fen = Some(fen.to_owned());
+                self.moves.clear();
+            }
+
+            pub fn position_command(&self, current_fen: &str) -> String {
+                let Some(anchor) = self.anchor_fen.as_deref() else {
+                    return format!("position fen {current_fen}");
+                };
+                let Some(position) = self.replay() else {
+                    return format!("position fen {current_fen}");
+                };
+                if position.fen() != current_fen {
+                    return format!("position fen {current_fen}");
+                }
+                let command = if self.moves.is_empty() {
+                    format!("position fen {anchor}")
+                } else {
+                    format!("position fen {anchor} moves {}", self.moves.join(" "))
+                };
+                if command.len() <= 8_192 { command }
+                else { format!("position fen {current_fen}") }
+            }
+
+            fn replay(&self) -> Option<super::position::Position> {
+                let mut position = super::position::Position::parse(self.anchor_fen.as_deref()?)?;
+                for movement in &self.moves {
+                    position = position.apply_uci(movement)?;
+                }
+                Some(position)
+            }
+        }
+
         #[derive(Clone, Debug)]
         pub struct EngineProfile {
             pub movetime_ms: u64,
@@ -504,6 +614,35 @@ pub mod live {
         #[cfg(test)]
         mod tests {
             use super::*;
+
+            const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+            const AFTER_E4_FEN: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
+            const AFTER_E5_FEN: &str = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2";
+
+            #[test]
+            fn confirmed_history_replays_both_sides_and_generates_ultra_position_command() {
+                let mut history = ConfirmedMoveHistory::default();
+                history.accept("", START_FEN, "ACCEPTED_SYNC", true, &[]);
+                history.accept(START_FEN, AFTER_E4_FEN, "ACCEPTED_MOVE", true, &["e2e4".to_owned()]);
+                history.accept(AFTER_E4_FEN, AFTER_E5_FEN, "ACCEPTED_MOVE", true, &["e7e5".to_owned()]);
+                assert_eq!(history.moves.len(), 2);
+                assert_eq!(history.position_command(AFTER_E5_FEN),
+                    format!("position fen {START_FEN} moves e2e4 e7e5"));
+            }
+
+            #[test]
+            fn confirmed_history_reanchors_after_duckfusion_correction_and_rejects_bad_replay() {
+                let mut history = ConfirmedMoveHistory::default();
+                history.accept("", START_FEN, "ACCEPTED_SYNC", true, &[]);
+                history.accept(START_FEN, AFTER_E4_FEN, "ACCEPTED_MOVE", true, &["e2e4".to_owned()]);
+                history.accept(AFTER_E4_FEN, START_FEN, "ACCEPTED_DUCKFUSION_CORRECTION", true, &[]);
+                assert_eq!(history.moves.len(), 0);
+                assert_eq!(history.position_command(START_FEN), format!("position fen {START_FEN}"));
+                history.accept(START_FEN, AFTER_E4_FEN, "ACCEPTED_MOVE", true, &["e2e5".to_owned()]);
+                assert_eq!(history.moves.len(), 0);
+                assert_eq!(history.position_command(AFTER_E4_FEN), format!("position fen {AFTER_E4_FEN}"));
+            }
+
             #[test]
             fn fast_and_balanced_respect_the_configured_candidate_count() {
                 for count in 1..=6 {
@@ -1115,6 +1254,15 @@ pub mod live {
                         pipeline.frame_gate.reset();
                     }
                 }
+                if accepted_position {
+                    pipeline.move_history.accept(
+                        &previous_fen,
+                        &decision.fen,
+                        decision.status,
+                        changed,
+                        &decision.moves,
+                    );
+                }
                 if decision.request_sync {
                     pipeline.scheduler.request_force_sync();
                 }
@@ -1222,11 +1370,17 @@ pub mod live {
                 (configured_multipv.max(1) as usize).clamp(1, 6),
                 target_elo,
             );
+            let position_command = if level == "ultra" {
+                pipeline.move_history.position_command(&fen)
+            } else {
+                format!("position fen {fen}")
+            };
             let Some(request) = pipeline.engine.begin_if_changed(board_generation as u64, &fen) else {
                 return std::ptr::null_mut();
             };
             json_string(&mut env, json!({
                 "requestGeneration": request.request_generation,
+                "positionCommand": position_command,
                 "boardGeneration": request.board_generation,
                 "fen": request.fen,
                 "isPlayerTurn": is_player_turn,
@@ -4689,6 +4843,7 @@ pub mod live {
         pub duck_fusion: LiveFusionObserver,
         pub frame_gate: FrameDifferenceGate,
         pub engine: EngineCoordinator,
+        pub move_history: engine::ConfirmedMoveHistory,
         pub arrows: ArrowPublisher,
         pub auto_play: AutoPlayGate,
         pub duck_idler: DuckIdler,
@@ -4706,6 +4861,7 @@ pub mod live {
                 duck_fusion: LiveFusionObserver::default(),
                 frame_gate: FrameDifferenceGate::default(),
                 engine: EngineCoordinator::default(),
+                move_history: engine::ConfirmedMoveHistory::default(),
                 arrows: ArrowPublisher::default(),
                 auto_play: AutoPlayGate::default(),
                 duck_idler: DuckIdler::default(),
@@ -4721,6 +4877,7 @@ pub mod live {
             self.duck_fusion.reset();
             self.frame_gate.reset();
             self.engine.invalidate();
+            self.move_history = engine::ConfirmedMoveHistory::default();
             self.arrows = ArrowPublisher::default();
             self.auto_play.cancel();
             self.duck_idler = DuckIdler::default();

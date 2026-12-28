@@ -35,8 +35,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.duckchess.live.R
 import com.duckchess.live.chess.ChessPosition
-import com.duckchess.live.chess.ConfirmedMoveHistory
-import com.duckchess.live.chess.UciPositionHistory
 import com.duckchess.live.config.SettingsListener
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.engine.StockfishUciEngine
@@ -75,8 +73,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private lateinit var settingsStore: SettingsStore
     private lateinit var stockfish: StockfishUciEngine
     private var previousSettings: LiveSettings? = null
-    private val confirmedMoveHistory = ConfirmedMoveHistory()
-    @Volatile private var currentPositionHistory: UciPositionHistory? = null
     @Volatile private var lastTelemetryGeneration = -1L
     @Volatile private var lastTelemetryElapsedMs = 0L
 
@@ -266,9 +262,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 if (!duckIdlerIdle && currentFen.isNotBlank() && currentBoardGeneration > 0L) {
                     NativeLivePipeline.invalidateEngine(sessionId)
                     stockfish.stopCurrentSearch()
-                    runEngineForCurrentPosition(
-                        currentFen, currentBoardGeneration, positionHistory = currentPositionHistory
-                    )
+                    runEngineForCurrentPosition(currentFen, currentBoardGeneration)
                 }
             }
         }
@@ -725,12 +719,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
 
             boardAcceptedAtElapsedMs = SystemClock.elapsedRealtime()
-            val previousTrustedFen = currentFen.takeIf { it.isNotBlank() }
-                ?: previousSnapshot.fen.takeIf { it.isNotBlank() }
-            val acceptedHistory = confirmedMoveHistory.accept(
-                previousTrustedFen, result.fen, result.status, result.boardChanged, result.moves
-            )
-            currentPositionHistory = acceptedHistory
             ChessPlusStorage.recordEvent(
                 this, "position",
                 JSONObject()
@@ -740,8 +728,6 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     .put("board_changed", result.boardChanged)
                     .put("fen", result.fen)
                     .put("accepted_moves", JSONArray(result.moves))
-                    .put("history_anchor_fen", acceptedHistory.anchorFen)
-                    .put("history_move_count", acceptedHistory.moves.size)
                     .put("duckfusion_correction", isDuckFusionCorrection)
             )
             currentFen = result.fen
@@ -819,7 +805,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 "board_accepted generation=${result.generation} frame=${result.frameSequence} boardChanged=${result.boardChanged} playerTurn=${playerTurnAfterAccepted} diagnostics=${result.diagnostics}"
             )
             runEngineForCurrentPosition(
-                result.fen, result.generation, boardAcceptedAtElapsedMs, acceptedHistory
+                result.fen, result.generation, boardAcceptedAtElapsedMs
             )
         } else {
             if (rect != null) {
@@ -930,8 +916,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private fun runEngineForCurrentPosition(
         fen: String,
         boardGeneration: Long,
-        boardAcceptedAtElapsedMs: Long = 0L,
-        positionHistory: UciPositionHistory? = currentPositionHistory
+        boardAcceptedAtElapsedMs: Long = 0L
     ) {
         if (!alive || duckIdlerIdle || fen.isBlank() || boardGeneration <= 0L) return
         val position = ChessPosition.fromFen(fen) ?: run {
@@ -974,9 +959,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             elo = dispatch.elo,
             hashMb = dispatch.hashMb,
             continuous = dispatch.continuous,
-            positionHistory = positionHistory?.takeIf {
-                settings.thinkingLevel == "ultra" && it.anchorFen.isNotBlank()
-            },
+            positionCommand = dispatch.positionCommand,
             onUpdate = { snapshot ->
                 publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
             },

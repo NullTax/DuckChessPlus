@@ -8,7 +8,6 @@ import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
 import com.duckchess.live.chess.ChessPosition
-import com.duckchess.live.chess.UciPositionHistory
 import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.model.AnalysisSnapshot
@@ -94,7 +93,7 @@ class StockfishUciEngine(private val context: Context) {
         val multipv: Int,
         val elo: Int?,
         val thinkingLevel: String,
-        val positionHistoryKey: String
+        val positionCommand: String
     )
 
     private data class PendingAnalysisRequest(
@@ -108,7 +107,7 @@ class StockfishUciEngine(private val context: Context) {
         val generation: Long,
         val submittedAtElapsedMs: Long,
         val hashMb: Int?,
-        val positionHistory: UciPositionHistory?
+        val positionCommand: String?
     )
 
     private val executor = ThreadPoolExecutor(
@@ -372,14 +371,14 @@ class StockfishUciEngine(private val context: Context) {
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         onResult: (AnalysisSnapshot) -> Unit,
         hashMb: Int? = null,
-        positionHistory: UciPositionHistory? = null
+        positionCommand: String? = null
     ) {
         synchronized(nativeRecoveryLock) {
             val reqGen = generation.incrementAndGet()
             val submittedAtElapsedMs = SystemClock.elapsedRealtime()
             val request = PendingAnalysisRequest(
                 pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult,
-                reqGen, submittedAtElapsedMs, hashMb, positionHistory
+                reqGen, submittedAtElapsedMs, hashMb, positionCommand
             )
             Log.i("DuckChessEngine", "analysis_queued generation=${reqGen} continuous=${continuous} multipv=${multipv}")
             latestAsyncRequest = request
@@ -407,7 +406,7 @@ class StockfishUciEngine(private val context: Context) {
                     request.continuous,
                     request.onUpdate,
                     request.hashMb,
-                    request.positionHistory
+                    request.positionCommand
                 )
                 if (request.generation == generation.get()) {
                     request.onResult(result)
@@ -426,7 +425,7 @@ class StockfishUciEngine(private val context: Context) {
         continuous: Boolean = false,
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         hashMbOverride: Int? = null,
-        positionHistory: UciPositionHistory? = null
+        positionCommand: String? = null
     ): AnalysisSnapshot {
         check(Thread.currentThread().name == ENGINE_WORKER_THREAD_NAME) {
             "Stockfish UCI reads must remain on the single engine worker"
@@ -452,12 +451,13 @@ class StockfishUciEngine(private val context: Context) {
         }
         val requestedPv = multipv.coerceIn(1, MAX_MULTIPV)
         val clampedCacheMovetime = movetimeMs.coerceIn(50, 120_000)
-        val effectivePositionHistory = positionHistory.takeIf {
-            NativeEngineSelectionPolicy.usesConfirmedMoveHistory(thinkingLevel)
-        }
+        val effectivePositionCommand = positionCommand?.takeIf {
+            NativeEngineSelectionPolicy.usesConfirmedMoveHistory(thinkingLevel) &&
+                it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN
+        } ?: "position fen ${pos.toFen()}"
         val cacheKey = AnalysisCacheKey(
             pos.toFen(), clampedCacheMovetime, requestedPv, elo, thinkingLevel,
-            effectivePositionHistory?.cacheKey.orEmpty()
+            effectivePositionCommand
         )
 
         // A native crash is recoverable: retry after a bounded cooldown instead of
@@ -478,7 +478,7 @@ class StockfishUciEngine(private val context: Context) {
             val profile = resourceProfile(hashMbOverride)
             activeBackendStatus = nativeBackendLabel(profile)
             try {
-                val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionHistory)
+                val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionCommand
                 clearNativeFailureState()
                 return snapshot
             } catch (e: Exception) {
@@ -494,7 +494,7 @@ class StockfishUciEngine(private val context: Context) {
                 if (stableFallbackReady) {
                     activeBackendStatus = nativeBackendLabel(resourceProfile(hashMbOverride))
                     try {
-                        val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionHistory)
+                        val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionCommand
                         clearNativeFailureState()
                         return snapshot
                     } catch (e: Exception) {
@@ -575,7 +575,7 @@ class StockfishUciEngine(private val context: Context) {
                 else -> "$levelLabel · Stockfish 19 Lite · WASM · 1T/${wasmHashMb}MB"
             } + recoverySuffix
             try {
-                val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionHistory)
+                val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionCommand
                 consecutiveWasmTimeouts = 0
                 return result
             } catch (e: Exception) {
@@ -713,7 +713,7 @@ class StockfishUciEngine(private val context: Context) {
                                 latest.onUpdate,
                                 latest.onResult,
                                 latest.hashMb,
-                                latest.positionHistory
+                                latest.positionCommand
                             )
                         }
                     }
@@ -953,7 +953,7 @@ class StockfishUciEngine(private val context: Context) {
         cacheKey: AnalysisCacheKey,
         continuous: Boolean = false,
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
-        positionHistory: UciPositionHistory? = null
+        positionCommand: String? = null
     ): AnalysisSnapshot {
         val legalCount = pos.legalMoves().size
 
@@ -1015,7 +1015,10 @@ class StockfishUciEngine(private val context: Context) {
             SettingsStore.get(context).settings.thinkingLevel == "ultra"
         val searchPv = if (fullStrengthLevel) 1 else multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
         sendCommandChecked("setoption name MultiPV value $searchPv")
-        sendCommandChecked(positionHistory?.commandFor(pos.toFen()) ?: "position fen ${pos.toFen()}")
+        val safePositionCommand = positionCommand
+            ?.takeIf { it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN }
+            ?: "position fen ${pos.toFen()}"
+        sendCommandChecked(safePositionCommand)
         val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
         activeNativeSearchGeneration = reqGen
         nativeSearchActive = true
@@ -1187,7 +1190,7 @@ class StockfishUciEngine(private val context: Context) {
         cacheKey: AnalysisCacheKey,
         continuous: Boolean = false,
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
-        positionHistory: UciPositionHistory? = null
+        positionCommand: String? = null
     ): AnalysisSnapshot {
         val legalCount = pos.legalMoves().size
 
@@ -1240,7 +1243,10 @@ class StockfishUciEngine(private val context: Context) {
             configuredWasmHashMb = wasmHashMb
         }
         wasmEngine.sendCommand("setoption name MultiPV value $searchPv")
-        wasmEngine.sendCommand(positionHistory?.commandFor(pos.toFen()) ?: "position fen ${pos.toFen()}")
+        val safePositionCommand = positionCommand
+                ?.takeIf { it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN }
+                ?: "position fen ${pos.toFen()}"
+            wasmEngine.sendCommand(safePositionCommand)
         val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
         wasmSearchActive = true
         var sentStop = false
