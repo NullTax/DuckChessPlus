@@ -36,6 +36,10 @@ internal data class RustMotionTrack(
 
 internal data class RustAlienGuidance(val uci: String, val brilliant: Boolean, val reason: String)
 internal data class RustGuidanceClassification(val brilliant: Boolean, val reason: String)
+internal data class RustEngineSelectionPolicy(
+    val selectedMode: String, val usesConfirmedMoveHistory: Boolean,
+    val thinkingLevelLabel: String, val hashCeilingMb: Int?
+)
 
 internal data class ChessTalScanResult(
     val fen: String,
@@ -831,6 +835,26 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun engineSelectionPolicy(
+        configuredEngineMode: String,
+        thinkingLevel: String,
+        requestedHashMb: Int? = null
+    ): RustEngineSelectionPolicy? {
+        if (!available || configuredEngineMode.length > 16 || thinkingLevel.length > 16) return null
+        return try {
+            val fields = nativeEngineSelectionPolicy(
+                configuredEngineMode, thinkingLevel, requestedHashMb ?: -1
+            ).split('\n', limit = 4)
+            if (fields.size != 4 || fields[0] !in setOf("lite", "full") ||
+                fields[1] !in setOf("0", "1") || fields[2].isBlank()) null
+            else RustEngineSelectionPolicy(
+                fields[0], fields[1] == "1", fields[2], fields[3].toIntOrNull()?.takeIf { it >= 32 }
+            )
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun fallbackTacticalSearch(fen: String, movetimeMs: Int, multipv: Int): String? {
         if (!available || fen.length > 160 || multipv !in 1..6) return null
         return try {
@@ -1291,6 +1315,11 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeAlienGambitGuidance(fen: String): String
+
+    @JvmStatic
+    private external fun nativeEngineSelectionPolicy(
+        configuredEngineMode: String, thinkingLevel: String, requestedHashMb: Int
+    ): String
 
     @JvmStatic
     private external fun nativeFallbackTacticalSearch(fen: String, movetimeMs: Int, multipv: Int): String
