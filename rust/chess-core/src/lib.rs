@@ -11587,6 +11587,18 @@ mod opening_lookup_tests {
     }
 
     #[test]
+    #[test]
+    fn rust_san_formats_basic_moves_and_checkmate() {
+        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let position=crate::live::position::Position::parse(start).unwrap();
+        assert_eq!(san_for_uci(&position,"e2e4").as_deref(),Some("e4"));
+        let after_e4=position.apply_uci("e2e4").unwrap();
+        assert_eq!(san_for_uci(&after_e4,"e7e5").as_deref(),Some("e5"));
+        let mut fool=position;
+        for uci in ["f2f3","e7e5","g2g4"] {fool=fool.apply_uci(uci).unwrap();}
+        assert_eq!(san_for_uci(&fool,"d8h4").as_deref(),Some("Qh4#"));
+    }
+
     fn rust_catalogue_preserves_every_white_and_black_opening_line_as_legal() {
         let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         let white_keys=["italian","ruy_lopez","queens_gambit","london","english","vienna","scotch","kings_gambit","evans_gambit","four_knights","ponziani","alapin","smith_morra","grand_prix","catalan","jobava_london","trompowsky","reti","kia","nimzo_larsen","colle_system","alien_gambit","bongcloud","dog_gambit"];
