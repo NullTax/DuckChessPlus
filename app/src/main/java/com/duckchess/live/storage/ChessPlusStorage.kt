@@ -77,21 +77,20 @@ object ChessPlusStorage {
         enqueue(app) {
             try {
                 val root = sharedRoot()
-                ensureDirectory(root)
-                val config = ensureDirectory(File(root, "Config"))
-                val tracking = ensureDirectory(File(root, "Tracking"))
-                ensureDirectory(File(tracking, "search_sessions"))
-                ensureDirectory(File(tracking, "position_history"))
-                ensureDirectory(File(tracking, "resource_history"))
-                ensureDirectory(File(root, "Games"))
-                ensureDirectory(File(root, "Diagnostics"))
-                val crash = ensureDirectory(File(root, "Crash"))
-                // Rust owns this directory-creation operation when its JNI library is available.
-                // Kotlin's checked mkdir fallback keeps storage functional without the native library.
-                val rustCreated = runCatching {
-                    com.duckchess.live.chess.RustChessCore.ensureCrashDirectory(crash.absolutePath)
-                }.getOrDefault(false)
-                if (!rustCreated) ensureDirectory(crash)
+                // Rust idempotently creates Chess+ and its standard subfolders. Existing folders
+                // and their contents are reused; no folder picker or replacement prompt is needed.
+                val rustCreated = com.duckchess.live.chess.RustChessCore.ensureStorageDirectories(root.absolutePath)
+                if (!rustCreated) {
+                    throw IllegalStateException("Rust storage initializer is unavailable or could not create Chess+")
+                }
+                val config = requireWritableDirectory(File(root, "Config"))
+                requireWritableDirectory(File(root, "Tracking"))
+                requireWritableDirectory(File(root, "Tracking/search_sessions"))
+                requireWritableDirectory(File(root, "Tracking/position_history"))
+                requireWritableDirectory(File(root, "Tracking/resource_history"))
+                requireWritableDirectory(File(root, "Games"))
+                requireWritableDirectory(File(root, "Diagnostics"))
+                requireWritableDirectory(File(root, "Crash"))
                 val settings = readJson(File(config, SETTINGS_FILE))
                 writeDeviceProfile(app, config)
                 mainHandler.post { onComplete(true, settings) }
@@ -131,6 +130,12 @@ object ChessPlusStorage {
         enqueue(context) {
             try {
                 val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@enqueue
+                if (hasValidAccess(context)) {
+                    val created = com.duckchess.live.chess.RustChessCore.ensureStorageDirectories(
+                        sharedRoot().absolutePath
+                    )
+                    if (!created) Log.w(TAG, "Rust could not prepare shared storage before reading prior exit details.")
+                }
                 val prefs = context.getSharedPreferences("chess_plus_crash_reports", Context.MODE_PRIVATE)
                 val lastHandled = prefs.getLong("last_exit_timestamp", 0L)
                 val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 8)
@@ -158,7 +163,10 @@ object ChessPlusStorage {
     private fun writePreviousExitReport(context: Context, exit: ApplicationExitInfo) {
         val root = if (hasValidAccess(context)) File(sharedRoot(), "Crash")
             else File(context.filesDir, "Crash")
-        ensureDirectory(root)
+        if (!root.exists() && !root.mkdirs() && !root.isDirectory) {
+            throw IllegalStateException("Could not create previous-exit report directory")
+        }
+        requireWritableDirectory(root)
         val reason = when (exit.reason) {
             ApplicationExitInfo.REASON_CRASH -> "java_crash"
             ApplicationExitInfo.REASON_CRASH_NATIVE -> "native_crash"
@@ -250,7 +258,7 @@ object ChessPlusStorage {
         val serialized = json.toString(2)
         enqueue(context.applicationContext) {
             runCatching {
-                val config = ensureDirectory(File(sharedRoot(), "Config"))
+                val config = requireWritableDirectory(File(sharedRoot(), "Config"))
                 writeTextFile(File(config, SETTINGS_FILE), serialized)
             }.onFailure { Log.w(TAG, "Could not export Chess+ settings.", it) }
         }
@@ -261,7 +269,7 @@ object ChessPlusStorage {
             val app = context.applicationContext
             val parent = if (hasValidAccess(app)) File(sharedRoot(), "Diagnostics")
                 else File(app.filesDir, "Diagnostics")
-            ensureDirectory(parent)
+            requireWritableDirectory(parent)
             val stamp = SimpleDateFormat("HH-mm", Locale.US).format(Date())
             val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             val file = File(parent, "Logs($stamp)-($date).txt")
@@ -318,15 +326,15 @@ object ChessPlusStorage {
         try {
             if (!hasValidAccess(context)) return
             val root = sharedRoot()
-            val tracking = ensureDirectory(File(root, "Tracking"))
+            val tracking = requireWritableDirectory(File(root, "Tracking"))
             val category = when (type) {
                 "position" -> "position_history"
                 "resource" -> "resource_history"
                 "search", "engine_dispatch", "engine_start" -> "search_sessions"
                 else -> null
             }
-            val parent = if (category != null) ensureDirectory(File(tracking, category))
-                else ensureDirectory(File(root, "Diagnostics"))
+            val parent = if (category != null) requireWritableDirectory(File(tracking, category))
+                else requireWritableDirectory(File(root, "Diagnostics"))
             val event = JSONObject()
                 .put("timestamp_ms", System.currentTimeMillis())
                 .put("type", type.take(64))
@@ -367,7 +375,7 @@ object ChessPlusStorage {
         enqueue(app) {
             runCatching {
                 if (!hasValidAccess(app)) return@runCatching
-                val config = ensureDirectory(File(sharedRoot(), "Config"))
+                val config = requireWritableDirectory(File(sharedRoot(), "Config"))
                 writeDeviceProfile(app, config)
             }.onFailure { Log.w(TAG, "Could not persist the Chess+ device profile.", it) }
         }
@@ -421,15 +429,9 @@ object ChessPlusStorage {
         }
     }
 
-    private fun ensureDirectory(directory: File): File {
-        if (directory.exists()) {
-            if (!directory.isDirectory || !directory.canWrite()) {
-                throw IllegalStateException("${directory.absolutePath} is not a writable directory")
-            }
-            return directory
-        }
-        if (!directory.mkdirs() && !directory.isDirectory) {
-            throw IllegalStateException("Could not create ${directory.absolutePath}")
+    private fun requireWritableDirectory(directory: File): File {
+        if (!directory.isDirectory || !directory.canWrite()) {
+            throw IllegalStateException("${directory.absolutePath} is not a writable directory")
         }
         return directory
     }

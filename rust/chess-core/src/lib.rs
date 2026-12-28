@@ -16838,25 +16838,42 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
 }
 
 
-/// Create the requested application crash-report directory using Rust filesystem APIs.
+/// Idempotently create the shared Chess+ storage tree using Rust filesystem APIs.
+/// Existing directories and files are preserved; create_dir_all never replaces content.
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEnsureCrashDirectory(
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEnsureStorageDirectories(
     mut env: JNIEnv<'_>,
     _class: JClass,
-    path: JString,
+    root_path: JString,
 ) -> jboolean {
-    let path: String = match env.get_string(&path) {
+    let root: String = match env.get_string(&root_path) {
         Ok(value) => value.into(),
         Err(_) => return JNI_FALSE,
     };
-    if path.is_empty() || path.len() > 4096 {
+    if root.is_empty() || root.len() > 4096 {
         return JNI_FALSE;
     }
-    match std::fs::create_dir_all(path) {
-        Ok(()) => JNI_TRUE,
-        Err(error) => {
-            core_log(&format!("crash_directory_create_failed: {}", error.kind()));
-            JNI_FALSE
+    let root = std::path::PathBuf::from(root);
+    let directories = [
+        root.clone(),
+        root.join("Config"),
+        root.join("Tracking"),
+        root.join("Tracking").join("search_sessions"),
+        root.join("Tracking").join("position_history"),
+        root.join("Tracking").join("resource_history"),
+        root.join("Games"),
+        root.join("Diagnostics"),
+        root.join("Crash"),
+    ];
+    for directory in directories {
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            core_log(&format!("storage_directory_create_failed: {}", error.kind()));
+            return JNI_FALSE;
+        }
+        if !directory.is_dir() {
+            core_log("storage_path_exists_but_is_not_directory");
+            return JNI_FALSE;
         }
     }
+    JNI_TRUE
 }
