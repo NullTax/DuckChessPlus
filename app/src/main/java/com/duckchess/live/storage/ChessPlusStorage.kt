@@ -434,12 +434,6 @@ object ChessPlusStorage {
         return directory
     }
 
-    private fun closeSessionStreams() {
-        sessionStreams.values.forEach { runCatching { it.close() } }
-        sessionStreams.clear()
-        sessionStreamBytes.clear()
-    }
-
     private fun enqueue(context: Context, action: () -> Unit) {
         try {
             io.execute {
