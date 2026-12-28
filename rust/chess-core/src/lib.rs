@@ -1481,7 +1481,7 @@ pub mod live {
                 "maximum" => EngineProfile { movetime_ms: 30_000, multipv: 1,
                     target_elo: None, continuous: true, hash_mb: 878 },
                 "ultra" => EngineProfile { movetime_ms: 120_000, multipv: 1,
-                    target_elo: None, continuous: true, hash_mb: 1_024 },
+                    target_elo: None, continuous: true, hash_mb: 878 },
                 _ => EngineProfile { movetime_ms: if is_player_turn { configured_movetime_ms } else { configured_movetime_ms.min(140) },
                     multipv: if is_player_turn { configured_multipv.clamp(1, 6) } else { 1 },
                     target_elo: elo, continuous: false, hash_mb: 512 },
@@ -9850,7 +9850,7 @@ fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,reque
         "fast"=>"Fast","balanced"=>"Balanced","maximum"=>"Maximum","ultra"=>"Ultra",_=>"Analysis"
     };
     let ceiling=match thinking_level {
-        "maximum"=>Some(878),"ultra"=>Some(1024),_=>None
+        "maximum"=>Some(878),"ultra"=>Some(878),_=>None
     }.map(|cap|if requested_hash_mb>=32 {requested_hash_mb.min(cap)} else {cap}).unwrap_or(-1);
     (mode.to_owned(),uses_history,label.to_owned(),ceiling)
 }
@@ -9861,7 +9861,7 @@ mod engine_selection_policy_tests {
     #[test]
     fn rust_policy_preserves_backend_history_labels_and_hash_caps() {
         assert_eq!(native_engine_selection_policy("full","ultra",-1),
-            ("full".to_owned(),true,"Ultra".to_owned(),1024));
+            ("full".to_owned(),true,"Ultra".to_owned(),878));
         assert_eq!(native_engine_selection_policy("unexpected","maximum",1024),
             ("lite".to_owned(),false,"Maximum".to_owned(),878));
         assert_eq!(native_engine_selection_policy("lite","maximum",512).3,512);
@@ -9872,7 +9872,7 @@ mod engine_selection_policy_tests {
 fn cap_native_engine_hash_mb(thinking_level: &str, requested_hash_mb: i32, computed_hash_mb: i32) -> i32 {
     let absolute_cap = match thinking_level {
         "maximum" => Some(878),
-        "ultra" => Some(1_024),
+        "ultra" => Some(878),
         _ => None,
     };
     match absolute_cap {
@@ -14200,9 +14200,10 @@ mod tests {
     }
 
     #[test]
-    fn maximum_and_ultra_resource_profiles_keep_separate_hash_ceilings() {
+    fn maximum_and_ultra_resource_profiles_share_the_878_mb_hash_ceiling() {
         assert_eq!(cap_native_engine_hash_mb("maximum", -1, 1_024), 878);
-        assert_eq!(cap_native_engine_hash_mb("ultra", -1, 1_024), 1_024);
+        assert_eq!(cap_native_engine_hash_mb("ultra", -1, 1_024), 878);
+        assert_eq!(cap_native_engine_hash_mb("maximum", 512, 1_024), 512);
         assert_eq!(cap_native_engine_hash_mb("ultra", 512, 1_024), 512);
         assert_eq!(cap_native_engine_hash_mb("balanced", -1, 1_024), 1_024);
     }
