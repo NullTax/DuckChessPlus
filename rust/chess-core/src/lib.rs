@@ -11385,7 +11385,6 @@ fn locate_board_tracked_rust(
                     ) {
                         vision_performance().board_track_hits.fetch_add(1, Ordering::Relaxed);
                         return Some((previous.left, previous.top, previous.size, previous.confidence));
-                    }
                 }
             }
         }
