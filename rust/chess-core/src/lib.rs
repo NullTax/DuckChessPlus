@@ -11806,6 +11806,14 @@ fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
     current.apply_uci(&movement).map(|_|movement)
 }
 
+fn accepted_position_status(white_to_move:bool,player_is_white:bool,thinking_level:&str)->String {
+    let player_turn=white_to_move==player_is_white;
+    let live=thinking_level=="maximum" || thinking_level=="ultra";
+    if !player_turn {
+        if live {"Opponent's turn · Live search".to_owned()} else {"Opponent's turn · Monitoring".to_owned()}
+    } else if live {"Live search".to_owned()} else {"Analyzing".to_owned()}
+}
+
 fn classify_user_move_ownership(previous_fen:&str,moves:&str,player_side:&str,orientation:&str,duckfusion_correction:bool)->Option<(bool,i32)> {
     if moves.len()>2048 || !moves.is_ascii() {return None;}
     let previous=crate::live::position::Position::parse(previous_fen)?;
@@ -12071,6 +12079,16 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePreferr
     let lines:String=match env.get_string(&lines){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
     let Some(movement)=preferred_opening_move(&fen,&lines) else { return std::ptr::null_mut(); };
     env.new_string(movement).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeAcceptedPositionStatus(
+    mut env:JNIEnv<'_>,_class:JClass,white_to_move:jboolean,player_is_white:jboolean,thinking_level:JString
+)->jstring {
+    let level:String=match env.get_string(&thinking_level){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    if level.len()>16 {return std::ptr::null_mut();}
+    let status=accepted_position_status(white_to_move==JNI_TRUE,player_is_white==JNI_TRUE,&level);
+    env.new_string(status).map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[no_mangle]
