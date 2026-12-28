@@ -119,18 +119,14 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         !command.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) { return JNI_FALSE; }
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return JNI_FALSE; };
-    let Ok(process) = entry.lock() else { return JNI_FALSE; };
+    let Ok(mut process) = entry.lock() else { return JNI_FALSE; };
     if !matches!(process.child.try_wait(), Ok(None)) { return JNI_FALSE; }
     if command == "stop" {
         process.stop_requested.store(true, Ordering::Release);
         return JNI_TRUE;
     }
-    let mut stdin = match process.stdin.try_lock() {
-        Ok(stdin) => stdin,
-        Err(_) => return JNI_FALSE,
-    };
-    if stdin.write_all(command.as_bytes()).is_err() ||
-        stdin.write_all(b"\n").is_err() || stdin.flush().is_err() { return JNI_FALSE; }
+    if process.stdin.write_all(command.as_bytes()).is_err() ||
+        process.stdin.write_all(b"\n").is_err() || process.stdin.flush().is_err() { return JNI_FALSE; }
     JNI_TRUE
 }
 
