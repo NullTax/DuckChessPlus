@@ -11290,6 +11290,19 @@ fn alien_safe_setup(before:&crate::live::position::Position,uci:&str)->bool {
     captured!=b'.' || crate::attack_map(&after.board,true)&(1u64<<dst)!=0 ||
         !alien_black_non_queen_attacks(&after,dst)
 }
+fn classify_opening_guidance(position:&crate::live::position::Position,uci:&str,opening_key:&str)->(bool,String) {
+    if opening_key=="alien_gambit" {
+        let from=crate::live::position::parse_square(&uci[0..2]).unwrap_or(-1);
+        let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
+        let piece=if from>=0 {position.board[from as usize]} else {b'.'};
+        let brilliant=["g5f7","e5f7","g5e6","e1e6","c1h6","c4f7"].contains(&uci) ||
+            (piece==b'N' && (to==53 || to==44)) ||
+            (uci=="c4e6" && position.board[44]==b'p');
+        if brilliant {(true,"Alien Gambit · Forced Knight Sacrifice!!".into())}
+        else {(false,"Alien Gambit guidance".into())}
+    } else {(false,"In opening book".into())}
+}
+
 fn alien_guidance(position:&crate::live::position::Position)->Option<(String,bool,String)> {
     if !position.white_to_move || position.fullmove>12 {return None;}
     let board=&position.board;
@@ -11540,6 +11553,23 @@ mod opening_lookup_tests {
     }
 }
 
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyOpeningGuidance(
+    mut env:JNIEnv<'_>,_class:JClass,fen:JString,uci:JString,opening_key:JString
+)->jstring {
+    let (fen,uci,key):(String,String,String)=match (
+        env.get_string(&fen),env.get_string(&uci),env.get_string(&opening_key)
+    ) {
+        (Ok(f),Ok(u),Ok(k))=>(f.into(),u.into(),k.into()),
+        _=>return std::ptr::null_mut()
+    };
+    if fen.len()>160 || uci.len()<4 || uci.len()>5 || opening_key.len()>64 {return std::ptr::null_mut();}
+    let Some(position)=crate::live::position::Position::parse(&fen) else{return std::ptr::null_mut();};
+    let (brilliant,reason)=classify_opening_guidance(&position,&uci,&key);
+    env.new_string(format!("{}\n{}",if brilliant {"BRILLIANT"} else {"BEST"},reason))
+        .map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAlienGambitGuidance(
