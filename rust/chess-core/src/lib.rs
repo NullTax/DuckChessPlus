@@ -499,6 +499,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             process.stop_sent.store(false, Ordering::Release);
             process.go_sent.store(false, Ordering::Release);
             process.search_active.store(false, Ordering::Release);
+            super::core_log(&format!("stockfish.search.end handle={} reason=adapter_end", handle));
         }
     }
 }
@@ -646,6 +647,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     let search_deadline = std::time::Instant::now() + Duration::from_millis(clamped_movetime as u64 + 2_500);
     loop {
         if stop_requested.swap(false, Ordering::AcqRel) {
+            super::core_log(&format!("stockfish.search.stop_requested handle={}", handle));
             if let Err(error) = write("stop") {
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
@@ -662,12 +664,14 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             stop_requested.store(false, Ordering::Release);
             stop_sent.store(false, Ordering::Release);
             terminate_entry(&entry);
+            super::core_log(&format!("stockfish.search.timeout handle={} reason=stop_ack_timeout", handle));
             return fail(&mut env, "Native Stockfish did not acknowledge stop within 2500ms".to_owned());
         }
         let wait = if continuous == JNI_TRUE {
             if last_output_at.elapsed() >= idle_timeout {
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
+                super::core_log(&format!("stockfish.search.timeout handle={} reason=continuous_output_stall", handle));
                 return fail(&mut env, "Native Stockfish continuous search stalled".to_owned());
             }
             READ_POLL_INTERVAL
@@ -676,6 +680,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             if remaining.is_zero() {
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
+                super::core_log(&format!("stockfish.search.timeout handle={} reason=movetime_deadline", handle));
                 return fail(&mut env, "Native Stockfish search timed out".to_owned());
             }
             remaining.min(READ_POLL_INTERVAL)
