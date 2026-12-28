@@ -413,7 +413,7 @@ object OpeningBook {
                 if (move != null) {
                     val existing = byMove[uci]
                     val san = existing?.san ?: pos.toSan(move)
-                    val (cat, reason) = classifyBookGuidance(pos, move, uci, openingKey)
+                    val (cat, reason) = classifyBookGuidance(pos.toFen(), uci, openingKey)
                     return listOf(
                         MoveSuggestion(
                             move = uci,
@@ -450,9 +450,8 @@ object OpeningBook {
                     )
                 }
             }
-            // Keep single-arrow laser focus during early post-sacrifice Alien Gambit attack (moves 1..10)
-            val occupiedCount = java.lang.Long.bitCount(pos.occupiedBitboard)
-            if (pos.fullmoveNumber <= 10 && occupiedCount >= 24 && suggestions.isNotEmpty()) {
+            // Rust owns the early post-sacrifice single-arrow policy.
+            if (RustChessCore.shouldKeepAlienSingleArrow(pos.toFen(), suggestions.isNotEmpty())) {
                 return listOf(suggestions.first())
             }
         }
@@ -466,33 +465,17 @@ object OpeningBook {
         val reason: String
     )
 
-    private val ALIEN_BRILLIANT_SAC_MOVES = setOf(
-        "g5f7", "e5f7", "g5e6", "e1e6", "c1h6", "c4f7"
-    )
-
     private fun classifyBookGuidance(
-        pos: ChessPosition,
-        move: ChessPosition.Move,
+        fen: String,
         uci: String,
         openingKey: String
     ): Pair<MoveCategory, String> {
-        if (RustChessCore.isNativeAvailable) {
-            RustChessCore.classifyOpeningGuidance(pos.toFen(), uci, openingKey)?.let {
-                return (if (it.brilliant) MoveCategory.BRILLIANT else MoveCategory.BEST) to it.reason
-            }
+        val guidance = RustChessCore.classifyOpeningGuidance(fen, uci, openingKey)
+        return if (guidance == null) {
+            MoveCategory.BEST to "In opening book"
+        } else {
+            (if (guidance.brilliant) MoveCategory.BRILLIANT else MoveCategory.BEST) to guidance.reason
         }
-        if (openingKey == "alien_gambit") {
-            val piece = pos.pieceAt(move.from)
-            val isSac = uci in ALIEN_BRILLIANT_SAC_MOVES ||
-                (piece == 'N' && (move.to == 53 || move.to == 44)) ||
-                (uci == "c4e6" && pos.pieceAt(44) == 'p')
-            return if (isSac) {
-                MoveCategory.BRILLIANT to "Alien Gambit · Forced Knight Sacrifice!!"
-            } else {
-                MoveCategory.BEST to "Alien Gambit guidance"
-            }
-        }
-        return MoveCategory.BEST to "In opening book"
     }
 
     /**
