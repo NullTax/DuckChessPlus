@@ -252,7 +252,8 @@ class ChessPosition private constructor(
         return "${boardFen()} $turn $castle $ep $halfmoveClock $fullmoveNumber"
     }
 
-    fun posKey(): String = "${boardFen()} ${if (whiteToMove) 'w' else 'b'}"
+    fun posKey(): String = RustChessCore.positionKey(rawBoard, whiteToMove)
+        ?: "${boardFen()} ${if (whiteToMove) 'w' else 'b'}""
 
     fun kingSquare(white: Boolean): Int {
         val target = if (white) 'K' else 'k'
