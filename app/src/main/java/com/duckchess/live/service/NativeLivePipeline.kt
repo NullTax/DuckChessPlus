@@ -111,6 +111,20 @@ internal object NativeLivePipeline {
           catch (_: RuntimeException) { null }
     }
 
+    fun acceptedPositionStatus(
+        whiteToMove: Boolean,
+        playerIsWhite: Boolean,
+        thinkingLevel: String
+    ): String? {
+        if (!loaded || thinkingLevel.length > 16) return null
+        return try {
+            nativeAcceptedPositionStatus(whiteToMove, playerIsWhite, thinkingLevel)
+                .takeIf { it.isNotBlank() && it.length <= 64 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun classifyUserMoves(
         previousFen: String,
         moves: List<String>,
@@ -456,6 +470,10 @@ internal object NativeLivePipeline {
         id: Long, pixels: IntArray, width: Int, height: Int, sequence: Long,
         timestampMs: Long, forceSync: Boolean, preferredSide: String
     ): String?
+    @JvmStatic private external fun nativeAcceptedPositionStatus(
+        whiteToMove: Boolean, playerIsWhite: Boolean, thinkingLevel: String
+    ): String
+
     @JvmStatic private external fun nativeClassifyUserMoves(
         previousFen: String, moves: String, playerSide: String, orientation: String,
         duckFusionCorrection: Boolean
