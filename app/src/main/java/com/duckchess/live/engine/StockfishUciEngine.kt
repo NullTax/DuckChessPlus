@@ -462,6 +462,7 @@ class StockfishUciEngine(private val context: Context) {
             } catch (e: Exception) {
                 if (reqGen != generation.get()) {
                     activeBackendStatus = "Native search superseded"
+                    destroyProcess()
                     return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
                 }
                 recordNativeFailure("native search failed", e)
@@ -478,6 +479,7 @@ class StockfishUciEngine(private val context: Context) {
                     } catch (e: Exception) {
                         if (reqGen != generation.get()) {
                             activeBackendStatus = "Native search superseded"
+                            destroyProcess()
                             return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
                         }
                         recordNativeFailure("stable native retry failed", e)
