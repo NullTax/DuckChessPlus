@@ -1,9 +1,29 @@
 use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, jbooleanArray, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+const CORE_LOG_CAPACITY: usize = 6000;
+static CORE_LOG_BUFFER: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+
+fn core_log_buffer() -> &'static Mutex<VecDeque<String>> {
+    CORE_LOG_BUFFER.get_or_init(|| Mutex::new(VecDeque::with_capacity(CORE_LOG_CAPACITY)))
+}
+
+fn core_log(event: &str) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let line = format!(
+        "unix_ms={} [RUST] {}",
+        now.as_millis(),
+        event.replace('\n', " ").chars().take(1200).collect::<String>()
+    );
+    let mut logs = core_log_buffer().lock().unwrap_or_else(|p| p.into_inner());
+    if logs.len() >= CORE_LOG_CAPACITY { logs.pop_front(); }
+    logs.push_back(line);
+}
+
 
 mod native_stockfish {
 use jni::objects::{JClass, JObject, JString, JValue};
@@ -10119,12 +10139,26 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetEn
         .unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&session_id);
 }
 
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeReadCoreLogs(
+    mut env: JNIEnv<'_>, _class: JClass, clear: jboolean,
+) -> jstring {
+    let mut logs = core_log_buffer().lock().unwrap_or_else(|p| p.into_inner());
+    let output = logs.iter().cloned().collect::<Vec<_>>().join("\\n");
+    if clear == JNI_TRUE { logs.clear(); }
+    env.new_string(output).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBeginEngineRequest(
     mut env:JNIEnv<'_>,_class:JClass,session_id:jlong,fen:JString,minimum_generation:jlong
 )->jlong {
     let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return 0};
-    live::engine::begin_stockfish_request(session_id,&fen,minimum_generation.max(0) as u64).unwrap_or(0) as jlong
+    core_log(&format!("engine.request.begin session={} min_generation={} fen={}", session_id, minimum_generation, fen));
+    let generation = live::engine::begin_stockfish_request(session_id,&fen,minimum_generation.max(0) as u64).unwrap_or(0) as jlong;
+    core_log(&format!("engine.request.accepted session={} generation={}", session_id, generation));
+    generation
 }
 
 #[no_mangle]
@@ -10141,7 +10175,9 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsCurre
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeInvalidateEngineRequest(
     _env:JNIEnv<'_>,_class:JClass,session_id:jlong
 )->jlong {
-    live::engine::invalidate_stockfish_request(session_id).unwrap_or(0) as jlong
+    let generation = live::engine::invalidate_stockfish_request(session_id).unwrap_or(0) as jlong;
+    core_log(&format!("engine.request.invalidate session={} generation={}", session_id, generation));
+    generation
 }
 
 #[no_mangle]
@@ -12301,7 +12337,9 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFallbac
 )->jstring {
     let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
     if fen.len()>160 {return std::ptr::null_mut();}
-    let Some(result)=fallback_tactical_search_json(&fen,movetime_ms,multipv) else{return std::ptr::null_mut();};
+    core_log(&format!("engine.tactical_fallback.start movetime_ms={} multipv={} fen={}", movetime_ms, multipv, fen));
+    let Some(result)=fallback_tactical_search_json(&fen,movetime_ms,multipv) else { core_log("engine.tactical_fallback.no_result"); return std::ptr::null_mut(); };
+    core_log("engine.tactical_fallback.complete");
     env.new_string(result).map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
