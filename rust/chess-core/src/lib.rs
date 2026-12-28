@@ -1253,6 +1253,15 @@ pub mod live {
         mod stockfish_request_tests {
             use super::*;
             #[test]
+            #[test]
+            fn rust_visible_suggestion_count_keeps_maximum_and_ultra_single_arrow() {
+                assert_eq!(visible_suggestion_count("maximum",6),1);
+                assert_eq!(visible_suggestion_count("ultra",4),1);
+                assert_eq!(visible_suggestion_count("balanced",6),6);
+                assert_eq!(visible_suggestion_count("fast",0),1);
+                assert_eq!(visible_suggestion_count("balanced",99),6);
+            }
+
             fn rust_request_generation_rejects_superseded_and_invalidated_searches() {
                 let session=987_654_321;
                 let first=begin_stockfish_request(session,"fen-one",0).unwrap();
