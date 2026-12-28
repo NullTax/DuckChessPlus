@@ -1,6 +1,7 @@
 package com.duckchess.live.storage
 
 import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import android.os.Environment
@@ -118,6 +119,80 @@ object ChessPlusStorage {
             }
             crashHandlerInstalled = true
         }
+        capturePreviousProcessExit(context.applicationContext)
+    }
+
+    /**
+     * JVM handlers cannot observe native aborts or SIGSEGV. On the next launch, collect
+     * Android's bounded historical exit record and tombstone trace for abnormal exits.
+     */
+    private fun capturePreviousProcessExit(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        enqueue(context) {
+            try {
+                val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@enqueue
+                val prefs = context.getSharedPreferences("chess_plus_crash_reports", Context.MODE_PRIVATE)
+                val lastHandled = prefs.getLong("last_exit_timestamp", 0L)
+                val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 8)
+                var newestHandled = lastHandled
+                exits.filter { it.timestamp > lastHandled }
+                    .filter {
+                        it.reason == ApplicationExitInfo.REASON_CRASH ||
+                            it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                            it.reason == ApplicationExitInfo.REASON_ANR ||
+                            it.reason == ApplicationExitInfo.REASON_INITIALIZATION_FAILURE
+                    }
+                    .sortedBy { it.timestamp }
+                    .forEach { exit ->
+                        writePreviousExitReport(context, exit)
+                        newestHandled = maxOf(newestHandled, exit.timestamp)
+                    }
+                val newestSeen = exits.maxOfOrNull { it.timestamp } ?: lastHandled
+                prefs.edit().putLong("last_exit_timestamp", maxOf(newestHandled, newestSeen)).apply()
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not inspect previous process exit details.", error)
+            }
+        }
+    }
+
+    private fun writePreviousExitReport(context: Context, exit: ApplicationExitInfo) {
+        val root = if (hasValidAccess(context)) File(sharedRoot(), "Crash")
+            else File(context.filesDir, "Crash")
+        ensureDirectory(root)
+        val reason = when (exit.reason) {
+            ApplicationExitInfo.REASON_CRASH -> "java_crash"
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "native_crash"
+            ApplicationExitInfo.REASON_ANR -> "anr"
+            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "initialization_failure"
+            else -> "other"
+        }
+        val report = StringBuilder()
+            .append("DuckChess+ previous process exit report\\n")
+            .append("timestamp_ms=").append(exit.timestamp).append('\\n')
+            .append("reason=").append(reason).append('\\n')
+            .append("process=").append(exit.processName.orEmpty()).append('\\n')
+            .append("status=").append(exit.status).append('\\n')
+            .append("importance=").append(exit.importance).append('\\n')
+            .append("description=").append(exit.description.orEmpty().take(2000)).append('\\n')
+        val trace = exit.traceInputStream
+        if (trace != null) {
+            report.append("\\nnative_or_system_trace:\\n")
+            trace.use { input ->
+                val buffer = ByteArray(4096)
+                var total = 0
+                while (total < 64 * 1024) {
+                    val count = input.read(buffer, 0, minOf(buffer.size, 64 * 1024 - total))
+                    if (count <= 0) break
+                    report.append(String(buffer, 0, count, Charsets.UTF_8))
+                    total += count
+                }
+            }
+        }
+        val target = File(root, "previous-exit-${exit.timestamp}-$reason.txt")
+        writeTextFile(target, report.toString())
+        root.listFiles()?.filter { it.isFile && it.name.startsWith("previous-exit-") }
+            ?.sortedByDescending { it.lastModified() }?.drop(MAX_CRASH_FILES)
+            ?.forEach { runCatching { it.delete() } }
     }
 
     private fun writeCrashReportSynchronously(thread: Thread, error: Throwable) {
