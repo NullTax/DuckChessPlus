@@ -767,17 +767,21 @@ class StockfishUciEngine(private val context: Context) {
             configuredNativeThreads = startup.optInt("threads", profile.first)
             configuredNativeHashMb = startup.optInt("hash_mb", profile.second)
             Log.i("DuckChessEngine", "native_process_started_rust launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()} threads=${configuredNativeThreads} hashMb=${configuredNativeHashMb}")
-            ChessPlusStorage.recordEvent(
-                context, "engine_start",
+            val startedEngineName = activeNativeEngineName
+            val startedEvalFile = activeNativeEvalFile
+            val startedEvalFileSmall = activeNativeEvalFileSmall
+            val startedThreads = configuredNativeThreads
+            val startedHashMb = configuredNativeHashMb
+            ChessPlusStorage.recordEventDeferred(context, "engine_start") {
                 JSONObject()
                     .put("backend", "native_full")
-                    .put("engine_name", activeNativeEngineName)
-                    .put("eval_file", activeNativeEvalFile)
-                    .put("eval_file_small", activeNativeEvalFileSmall)
+                    .put("engine_name", startedEngineName)
+                    .put("eval_file", startedEvalFile)
+                    .put("eval_file_small", startedEvalFileSmall)
                     .put("engine_version_selection", nativeEngineVersion)
-                    .put("threads", configuredNativeThreads)
-                    .put("hash_mb", configuredNativeHashMb)
-            )
+                    .put("threads", startedThreads)
+                    .put("hash_mb", startedHashMb)
+            }
             true
         } catch (error: Exception) {
             lastNativeLaunchFailure = "${error.javaClass.simpleName}: ${error.message ?: "Could not launch native Stockfish"}"
