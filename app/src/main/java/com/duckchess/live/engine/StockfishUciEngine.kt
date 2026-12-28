@@ -48,30 +48,31 @@ internal object WasmEngineStopPolicy {
 }
 
 internal object NativeEngineSelectionPolicy {
-    fun selectedMode(configuredEngineMode: String): String {
-        return if (configuredEngineMode == "full") "full" else "lite"
-    }
+    fun selectedMode(configuredEngineMode: String): String =
+        RustChessCore.engineSelectionPolicy(configuredEngineMode, "balanced")?.selectedMode
+            ?: if (configuredEngineMode == "full") "full" else "lite"
 
-    fun usesConfirmedMoveHistory(thinkingLevel: String): Boolean = thinkingLevel == "ultra"
+    fun usesConfirmedMoveHistory(thinkingLevel: String): Boolean =
+        RustChessCore.engineSelectionPolicy("lite", thinkingLevel)?.usesConfirmedMoveHistory
+            ?: (thinkingLevel == "ultra")
 
-    fun thinkingLevelLabel(thinkingLevel: String): String = when (thinkingLevel) {
-        "fast" -> "Fast"
-        "balanced" -> "Balanced"
-        "maximum" -> "Maximum"
-        "ultra" -> "Ultra"
-        else -> "Analysis"
-    }
+    fun thinkingLevelLabel(thinkingLevel: String): String =
+        RustChessCore.engineSelectionPolicy("lite", thinkingLevel)?.thinkingLevelLabel
+            ?: when (thinkingLevel) {
+                "fast" -> "Fast"
+                "balanced" -> "Balanced"
+                "maximum" -> "Maximum"
+                "ultra" -> "Ultra"
+                else -> "Analysis"
+            }
 
-    fun hashCeiling(thinkingLevel: String, requestedHashMb: Int?): Int? {
-        val absoluteCeiling = when (thinkingLevel) {
-            "maximum" -> 878
-            "ultra" -> 1_024
-            else -> return null
-        }
-        return requestedHashMb?.takeIf { it >= 32 }?.coerceAtMost(absoluteCeiling)
-            ?: absoluteCeiling
-    }
-
+    fun hashCeiling(thinkingLevel: String, requestedHashMb: Int?): Int? =
+        RustChessCore.engineSelectionPolicy("lite", thinkingLevel, requestedHashMb)?.hashCeilingMb
+            ?: when (thinkingLevel) {
+                "maximum" -> requestedHashMb?.takeIf { it >= 32 }?.coerceAtMost(878) ?: 878
+                "ultra" -> requestedHashMb?.takeIf { it >= 32 }?.coerceAtMost(1_024) ?: 1_024
+                else -> null
+            }
 }
 
 /**
