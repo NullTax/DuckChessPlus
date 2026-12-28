@@ -1117,8 +1117,8 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
         // Rust owns UCI token interpretation and legal PV validation. Kotlin only
         // converts the already-validated first move into the Android display model.
         val native = NativeLivePipeline.parseUciInfo(pos.toFen(), line)
-        if (native != null) {
-            val moveObj = pos.parseUciMove(native.move) ?: return null
+        val nativeMove = native?.let { pos.parseUciMove(it.move) }
+        if (native != null && nativeMove != null) {
             val evalType = when (native.scoreType) {
                 "MATE" -> EvalType.MATE
                 "CP" -> EvalType.CP
@@ -1129,8 +1129,8 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
             } else null
             return EngineLine(
                 rank = native.rank,
-                move = moveObj.uci(),
-                san = pos.toSan(moveObj),
+                move = nativeMove.uci(),
+                san = pos.toSan(nativeMove),
                 evaluation = evaluation,
                 depth = native.depth,
                 pv = native.pv,
