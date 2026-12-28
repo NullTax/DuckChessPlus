@@ -209,6 +209,15 @@ class LiveCaptureService : Service(), SettingsListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // The in-app workspace renders its own local HUD. Never allow the external
+        // MediaProjection overlay service to start over DuckChess+'s own chessboard.
+        if (LiveStateRepository.current.inAppModeActive &&
+            intent?.action == ACTION_START_PROJECTION
+        ) {
+            if (alive) stopFullService("In-app chessboard active · external overlay blocked")
+            else stopSelf()
+            return START_NOT_STICKY
+        }
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -573,6 +582,16 @@ class LiveCaptureService : Service(), SettingsListener {
     private fun processLatestImage(reader: ImageReader) {
         try {
             if (!alive || reader !== imageReader) return
+            // Recheck during an existing projection too: opening the in-app workspace
+            // must stop external capture, not merely prevent a later start request.
+            if (LiveStateRepository.current.inAppModeActive) {
+                mainHandler.post {
+                    if (alive && LiveStateRepository.current.inAppModeActive) {
+                        stopFullService("In-app chessboard active · external overlay blocked")
+                    }
+                }
+                return
+            }
             if (duckIdlerProbeIdle && !syncPending && !manualSyncPending) {
                 val now = SystemClock.elapsedRealtime()
                 if (lastDuckIdlerProbeAtMs > 0L && now - lastDuckIdlerProbeAtMs < 1_000L) {
