@@ -36,6 +36,16 @@ fn processes() -> &'static Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>> {
 }
 
 
+fn valid_uci_move_token(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    if bytes.len() != 4 && bytes.len() != 5 { return false; }
+    if !(b'a'..=b'h').contains(&bytes[0]) || !(b'1'..=b'8').contains(&bytes[1]) ||
+        !(b'a'..=b'h').contains(&bytes[2]) || !(b'1'..=b'8').contains(&bytes[3]) {
+        return false;
+    }
+    bytes.len() == 4 || b"qrbn".contains(&bytes[4])
+}
+
 fn parse_uci_info_json(fen: &str, line: &str) -> Option<String> {
     use crate::live::position::Position;
     if line.len() > MAX_UCI_LINE_BYTES || !line.starts_with("info ") || !line.is_ascii() {
@@ -92,13 +102,11 @@ fn parse_uci_info_json(fen: &str, line: &str) -> Option<String> {
     }
     let start = pv_start?;
     if start >= tokens.len() { return None; }
-    let mut current = position;
-    let mut pv = Vec::with_capacity((tokens.len() - start).min(64));
-    for movement in tokens.iter().skip(start).take(64) {
-        if movement.len() != 4 && movement.len() != 5 { break; }
-        let Some(next) = current.apply_uci(movement) else { break; };
+    let mut pv = Vec::with_capacity((tokens.len() - start).min(16));
+    for movement in tokens.iter().skip(start).take(16) {
+        if !valid_uci_move_token(movement) { break; }
+        if pv.is_empty() && position.apply_uci(movement).is_none() { return None; }
         pv.push(movement.to_string());
-        current = next;
     }
     let movement = pv.first()?.clone();
     Some(serde_json::json!({
