@@ -210,19 +210,22 @@ fn enqueue_reader_event(sender: &SyncSender<ReadEvent>, event: ReadEvent) -> boo
     }
 }
 
-fn start_process(path: &str) -> Option<(Child, ChildStdin, Receiver<ReadEvent>)> {
-    if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) { return None; }
+fn start_process(path: &str) -> Result<(Child, ChildStdin, Receiver<ReadEvent>), String> {
+    if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
+        return Err("Invalid native Stockfish executable path".to_owned());
+    }
     let mut child = Command::new(path)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+        .map_err(|error| format!("Could not spawn native Stockfish executable: {error}"))?;
     let Some(stdin) = child.stdin.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return None;
+        return Err("Native Stockfish process did not expose stdin".to_owned());
     };
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return None;
+        return Err("Native Stockfish process did not expose stdout".to_owned());
     };
     let (sender, receiver) = mpsc::sync_channel(256);
     let reader_thread = thread::Builder::new().name("duckchess-uci-reader".to_owned()).spawn(move || {
@@ -256,12 +259,12 @@ fn start_process(path: &str) -> Option<(Child, ChildStdin, Receiver<ReadEvent>)>
             if !enqueue_reader_event(&sender, ReadEvent::Line(value)) { return; }
         }
     });
-    if reader_thread.is_err() {
+    if let Err(error) = reader_thread {
         let _ = child.kill();
         let _ = child.wait();
-        return None;
+        return Err(format!("Could not start native Stockfish output reader: {error}"));
     }
-    Some((child, stdin, receiver))
+    Ok((child, stdin, receiver))
 }
 
 fn write_process(entry: &Arc<Mutex<NativeProcess>>, command: &str) -> Result<(), String> {
@@ -365,8 +368,9 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish executable path");
     };
     super::core_log(&format!("stockfish.start handle={} threads={} hash_mb={} executable={}", handle, threads, hash_mb, path));
-    let Some((child, stdin, receiver)) = start_process(&path) else {
-        return return_java_string(&mut env, "\0ERROR:Could not spawn native Stockfish executable");
+    let (child, stdin, receiver) = match start_process(&path) {
+        Ok(process) => process,
+        Err(error) => return return_java_string(&mut env, &format!("\0ERROR:{error}")),
     };
     let entry = Arc::new(Mutex::new(NativeProcess {
         child, stdin, receiver: Arc::new(Mutex::new(receiver)),
@@ -2674,6 +2678,10 @@ pub mod live {
                 format!("position fen {fen}")
             };
             let history_preparation_us = history_prepare_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+            super::core_log(&format!(
+                "engine.schedule level={} history_preparation_us={} session_lock_wait_us={} position_command_bytes={}",
+                level, history_preparation_us, session_lock_wait_us, position_command.len()
+            ));
 
             // Reacquire briefly and reject the prepared command if recognition committed
             // a newer board while the history snapshot was being replayed.
