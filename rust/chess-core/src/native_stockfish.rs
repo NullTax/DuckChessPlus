@@ -139,7 +139,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     if command == "stop" {
         if !process.search_active.load(Ordering::Acquire) { return JNI_FALSE; }
         if process.go_sent.load(Ordering::Acquire) {
-            if process.stdin.write_all(b"stop\\n").is_err() || process.stdin.flush().is_err() {
+            if process.stdin.write_all(b"stop\n").is_err() || process.stdin.flush().is_err() {
                 return JNI_FALSE;
             }
         } else {
