@@ -545,10 +545,35 @@ pub mod live {
                 };
 
                 for movement in accepted_moves {
+                    let Some(from) = super::position::parse_square(&movement[0..2]) else {
+                        self.reset(current_fen);
+                        return;
+                    };
+                    let Some(to) = super::position::parse_square(&movement[2..4]) else {
+                        self.reset(current_fen);
+                        return;
+                    };
+                    let moving_piece = position.board[from as usize];
+                    let is_pawn_move = matches!(moving_piece, b'P' | b'p');
+                    let is_capture = position.board[to as usize] != b'.' ||
+                        (is_pawn_move && position.ep_square == to &&
+                            from % 8 != to % 8);
+                    let old_castling = position.castling;
                     let Some(next) = position.apply_uci(movement) else {
                         self.reset(current_fen);
                         return;
                     };
+                    // Repetition can only involve positions since the latest irreversible
+                    // transition. Re-anchor after pawn moves, captures (including en passant),
+                    // and permanent castling-right loss so Stockfish never replays irrelevant
+                    // earlier moves while retaining the complete legally relevant repetition
+                    // window and the exact halfmove/fullmove/EP/castling FEN state.
+                    if is_pawn_move || is_capture || old_castling != next.castling {
+                        self.anchor_fen = Some(next.fen());
+                        self.moves.clear();
+                    } else {
+                        self.moves.push(movement.clone());
+                    }
                     position = next;
                 }
                 if position.fen() != current_fen {
@@ -557,7 +582,6 @@ pub mod live {
                 }
 
                 self.current_position = Some(position);
-                self.moves.extend(accepted_moves.iter().cloned());
                 if self.moves.len() > 384 {
                     self.reset(current_fen);
                 }
@@ -631,29 +655,62 @@ pub mod live {
             const AFTER_E5_FEN: &str = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2";
 
             #[test]
-            fn confirmed_history_replays_both_sides_and_generates_ultra_position_command() {
+            fn confirmed_history_reanchors_after_irreversible_pawn_moves() {
                 let mut history = ConfirmedMoveHistory::default();
                 history.accept("", START_FEN, "ACCEPTED_SYNC", true, &[]);
                 history.accept(START_FEN, AFTER_E4_FEN, "ACCEPTED_MOVE", true, &["e2e4".to_owned()]);
+                assert!(history.moves.is_empty());
+                assert_eq!(history.position_command(AFTER_E4_FEN), format!("position fen {AFTER_E4_FEN}"));
                 history.accept(AFTER_E4_FEN, AFTER_E5_FEN, "ACCEPTED_MOVE", true, &["e7e5".to_owned()]);
-                assert_eq!(history.moves.len(), 2);
-                assert_eq!(history.position_command(AFTER_E5_FEN),
-                    format!("position fen {START_FEN} moves e2e4 e7e5"));
+                assert!(history.moves.is_empty());
+                assert_eq!(history.position_command(AFTER_E5_FEN), format!("position fen {AFTER_E5_FEN}"));
             }
 
             #[test]
-            fn unchanged_accepted_frames_keep_cached_ultra_position_and_full_repetition_history() {
+            fn confirmed_history_keeps_reversible_moves_for_repetition_context() {
+                let after_knight_cycle = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 4 3";
                 let mut history = ConfirmedMoveHistory::default();
                 history.accept("", START_FEN, "ACCEPTED_SYNC", true, &[]);
-                history.accept(START_FEN, AFTER_E4_FEN, "ACCEPTED_MOVE", true, &["e2e4".to_owned()]);
-                history.accept(AFTER_E4_FEN, AFTER_E5_FEN, "ACCEPTED_MOVE", true, &["e7e5".to_owned()]);
-                for _ in 0..64 {
-                    history.accept(AFTER_E5_FEN, AFTER_E5_FEN, "RECOVERED_UNCHANGED", false, &[]);
+                let moves = ["g1f3", "g8f6", "f3g1", "f6g8"];
+                let mut previous = START_FEN.to_owned();
+                let mut position = super::super::position::Position::parse(START_FEN).unwrap();
+                for movement in moves {
+                    let next = position.apply_uci(movement).unwrap();
+                    let current = next.fen();
+                    history.accept(&previous, &current, "ACCEPTED_MOVE", true, &[movement.to_owned()]);
+                    previous = current;
+                    position = next;
                 }
-                assert_eq!(history.moves, vec!["e2e4".to_owned(), "e7e5".to_owned()]);
+                assert_eq!(previous, after_knight_cycle);
+                assert_eq!(history.moves, moves.iter().map(|m| m.to_string()).collect::<Vec<_>>());
                 assert_eq!(
-                    history.position_command(AFTER_E5_FEN),
-                    format!("position fen {START_FEN} moves e2e4 e7e5")
+                    history.position_command(after_knight_cycle),
+                    format!("position fen {START_FEN} moves g1f3 g8f6 f3g1 f6g8")
+                );
+            }
+
+            #[test]
+            fn unchanged_accepted_frames_keep_cached_ultra_position_and_repetition_history() {
+                let after_knight_cycle = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 4 3";
+                let mut history = ConfirmedMoveHistory::default();
+                history.accept("", START_FEN, "ACCEPTED_SYNC", true, &[]);
+                let moves = ["g1f3", "g8f6", "f3g1", "f6g8"];
+                let mut previous = START_FEN.to_owned();
+                let mut position = super::super::position::Position::parse(START_FEN).unwrap();
+                for movement in moves {
+                    let next = position.apply_uci(movement).unwrap();
+                    let current = next.fen();
+                    history.accept(&previous, &current, "ACCEPTED_MOVE", true, &[movement.to_owned()]);
+                    previous = current;
+                    position = next;
+                }
+                for _ in 0..64 {
+                    history.accept(after_knight_cycle, after_knight_cycle, "RECOVERED_UNCHANGED", false, &[]);
+                }
+                assert_eq!(history.moves.len(), 4);
+                assert_eq!(
+                    history.position_command(after_knight_cycle),
+                    format!("position fen {START_FEN} moves g1f3 g8f6 f3g1 f6g8")
                 );
             }
 
