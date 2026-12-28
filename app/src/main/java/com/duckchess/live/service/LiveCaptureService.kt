@@ -797,10 +797,7 @@ class LiveCaptureService : Service(), SettingsListener {
                 result.boardChanged, isDuckFusionCorrection, result.status,
                 pendingAfterMatches, submittedGenerationMatches
             )
-            val shouldStartPendingQuality = qualityDecision?.shouldStart ?: (
-                userMadeMove && result.moves.size == 1 && userMoveIndex == 0 &&
-                    analysisMatchesPosition && hasEvaluation
-                )
+            val shouldStartPendingQuality = qualityDecision?.shouldStart == true
             val newPendingQuality = if (shouldStartPendingQuality) {
                 val playedMove = result.moves[0]
                 val brilliant = previousSnapshot.analysis?.suggestions?.any {
@@ -816,11 +813,7 @@ class LiveCaptureService : Service(), SettingsListener {
                     createdAtElapsedMs = SystemClock.elapsedRealtime()
                 )
             } else null
-            val preservesPendingGradeForOpponentReply = qualityDecision?.preservePending ?: (
-                !userMadeMove && !isDuckFusionCorrection && result.boardChanged &&
-                    result.status == "ACCEPTED_MOVE" && result.moves.size == 1 &&
-                    pendingAfterMatches && submittedGenerationMatches
-                )
+            val preservesPendingGradeForOpponentReply = qualityDecision?.preservePending == true
             if (userMadeMove) {
                 cancelMoveQualityPolling()
                 pendingMoveQuality = newPendingQuality
