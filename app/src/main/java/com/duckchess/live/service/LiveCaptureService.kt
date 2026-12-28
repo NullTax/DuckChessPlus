@@ -155,6 +155,7 @@ class LiveCaptureService : Service(), SettingsListener {
         settingsStore = SettingsStore.get(this)
         previousSettings = settingsStore.settings
         stockfish = StockfishUciEngine(this)
+        stockfish.warmUpNativeAsync()
         analysisThread = HandlerThread("duckchess-rust-live-analysis").apply { start() }
         analysisHandler = Handler(analysisThread!!.looper)
         engineDispatchThread = HandlerThread("duckchess-engine-dispatch").apply { start() }
