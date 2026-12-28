@@ -803,6 +803,15 @@ object RustChessCore {
         }
     }
 
+    fun parseFen(fen: String): LongArray? {
+        if (!available || fen.length > 256) return null
+        return try {
+            nativeParseFen(fen).takeIf { it.size == 69 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun applyMove(
         board: CharArray,
         whiteToMove: Boolean,
@@ -1183,6 +1192,9 @@ object RustChessCore {
         board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int,
         targetBoard: String, maxPlies: Int
     ): IntArray
+
+    @JvmStatic
+    private external fun nativeParseFen(fen: String): LongArray
 
     @JvmStatic
     private external fun nativeApplyMove(
