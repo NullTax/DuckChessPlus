@@ -1485,10 +1485,14 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 needsFollowUpCheck = true
                 return
             }
-            if (result.engineInvalidated) {
+            // A confirmed board transition invalidates every arrow from the previous
+            // position immediately. Do not leave the opponent's old suggestion visible
+            // while the next live Stockfish search is being scheduled.
+            if (result.boardChanged || result.engineInvalidated) {
                 stockfish.stopCurrentSearch()
                 currentSuggestions = emptyList()
                 lastMoveUci = result.moves.lastOrNull() ?: lastMoveUci
+                NativeLivePipeline.invalidateEngine(nativeSessionId)
             }
             currentPosition = parsed
             currentOrientation = if (result.orientation == "black") "black" else "white"
@@ -1557,13 +1561,15 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         mainHandler.post {
             boardOverlayView.setBoardNormRect(norm)
             boardOverlayView.setArrowsSuppressed(false)
+            val visibleSuggestions = if (boardChanged) emptyList() else currentSuggestions
             val coordinates = NativeLivePipeline.arrowCoordinates(
                 nativeSessionId, currentBoardGeneration, position.toFen(), currentOrientation == "black",
-                currentSuggestions.map { it.move }.toTypedArray()
+                visibleSuggestions.map { it.move }.toTypedArray(),
+                replaceEmpty = boardChanged
             )
             boardOverlayView.updateDisplay(
-                suggestions = currentSuggestions,
-                evaluation = LiveStateRepository.current.analysis?.evaluation,
+                suggestions = visibleSuggestions,
+                evaluation = if (boardChanged) null else LiveStateRepository.current.analysis?.evaluation,
                 orientation = currentOrientation,
                 showArrows = settingsStore.settings.showOverlayArrows,
                 showEvalBar = settingsStore.settings.showOverlayEvalBar,
