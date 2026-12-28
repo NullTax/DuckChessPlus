@@ -11234,6 +11234,163 @@ fn parse_fen_compatible_rust(fen: &str) -> Option<([u8;64],bool,i32,i32,i32,i32)
     Some((board,white,castle,ep,half,full))
 }
 
+
+fn alien_black_non_queen_attacks(position:&crate::live::position::Position,sq:usize)->bool {
+    let board=&position.board;
+    let r=(sq/8) as i32; let f=(sq%8) as i32;
+    for (dr,df) in [(-1,-1),(-1,1)] {
+        let nr=r+dr; let nf=f+df;
+        if (0..8).contains(&nr) && (0..8).contains(&nf) &&
+            board[(nr*8+nf) as usize]==b'p' { return true; }
+    }
+    for (dr,df) in [(-2,-1),(-2,1),(-1,-2),(-1,2),(1,-2),(1,2),(2,-1),(2,1)] {
+        let nr=r+dr; let nf=f+df;
+        if (0..8).contains(&nr) && (0..8).contains(&nf) &&
+            board[(nr*8+nf) as usize]==b'n' { return true; }
+    }
+    for dr in -1..=1 { for df in -1..=1 {
+        if dr==0 && df==0 {continue;}
+        let nr=r+dr; let nf=f+df;
+        if (0..8).contains(&nr) && (0..8).contains(&nf) &&
+            board[(nr*8+nf) as usize]==b'k' { return true; }
+    }}
+    for (dr,df,piece) in [(-1,0,b'r'),(1,0,b'r'),(0,-1,b'r'),(0,1,b'r'),
+        (-1,-1,b'b'),(-1,1,b'b'),(1,-1,b'b'),(1,1,b'b')] {
+        let mut nr=r+dr; let mut nf=f+df;
+        while (0..8).contains(&nr) && (0..8).contains(&nf) {
+            let p=board[(nr*8+nf) as usize];
+            if p!=b'.' { if p==piece {return true;} break; }
+            nr+=dr; nf+=df;
+        }
+    }}
+    false
+}
+fn alien_safe_launchpad(before:&crate::live::position::Position,uci:&str)->bool {
+    let Some(after)=before.apply_uci(uci) else{return false;};
+    let Some(to)=crate::live::position::parse_square(&uci[2..4]) else{return false;};
+    let dst=to as usize;
+    if crate::attack_map(&after.board,false)&(1u64<<dst)==0 {return true;}
+    !alien_black_non_queen_attacks(&after,dst) &&
+        (crate::attack_map(&after.board,true)&(1u64<<dst)!=0)
+}
+fn alien_safe_setup(before:&crate::live::position::Position,uci:&str)->bool {
+    let Some(from)=crate::live::position::parse_square(&uci[0..2]) else{return false;};
+    let Some(to)=crate::live::position::parse_square(&uci[2..4]) else{return false;};
+    let moved=before.board[from as usize];
+    let captured=before.board[to as usize];
+    let Some(after)=before.apply_uci(uci) else{return false;};
+    let dst=to as usize;
+    if crate::attack_map(&after.board,false)&(1u64<<dst)==0 {return true;}
+    if moved==b'P' {return captured!=b'.' || crate::attack_map(&after.board,true)&(1u64<<dst)!=0;}
+    if alien_black_non_queen_attacks(&after,dst) {
+        // A pawn attack is always disallowed for minor-piece setup moves.
+        let r=(dst/8) as i32; let f=(dst%8) as i32;
+        for df in [-1,1] {let nr=r+1;let nf=f+df;if (0..8).contains(&nf) && nr<8 && after.board[(nr*8+nf) as usize]==b'p' {return false;}}
+    }
+    captured!=b'.' || crate::attack_map(&after.board,true)&(1u64<<dst)!=0 ||
+        !alien_black_non_queen_attacks(&after,dst)
+}
+fn alien_guidance(position:&crate::live::position::Position)->Option<(String,bool,String)> {
+    if !position.white_to_move || position.fullmove>12 {return None;}
+    let board=&position.board;
+    let occupied=board.iter().filter(|p|**p!=b'.').count();
+    if occupied<26 {return None;}
+    let legal=position.legal_uci();
+    if legal.is_empty(){return None;}
+    let legal_set:std::collections::HashSet<&str>=legal.iter().map(String::as_str).collect();
+    let white_knights=board.iter().filter(|p|**p==b'N').count();
+    let black_king=board.iter().position(|p|*p==b'k').unwrap_or(usize::MAX);
+    let sacrifice_pending=white_knights>=2 && occupied>=27 &&
+        (black_king==60 || board[53]==b'p');
+    let guidance="Alien Gambit guidance".to_owned();
+    if !sacrifice_pending {
+        if white_knights==1 && position.fullmove<=10 && board[6]==b'N' &&
+            crate::attack_map(board,false)&(1u64<<4)==0 && legal_set.contains("g1f3") &&
+            alien_safe_setup(position,"g1f3") {
+            return Some(("g1f3".into(),false,guidance));
+        }
+        return None;
+    }
+    if let Some(uci)=legal.iter().find(|u| {
+        let from=crate::live::position::parse_square(&u[0..2]).unwrap_or(-1);
+        let to=crate::live::position::parse_square(&u[2..4]).unwrap_or(-1);
+        from>=0 && to==53 && board[from as usize]==b'N'
+    }) {
+        return Some((uci.clone(),true,"Alien Gambit · Forced Knight Sacrifice f7!!".into()));
+    }
+    if board[38]==b'N' {
+        if legal_set.contains("g5e6") {return Some(("g5e6".into(),true,"Alien Gambit · Forced Knight Sacrifice e6!!".into()));}
+        if legal_set.contains("g5h7") && board[55]!=b'.' {
+            return Some(("g5h7".into(),true,"Alien Gambit · Forced Knight Sacrifice h7!!".into()));
+        }
+    }
+    let in_check=board.iter().position(|p|*p==b'K').map_or(true,|sq|
+        crate::attack_map(board,false)&(1u64<<sq)!=0);
+    if in_check && (board[38]==b'N' || board[36]==b'N') {
+        for pref in ["c1d2","c2c3","b1c3","f1e2","d1d2"] {
+            if legal_set.contains(pref) {return Some((pref.into(),false,guidance.clone()));}
+        }
+        if let Some(mv)=legal.iter().find(|u| {
+            let from=crate::live::position::parse_square(&u[0..2]).unwrap_or(-1);
+            from!=38 && from!=36
+        }) {return Some((mv.clone(),false,guidance.clone()));}
+    }
+    for pref in ["e4g5","f3g5","h3g5","f3e5","c4e5","d3e5","g4e5"] {
+        if legal_set.contains(pref) {
+            let from=crate::live::position::parse_square(&pref[0..2]).unwrap_or(-1);
+            if from>=0 && board[from as usize]==b'N' && alien_safe_launchpad(position,pref) {
+                return Some((pref.into(),false,"Alien Gambit guidance · Position the Knight to threaten a sacrifice on f7".into()));
+            }
+        }
+    }
+    if let Some(mv)=legal.iter().find(|u| {
+        let from=crate::live::position::parse_square(&u[0..2]).unwrap_or(-1);
+        let to=crate::live::position::parse_square(&u[2..4]).unwrap_or(-1);
+        from>=0 && to>=0 && board[from as usize]==b'N' && (to==38 || to==36) &&
+            alien_safe_launchpad(position,u)
+    }) {
+        return Some((mv.clone(),false,"Alien Gambit guidance · Position the Knight to threaten a sacrifice on f7".into()));
+    }
+    if legal_set.contains("e2e4") && alien_safe_setup(position,"e2e4") {
+        return Some(("e2e4".into(),false,guidance.clone()));
+    }
+    for pref in ["c3e4","d2e4","f3e4"] {
+        if legal_set.contains(pref) {
+            let from=crate::live::position::parse_square(&pref[0..2]).unwrap_or(-1);
+            if from>=0 && board[from as usize]==b'N' && alien_safe_setup(position,pref) {
+                return Some((pref.into(),false,guidance.clone()));
+            }
+        }
+    }
+    if board[11]==b'P' && board[35]==b'p' && legal_set.contains("e4d5") {
+        return Some(("e4d5".into(),false,guidance.clone()));
+    }
+    for pref in ["d2d4","g1f3","b1c3","f1c4","d2d3","b1d2","f1d3"] {
+        if legal_set.contains(pref) && alien_safe_setup(position,pref) {
+            return Some((pref.into(),false,guidance.clone()));
+        }
+    }
+    for uci in &legal {
+        let from=crate::live::position::parse_square(&uci[0..2]).unwrap_or(-1);
+        let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
+        if from>=0 && to>=0 && board[from as usize]==b'N' && (to==43 || to==45) {
+            if let Some(after)=position.apply_uci(uci) {
+                if crate::attack_map(&after.board,false)&(1u64<<if after.white_to_move {60}else{4})!=0 {
+                    return Some((uci.clone(),true,"Alien Gambit · Forced Knight sacrifice!!".into()));
+                }
+            }
+        }
+    }
+    if let Some(uci)=legal.iter().find(|u| {
+        let from=crate::live::position::parse_square(&u[0..2]).unwrap_or(-1);
+        let to=crate::live::position::parse_square(&u[2..4]).unwrap_or(-1);
+        from>=0 && to>=0 && board[from as usize]==b'N' && (to==36 || to==38)
+    }) {
+        return Some((uci.clone(),true,"Alien Gambit · Forced Knight sacrifice!!".into()));
+    }
+    None
+}
+
 static OPENING_BOOK_CACHE: OnceLock<Mutex<HashMap<String, HashMap<String, String>>>> = OnceLock::new();
 
 fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
@@ -11293,6 +11450,19 @@ mod opening_lookup_tests {
         assert_eq!(preferred_opening_move(after,"e2e4 e7e5 g1f3"),Some("g1f3".to_owned()));
         assert_eq!(preferred_opening_move(start,"e2e5"),None);
     }
+}
+
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAlienGambitGuidance(
+    mut env:JNIEnv<'_>,_class:JClass,fen:JString
+)->jstring {
+    let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    if fen.len()>160 {return std::ptr::null_mut();}
+    let Some(position)=crate::live::position::Position::parse(&fen) else{return std::ptr::null_mut();};
+    let Some((uci,brilliant,reason))=alien_guidance(&position) else{return std::ptr::null_mut();};
+    let encoded=format!("{}\\n{}\\n{}",uci,if brilliant {"BRILLIANT"} else {"BEST"},reason);
+    env.new_string(encoded).map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[no_mangle]
