@@ -207,6 +207,19 @@ tasks.register("buildRustCore", Exec) {
         "build", "--release",
         "--manifest-path", rootProject.file("rust/chess-core/Cargo.toml").absolutePath
 }
+// JVM unit tests load the same Rust JNI core as Android instead of relying on a
+// duplicate Kotlin chess implementation. Build a host-native library for the test worker.
+def rustHostLibraryDir = file("$rootDir/rust/chess-core/target/debug")
+tasks.register("buildRustCoreHostForUnitTests", Exec) {
+    workingDir rootProject.file("rust/chess-core")
+    commandLine "cargo", "build",
+        "--manifest-path", rootProject.file("rust/chess-core/Cargo.toml").absolutePath
+}
+tasks.withType(Test).configureEach {
+    dependsOn("buildRustCoreHostForUnitTests")
+    systemProperty "java.library.path", rustHostLibraryDir.absolutePath
+}
+
 tasks.named("preBuild").configure {
     dependsOn("downloadStockfish19Lite")
     dependsOn("downloadStockfish19Native")
