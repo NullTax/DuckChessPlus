@@ -11242,8 +11242,24 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
     if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p| b".PNBRQKpnbrqk".contains(&p)) {
         return std::ptr::null_mut();
     }
-    let key=format!("{} {}",board,if white==JNI_TRUE {"w"} else {"b"});
-    env.new_string(key).map_or(std::ptr::null_mut(),|value|value.into_raw())
+    let bytes=board.as_bytes();
+    let mut placement=String::new();
+    for rank in (0..8).rev() {
+        if rank!=7 { placement.push('/'); }
+        let mut empty=0usize;
+        for file in 0..8 {
+            let piece=bytes[rank*8+file];
+            if piece==b'.' { empty+=1; }
+            else {
+                if empty>0 { placement.push(char::from(b'0'+empty as u8)); empty=0; }
+                placement.push(piece as char);
+            }
+        }
+        if empty>0 { placement.push(char::from(b'0'+empty as u8)); }
+    }
+    placement.push(' ');
+    placement.push(if white==JNI_TRUE {'w'} else {'b'});
+    env.new_string(placement).map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[cfg(test)]
