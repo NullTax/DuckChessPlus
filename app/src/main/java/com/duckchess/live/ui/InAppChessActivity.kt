@@ -1499,7 +1499,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             // position immediately. Do not leave the opponent's old suggestion visible
             // while the next live Stockfish search is being scheduled.
             if (result.boardChanged || result.engineInvalidated) {
-                stockfish.stopCurrentSearch()
+                // The replacement analyzeAsync request owns the previous-search stop.
+                // Stopping here creates a gap before the new request is queued and can
+                // leave continuous Maximum/Ultra analysis inactive if dispatch is delayed.
                 currentSuggestions = emptyList()
                 lastMoveUci = result.moves.lastOrNull() ?: lastMoveUci
                 NativeLivePipeline.invalidateEngine(nativeSessionId)
