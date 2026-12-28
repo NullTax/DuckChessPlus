@@ -467,7 +467,7 @@ class StockfishUciEngine(private val context: Context) {
             val profile = resourceProfile(hashMbOverride)
             activeBackendStatus = nativeBackendLabel(profile)
             try {
-                val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionCommand
+                val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionCommand)
                 clearNativeFailureState()
                 return snapshot
             } catch (e: Exception) {
@@ -483,7 +483,7 @@ class StockfishUciEngine(private val context: Context) {
                 if (stableFallbackReady) {
                     activeBackendStatus = nativeBackendLabel(resourceProfile(hashMbOverride))
                     try {
-                        val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionCommand
+                        val snapshot = runUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionCommand)
                         clearNativeFailureState()
                         return snapshot
                     } catch (e: Exception) {
