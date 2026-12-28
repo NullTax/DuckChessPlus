@@ -4,7 +4,7 @@ use jni::JNIEnv;
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -19,7 +19,6 @@ struct NativeProcess {
     child: Child,
     stdin: ChildStdin,
     receiver: Arc<Mutex<Receiver<ReadEvent>>>,
-    pending_bestmoves: Arc<AtomicUsize>,
     stop_requested: Arc<std::sync::atomic::AtomicBool>,
     stop_sent: Arc<std::sync::atomic::AtomicBool>,
     search_active: Arc<std::sync::atomic::AtomicBool>,
@@ -269,7 +268,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     };
     let entry = Arc::new(Mutex::new(NativeProcess {
         child, stdin, receiver: Arc::new(Mutex::new(receiver)),
-        pending_bestmoves: Arc::new(AtomicUsize::new(0)),
         stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         stop_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -459,8 +457,8 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     }
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return return_java_string(&mut env, "\0ERROR:Native Stockfish process unavailable"); };
-    let (receiver, pending, stop_requested, stop_sent, search_active, go_sent) = match entry.lock() {
-        Ok(process) => (process.receiver.clone(), process.pending_bestmoves.clone(), process.stop_requested.clone(), process.stop_sent.clone(), process.search_active.clone(), process.go_sent.clone()),
+    let (receiver, stop_requested, stop_sent, search_active, go_sent) = match entry.lock() {
+        Ok(process) => (process.receiver.clone(), process.stop_requested.clone(), process.stop_sent.clone(), process.search_active.clone(), process.go_sent.clone()),
         Err(_) => return return_java_string(&mut env, "\0ERROR:Native Stockfish process lock failed"),
     };
     let write = |command: &str| -> Result<(), String> {
@@ -525,8 +523,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             match read(remaining.min(Duration::from_millis(250))) {
                 Ok(Some(line)) if line.trim() == "readyok" => { ready = true; break; }
                 Ok(Some(line)) if line.starts_with("bestmove ") => {
-                    pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
-                }
+                            }
                 Ok(Some(_)) | Ok(None) => {}
                 Err(error) => return fail(&mut env, error),
             }
@@ -543,7 +540,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     }
 
     let clamped_movetime = movetime_ms.clamp(50, 120_000);
-    pending.fetch_add(1, Ordering::AcqRel);
     let go_command = if continuous == JNI_TRUE {
         "go infinite".to_owned()
     } else {
@@ -557,7 +553,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     let mut stop_sent_at = None;
     if stop_requested.swap(false, Ordering::AcqRel) {
         if let Err(error) = write("stop") {
-            pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
             search_active.store(false, Ordering::Release);
             go_sent.store(false, Ordering::Release);
             return fail(&mut env, error);
@@ -577,7 +572,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     loop {
         if stop_requested.swap(false, Ordering::AcqRel) {
             if let Err(error) = write("stop") {
-                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
                 return fail(&mut env, error);
@@ -598,7 +592,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         }
         let wait = if continuous == JNI_TRUE {
             if last_output_at.elapsed() >= idle_timeout {
-                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
                 return fail(&mut env, "Native Stockfish continuous search stalled".to_owned());
