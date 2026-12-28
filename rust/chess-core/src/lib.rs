@@ -559,6 +559,10 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         Err(_) => return fail(&mut env, "Native process lock failed".to_owned()),
     };
     let options_changed = uci_options_changed(configured_elo, configured_multipv, desired_elo, pv);
+    super::core_log(&format!(
+        "stockfish.search.configure handle={} continuous={} movetime_ms={} elo={} multipv={} options_changed={}",
+        handle, continuous == JNI_TRUE, movetime_ms, desired_elo, pv, options_changed
+    ));
     let elo_changed = configured_elo != Some(desired_elo);
     let multipv_changed = configured_multipv != pv;
     if elo_changed {
@@ -577,6 +581,10 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         }
     }
     if options_changed {
+        super::core_log(&format!(
+            "stockfish.options.update handle={} old_elo={:?} new_elo={} old_multipv={} new_multipv={}",
+            handle, configured_elo, desired_elo, configured_multipv, pv
+        ));
         if let Err(error) = write("isready") { return fail(&mut env, error); }
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut ready = false;
@@ -598,6 +606,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     }
 
     if let Err(error) = write(&position_command) {
+        super::core_log(&format!("stockfish.search.error handle={} stage=position error={}", handle, error));
         return fail(&mut env, error);
     }
 
@@ -608,8 +617,13 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         format!("go movetime {clamped_movetime}")
     };
     if let Err(error) = write(&go_command) {
+        super::core_log(&format!("stockfish.search.error handle={} stage=go error={}", handle, error));
         return fail(&mut env, error);
     }
+    super::core_log(&format!(
+        "stockfish.search.running handle={} command={} position={}",
+        handle, go_command, position_command
+    ));
     go_sent.store(true, Ordering::Release);
     let mut stop_sent_at = None;
     if stop_requested.swap(false, Ordering::AcqRel) {
@@ -685,11 +699,13 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 go_sent.store(false, Ordering::Release);
                 stop_requested.store(false, Ordering::Release);
                 stop_sent.store(false, Ordering::Release);
+                super::core_log(&format!("stockfish.search.bestmove handle={} result={}", handle, line));
                 return return_java_string(&mut env, &line);
             }
             Ok(Some(_)) => { last_output_at = std::time::Instant::now(); }
             Ok(None) => {}
             Err(error) => {
+                super::core_log(&format!("stockfish.search.error handle={} stage=read error={}", handle, error));
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
                 return fail(&mut env, error);
@@ -2134,6 +2150,10 @@ pub mod live {
                     pipeline.state.snapshot.sync_pending = false;
                     let transitioned = pipeline.duck_idler.note_board_absent();
                     if transitioned {
+                        crate::core_log(&format!(
+                            "duckidler.transition session={} from=active to=board_absent frame={} board_generation={}",
+                            session_id, frame_sequence, pipeline.state.snapshot.board_generation
+                        ));
                         pipeline.invalidate_after_board_change();
                         pipeline.duck_fusion.reset();
                     }
@@ -2318,6 +2338,18 @@ pub mod live {
                     )
                 );
                 if accepted_position && changed {
+                    crate::core_log(&format!(
+                        "vision.board.accepted session={} frame={} status={} generation={} confidence={:.3} orientation={} moves={} fen={}",
+                        session_id, frame_sequence, decision.status, decision.generation,
+                        decision.confidence, decision.orientation, decision.moves.join(","),
+                        decision.fen
+                    ));
+                    if resuming_from_idle {
+                        crate::core_log(&format!(
+                            "duckidler.transition session={} from=idle to=active frame={} generation={}",
+                            session_id, frame_sequence, decision.generation
+                        ));
+                    }
                     pipeline.invalidate_after_board_change();
                     pipeline.watchdog.reset();
                     if decision.status == "ACCEPTED_DUCKFUSION_CORRECTION" {
@@ -2351,7 +2383,21 @@ pub mod live {
                     );
                 }
                 if decision.request_sync {
+                    crate::core_log(&format!(
+                        "vision.sync.requested session={} frame={} status={} generation={} diagnostics={}",
+                        session_id, frame_sequence, decision.status, decision.generation,
+                        decision.diagnostics
+                    ));
                     pipeline.scheduler.request_force_sync();
+                }
+                if decision.status == "STALE" || decision.status == "AMBIGUOUS" ||
+                    decision.status == "DISPUTED" || decision.status == "LOW_CONFIDENCE" ||
+                    decision.status == "NO_BOARD" || decision.status == "INVALID" {
+                    crate::core_log(&format!(
+                        "vision.frame.rejected session={} frame={} status={} generation={} confidence={:.3} diagnostics={}",
+                        session_id, frame_sequence, decision.status, decision.generation,
+                        decision.confidence, decision.diagnostics
+                    ));
                 }
                 (decision, changed, preserve_quality)
             };
