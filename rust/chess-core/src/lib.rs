@@ -9959,14 +9959,14 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBeginEn
     mut env:JNIEnv<'_>,_class:JClass,session_id:jlong,fen:JString
 )->jlong {
     let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return 0};
-    engine::begin_stockfish_request(session_id,&fen).unwrap_or(0) as jlong
+    live::engine::begin_stockfish_request(session_id,&fen).unwrap_or(0) as jlong
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsCurrentEngineRequest(
     _env:JNIEnv<'_>,_class:JClass,session_id:jlong,request_generation:jlong
 )->jboolean {
-    match engine::is_current_stockfish_request(session_id,request_generation.max(0) as u64) {
+    match live::engine::is_current_stockfish_request(session_id,request_generation.max(0) as u64) {
         Some(true)=>JNI_TRUE,
         _=>JNI_FALSE
     }
@@ -9976,7 +9976,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsCurre
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeInvalidateEngineRequest(
     _env:JNIEnv<'_>,_class:JClass,session_id:jlong
 )->jlong {
-    engine::invalidate_stockfish_request(session_id).unwrap_or(0) as jlong
+    live::engine::invalidate_stockfish_request(session_id).unwrap_or(0) as jlong
 }
 
 #[no_mangle]
