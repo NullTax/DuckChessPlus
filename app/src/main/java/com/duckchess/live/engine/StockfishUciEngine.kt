@@ -11,7 +11,6 @@ import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.model.AnalysisSnapshot
-import com.duckchess.live.model.EngineTelemetry
 import com.duckchess.live.model.EngineLine
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.EvalType
@@ -991,7 +990,6 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
             }
 
             val pvMap = HashMap<Int, EngineLine>()
-            val turnSign = if (pos.whiteToMove) 1 else -1
             var bestMove: String? = null
             var gotBestMove = false
             var noLegalBestMove = false
