@@ -93,6 +93,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
+    private var engineDispatchThread: HandlerThread? = null
+    private var engineDispatchHandler: Handler? = null
     private var windowManager: WindowManager? = null
     private var displayManager: DisplayManager? = null
     private var boardOverlayView: BoardOverlayView? = null
@@ -147,6 +149,8 @@ class LiveAnalyzerService : Service(), SettingsListener {
         settingsStore = SettingsStore.get(this)
         previousSettings = settingsStore.settings
         stockfish = StockfishUciEngine(this)
+        engineDispatchThread = HandlerThread("duckchess-engine-dispatch").apply { start() }
+        engineDispatchHandler = Handler(engineDispatchThread!!.looper)
         windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
         displayManager = getSystemService(DISPLAY_SERVICE) as? DisplayManager
         createOverlayWindows()
@@ -917,6 +921,20 @@ class LiveAnalyzerService : Service(), SettingsListener {
         boardGeneration: Long,
         boardAcceptedAtElapsedMs: Long = 0L
     ) {
+        val handler = engineDispatchHandler ?: return
+        handler.removeCallbacksAndMessages(null)
+        handler.post {
+            if (!alive || duckIdlerIdle || currentBoardGeneration != boardGeneration ||
+                currentFen != fen || fen.isBlank() || boardGeneration <= 0L) return@post
+            dispatchEngineForCurrentPosition(fen, boardGeneration, boardAcceptedAtElapsedMs)
+        }
+    }
+
+    private fun dispatchEngineForCurrentPosition(
+        fen: String,
+        boardGeneration: Long,
+        boardAcceptedAtElapsedMs: Long
+    ) {
         if (!alive || duckIdlerIdle || fen.isBlank() || boardGeneration <= 0L) return
         val position = ChessPosition.fromFen(fen) ?: run {
             if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
@@ -1215,9 +1233,17 @@ class LiveAnalyzerService : Service(), SettingsListener {
         manualSyncPending = false
     }
 
+    private fun stopEngineDispatchWorker() {
+        engineDispatchHandler?.removeCallbacksAndMessages(null)
+        engineDispatchHandler = null
+        engineDispatchThread?.quitSafely()
+        engineDispatchThread = null
+    }
+
     private fun stopFullService(message: String) {
         if (!alive) return
         alive = false
+        stopEngineDispatchWorker()
         stopCaptureOnly()
         if (::stockfish.isInitialized) stockfish.shutdown()
         NativeLivePipeline.destroy(sessionId)
@@ -1245,6 +1271,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
     }
 
     override fun onDestroy() {
+        stopEngineDispatchWorker()
         if (alive) {
             alive = false
             cancelMoveQualityPolling()
