@@ -218,6 +218,9 @@ class ChessPosition private constructor(
         Companion.matchesMoveGeometry(piece, from, to, rawBoard)
 
     fun boardFen(): String {
+        RustChessCore.formatFen(
+            rawBoard, whiteToMove, castlingMask, epSquare, halfmoveClock, fullmoveNumber
+        )?.substringBefore(' ')?.let { return it }
         val sb = StringBuilder(72)
         for (rank in 7 downTo 0) {
             var empty = 0
@@ -240,6 +243,9 @@ class ChessPosition private constructor(
     }
 
     fun toFen(): String {
+        RustChessCore.formatFen(
+            rawBoard, whiteToMove, castlingMask, epSquare, halfmoveClock, fullmoveNumber
+        )?.let { return it }
         val turn = if (whiteToMove) "w" else "b"
         val castle = buildString {
             if ((castlingMask and CASTLE_WK) != 0) append('K')
