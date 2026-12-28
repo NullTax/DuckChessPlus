@@ -1074,6 +1074,17 @@ object RustChessCore {
         }
     }
 
+    fun packArgbFromRgba(bytes: ByteArray, width: Int, height: Int, pixelStride: Int, rowStride: Int): IntArray? {
+        if (!available || width <= 0 || height <= 0 || bytes.isEmpty() ||
+            pixelStride < 4 || rowStride <= 0) return null
+        return try {
+            nativePackArgbFromRgba(bytes, width, height, pixelStride, rowStride)
+                .takeIf { it.size.toLong() == width.toLong() * height.toLong() }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun rgbToLabBatch(argb: IntArray): FloatArray? {
         if (!available || argb.isEmpty()) return null
         return try {
@@ -1394,6 +1405,9 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeMightContainBoardPattern(argb: IntArray, width: Int, height: Int): Boolean
+
+    @JvmStatic
+    private external fun nativePackArgbFromRgba(bytes: ByteArray, width: Int, height: Int, pixelStride: Int, rowStride: Int): IntArray
 
     @JvmStatic
     private external fun nativeRgbToLabBatch(argb: IntArray): FloatArray
