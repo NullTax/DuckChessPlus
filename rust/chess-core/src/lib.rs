@@ -11486,30 +11486,48 @@ fn fallback_move_order_score(position:&crate::live::position::Position,uci:&str)
     let capture=if captured!=b'.' {fallback_piece_value(captured)*12-fallback_piece_value(moving)} else {0};
     capture+if uci.len()==5 {800} else {0}
 }
+fn fallback_position_in_check(position:&crate::live::position::Position)->bool {
+    let king=if position.white_to_move {b'K'} else {b'k'};
+    position.board.iter().position(|piece|*piece==king).map_or(true,|square|
+        crate::attack_map(&position.board,!position.white_to_move)&(1u64<<square)!=0)
+}
+
+fn fallback_quiescence_moves(position:&crate::live::position::Position)->Vec<String> {
+    let legal=position.legal_uci();
+    // Stand-pat is illegal while checked: every legal evasion, including quiet
+    // king moves and interpositions, must be searched before leaving quiescence.
+    if fallback_position_in_check(position) { return legal; }
+    legal.into_iter().filter(|uci| {
+        let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
+        to>=0 && (position.board[to as usize]!=b'.' || uci.len()==5)
+    }).collect()
+}
+
 fn fallback_quiesce(position:&crate::live::position::Position,alpha0:i32,beta:i32,q_depth:i32,deadline:std::time::Instant)->i32 {
     let stand=fallback_evaluate(position);
     if q_depth<=0 || std::time::Instant::now()>=deadline {return stand;}
-    if stand>=beta {return beta;}
-    let mut alpha=alpha0.max(stand);
-    let mut captures:Vec<String>=position.legal_uci().into_iter().filter(|uci| {
-        let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
-        to>=0 && (position.board[to as usize]!=b'.' || uci.len()==5)
-    }).collect();
-    captures.sort_by_key(|uci| std::cmp::Reverse({
+    let in_check=fallback_position_in_check(position);
+    let mut alpha=if in_check {alpha0} else {alpha0.max(stand)};
+    if !in_check && stand>=beta {return beta;}
+    let mut moves=fallback_quiescence_moves(position);
+    if in_check && moves.is_empty() {return -95_000-q_depth;}
+    moves.sort_by_key(|uci| std::cmp::Reverse({
         let from=crate::live::position::parse_square(&uci[0..2]).unwrap_or(-1);
         let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
         if from<0 || to<0 {0} else {
             fallback_piece_value(position.board[to as usize])*10-fallback_piece_value(position.board[from as usize])
         }
     }));
-    for uci in captures {
+    let mut best=if in_check {-100_000} else {stand};
+    for uci in moves {
         let Some(next)=position.apply_uci(&uci) else{continue;};
         let score=-fallback_quiesce(&next,-beta,-alpha,q_depth-1,deadline);
         if score>=beta {return beta;}
         if score>alpha {alpha=score;}
+        if score>best {best=score;}
         if std::time::Instant::now()>=deadline {break;}
     }
-    alpha
+    if in_check {best} else {alpha}
 }
 fn fallback_negamax(position:&crate::live::position::Position,depth:i32,alpha0:i32,beta:i32,deadline:std::time::Instant)->i32 {
     if std::time::Instant::now()>=deadline {return fallback_evaluate(position);}
@@ -12009,6 +12027,21 @@ mod opening_lookup_tests {
         let mut fool=position;
         for uci in ["f2f3","e7e5","g2g4"] {fool=fool.apply_uci(uci).unwrap();}
         assert_eq!(san_for_uci(&fool,"d8h4").as_deref(),Some("Qh4#"));
+    }
+
+    #[test]
+    fn rust_quiescence_searches_quiet_check_evasions_instead_of_stand_pat() {
+        let checked=crate::live::position::Position::parse(
+            "4k3/8/8/8/8/8/4R3/4K3 b - - 0 1"
+        ).unwrap();
+        assert!(fallback_position_in_check(&checked));
+        let evasions=fallback_quiescence_moves(&checked);
+        assert!(!evasions.is_empty());
+        assert!(evasions.iter().all(|uci| {
+            let to=crate::live::position::parse_square(&uci[2..4]).unwrap();
+            checked.board[to as usize]==b'.' && uci.len()==4
+        }));
+        assert_eq!(evasions.len(),checked.legal_uci().len());
     }
 
     #[test]
