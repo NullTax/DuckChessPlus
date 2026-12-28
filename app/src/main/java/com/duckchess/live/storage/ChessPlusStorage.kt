@@ -138,25 +138,44 @@ object ChessPlusStorage {
         if (type.isBlank()) return
         val payload = runCatching { JSONObject(details.toString()) }.getOrElse { JSONObject() }
         enqueue(context.applicationContext) {
-            try {
-                val root = chessRoot(context.applicationContext) ?: return@enqueue
-                val tracking = ensureDirectory(root, "Tracking")
-                val category = when (type) {
-                    "position" -> "position_history"
-                    "resource" -> "resource_history"
-                    "search", "engine_dispatch", "engine_start" -> "search_sessions"
-                    else -> null
-                }
-                val parent = if (category != null) ensureDirectory(tracking, category)
-                    else ensureDirectory(root, "Diagnostics")
-                val event = JSONObject()
-                    .put("timestamp_ms", System.currentTimeMillis())
-                    .put("type", type.take(64))
-                    .put("data", payload)
-                appendSessionLine(context.applicationContext, parent, type, event.toString())
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not persist Chess+ tracking event '$type'.", error)
+            persistEvent(context.applicationContext, type, payload)
+        }
+    }
+
+    /**
+     * Builds diagnostic payloads on the storage worker. Use this when collecting the
+     * payload itself performs Android system queries or takes engine locks, so diagnostics
+     * cannot delay a newly accepted board's search dispatch.
+     */
+    fun recordEventDeferred(context: Context, type: String, details: () -> JSONObject) {
+        if (type.isBlank()) return
+        val app = context.applicationContext
+        enqueue(app) {
+            val payload = runCatching { JSONObject(details().toString()) }
+                .getOrElse { JSONObject() }
+            persistEvent(app, type, payload)
+        }
+    }
+
+    private fun persistEvent(context: Context, type: String, payload: JSONObject) {
+        try {
+            val root = chessRoot(context) ?: return
+            val tracking = ensureDirectory(root, "Tracking")
+            val category = when (type) {
+                "position" -> "position_history"
+                "resource" -> "resource_history"
+                "search", "engine_dispatch", "engine_start" -> "search_sessions"
+                else -> null
             }
+            val parent = if (category != null) ensureDirectory(tracking, category)
+                else ensureDirectory(root, "Diagnostics")
+            val event = JSONObject()
+                .put("timestamp_ms", System.currentTimeMillis())
+                .put("type", type.take(64))
+                .put("data", payload)
+            appendSessionLine(context, parent, type, event.toString())
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not persist Chess+ tracking event '$type'.", error)
         }
     }
 
