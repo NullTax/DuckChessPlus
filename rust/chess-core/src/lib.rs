@@ -11239,7 +11239,6 @@ fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
     if lines.len()>1_000_000 { return None; }
     let mut wanted=None;
     let mut current=Position::parse(fen)?;
-    let target=format!("{} {}",current.placement(),if current.white_to_move {"w"} else {"b"});
     for line in lines.lines().take(512) {
         let mut pos=Position::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")?;
         for movement in line.split_whitespace().take(128) {
@@ -11273,6 +11272,19 @@ fn position_key_from_board(board:&str,white:bool)->Option<String> {
     placement.push(' ');
     placement.push(if white {'w'} else {'b'});
     Some(placement)
+}
+
+#[cfg(test)]
+mod opening_lookup_tests {
+    use super::*;
+    #[test]
+    fn rust_opening_lookup_replays_lines_and_checks_current_legality() {
+        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        assert_eq!(preferred_opening_move(start,"e2e4 e7e5\ne2e4 c7c5"),Some("e2e4".to_owned()));
+        let after="rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2";
+        assert_eq!(preferred_opening_move(after,"e2e4 e7e5 g1f3"),Some("g1f3".to_owned()));
+        assert_eq!(preferred_opening_move(start,"e2e5"),None);
+    }
 }
 
 #[no_mangle]
