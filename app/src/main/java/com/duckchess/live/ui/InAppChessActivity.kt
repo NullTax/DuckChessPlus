@@ -1495,17 +1495,14 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 return
             }
 
-            // An accepted, non-terminal board position is authoritative evidence that
-            // play is active. Wake DuckIdler before scheduling Stockfish; otherwise an
-            // idle mode carried by this same frame can suspend the engine and then make
-            // runEngineForCurrentPosition() reject the replacement search.
-            if (!parsed.isGameOver()) {
-                handleDuckIdlerMode("ACTIVE", boardDetected = true)
+            // An accepted board position is authoritative evidence that the board
+            // is present. Preserve checkmate-idle only while the accepted position has
+            // not changed; a changed position means a new game/move and wakes analysis.
+            // Avoid legal-move generation here: this path runs for every accepted frame.
+            if (result.duckIdlerMode == "CHECKMATE_IDLE" && !result.boardChanged) {
+                handleDuckIdlerMode("CHECKMATE_IDLE", boardDetected = true)
             } else {
-                handleDuckIdlerMode(
-                    result.duckIdlerMode,
-                    boardDetected = result.status != "DUCKIDLER_IDLE"
-                )
+                handleDuckIdlerMode("ACTIVE", boardDetected = true)
             }
 
             // A confirmed board transition invalidates every arrow from the previous
