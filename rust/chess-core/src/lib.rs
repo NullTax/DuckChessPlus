@@ -11699,7 +11699,7 @@ fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
 }
 
 fn is_valid_chess_position(board:&str,white_to_move:bool)->bool {
-    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p|b".PNBRQKpnbrqk".contains(&p)) {return false;}
+    if board.len()!=64 || !board.is_ascii() {return false;}
     let mut cells=[b'.';64];cells.copy_from_slice(board.as_bytes());
     if cells.iter().filter(|p|**p==b'K').count()!=1 || cells.iter().filter(|p|**p==b'k').count()!=1 {return false;}
     if cells[..8].iter().chain(cells[56..].iter()).any(|p|*p==b'P'||*p==b'p') {return false;}
