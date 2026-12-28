@@ -11708,6 +11708,23 @@ fn is_valid_chess_position(board:&str,white_to_move:bool)->bool {
     crate::attack_map(&cells,white_to_move)&(1u64<<square)==0
 }
 
+#[cfg(test)]
+mod position_validity_tests {
+    use super::*;
+    #[test]
+    fn rust_position_validity_checks_kings_back_rank_pawns_and_previous_check() {
+        let start="RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        assert!(is_valid_chess_position(start,true));
+        let checked=crate::live::position::Position::parse(
+            "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1"
+        ).unwrap();
+        let checked_board=String::from_utf8(checked.board.to_vec()).unwrap();
+        assert!(!is_valid_chess_position(&checked_board,true));
+        let no_black_king="RNBQKBNRPPPPPPPP................................pppppppp";
+        assert!(!is_valid_chess_position(no_black_king,true));
+    }
+}
+
 fn format_fen_from_board(board:&str,white:bool,castling:i32,ep_square:i32,halfmove:i32,fullmove:i32)->Option<String> {
     if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p|b".PNBRQKpnbrqk".contains(&p)) {return None;}
     let mut cells=[b'.';64];
