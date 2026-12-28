@@ -2390,8 +2390,13 @@ pub mod live {
                 _ => orientation != "black",
             };
             let is_player_turn = position.white_to_move == player_white;
+            let visible_count = if level == "maximum" || level == "ultra" {
+                1
+            } else {
+                (move_count.max(1) as usize).clamp(1, 6)
+            };
             let selected = super::engine::select_suggestions(
-                position, is_player_turn, &fresh, &previous, (move_count.max(1) as usize).clamp(1, 6)
+                position, is_player_turn, &fresh, &previous, visible_count
             );
             let status_kind = if !is_player_turn {
                 if level == "maximum" || level == "ultra" { "opponent_live" } else { "opponent_wait" }
