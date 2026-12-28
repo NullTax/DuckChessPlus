@@ -767,6 +767,14 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun shouldKeepAlienSingleArrow(fen: String, hasSuggestions: Boolean): Boolean {
+        if (!available || fen.length > 160 || !hasSuggestions) return false
+        return try { nativeShouldKeepAlienSingleArrow(fen, true) }
+        catch (_: NullPointerException) { false }
+        catch (_: UnsatisfiedLinkError) { false }
+        catch (_: SecurityException) { false }
+    }
+
     fun beginEngineRequest(sessionId: Long, fen: String, minimumGeneration: Long): Long? {
         if (!available || sessionId <= 0L || fen.isBlank() || fen.length > 160 || minimumGeneration < 0L) return null
         return try {
@@ -1298,6 +1306,9 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeAlienGambitGuidance(fen: String): String
+
+    @JvmStatic
+    private external fun nativeShouldKeepAlienSingleArrow(fen: String, hasSuggestions: Boolean): Boolean
 
     @JvmStatic
     private external fun nativeBeginEngineRequest(sessionId: Long, fen: String, minimumGeneration: Long): Long
