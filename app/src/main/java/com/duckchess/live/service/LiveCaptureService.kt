@@ -756,7 +756,9 @@ class LiveCaptureService : Service(), SettingsListener {
                 activeAutoPlaySignature = null
             }
             val playerTurnAfterAccepted = result.whiteToMove == playerIsWhite
-            val immediateStatus = when {
+            val immediateStatus = NativeLivePipeline.acceptedPositionStatus(
+                result.whiteToMove, playerIsWhite, qualitySettings.thinkingLevel
+            ) ?: when {
                 !playerTurnAfterAccepted &&
                     (qualitySettings.thinkingLevel == "maximum" || qualitySettings.thinkingLevel == "ultra") ->
                     "Opponent's turn · Live search"
