@@ -68,7 +68,6 @@ import com.duckchess.live.model.LiveSettings
 import com.duckchess.live.model.LiveStateRepository
 import com.duckchess.live.model.MoveCategory
 import com.duckchess.live.model.MoveSuggestion
-import com.duckchess.live.model.MoveQualityFeedback
 import com.duckchess.live.model.NormalizedRect
 import com.duckchess.live.overlay.BoardOverlayView
 import com.duckchess.live.overlay.FloatingHudView
@@ -1603,7 +1602,8 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             publishPositionUpdate(
                 norm ?: NormalizedRect(0f, 0f, 1f, 1f),
                 result.statusMessage,
-                result.boardChanged
+                result.boardChanged,
+                userMadeMove
             )
             return
         }
@@ -1655,17 +1655,26 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private fun publishPositionUpdate(
         norm: NormalizedRect,
         statusMsg: String,
-        boardChanged: Boolean
+        boardChanged: Boolean,
+        userMadeMove: Boolean
     ) {
         val position = currentPosition
         mainHandler.post {
             boardOverlayView.setBoardNormRect(norm)
             boardOverlayView.setArrowsSuppressed(false)
             val visibleSuggestions = if (boardChanged) emptyList() else currentSuggestions
+            val feedbackForMask = LiveStateRepository.current.moveQualityFeedback?.move
+                ?.takeIf { settingsStore.settings.showMoveQualityFeedback && !userMadeMove }
             val coordinates = NativeLivePipeline.arrowCoordinates(
                 nativeSessionId, currentBoardGeneration, position.toFen(), currentOrientation == "black",
                 visibleSuggestions.map { it.move }.toTypedArray(),
-                replaceEmpty = boardChanged
+                IntArray(visibleSuggestions.size) { index -> when (visibleSuggestions[index].category) {
+                    MoveCategory.BRILLIANT -> 0
+                    MoveCategory.PREMOVE -> 3
+                    else -> 1
+                } },
+                feedbackForMask,
+                replaceEmpty = boardChanged && feedbackForMask == null
             )
             boardOverlayView.updateDisplay(
                 suggestions = visibleSuggestions,
