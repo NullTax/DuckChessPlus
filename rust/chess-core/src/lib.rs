@@ -11290,6 +11290,61 @@ fn alien_safe_setup(before:&crate::live::position::Position,uci:&str)->bool {
     captured!=b'.' || crate::attack_map(&after.board,true)&(1u64<<dst)!=0 ||
         !alien_black_non_queen_attacks(&after,dst)
 }
+
+fn san_for_uci(position:&crate::live::position::Position,uci:&str)->Option<String> {
+    if uci.len()!=4 && uci.len()!=5 || !uci.is_ascii() {return None;}
+    let from=crate::live::position::parse_square(&uci[0..2])? as usize;
+    let to=crate::live::position::parse_square(&uci[2..4])? as usize;
+    let promotion=if uci.len()==5 {uci.as_bytes()[4].to_ascii_lowercase()} else {0};
+    if promotion!=0 && !b"qrbn".contains(&promotion) {return None;}
+    let moving=position.board[from];
+    if moving==b'.' {return None;}
+    let after=position.apply_uci(uci)?;
+    let kind=moving.to_ascii_lowercase();
+    let is_capture=position.board[to]!=b'.' || (kind==b'p' && to as i32==position.ep_square);
+    if kind==b'k' && (to as i32%8-from as i32%8).abs()==2 {
+        let mut san=if to%8==6 {"O-O".to_owned()} else {"O-O-O".to_owned()};
+        let king=if after.white_to_move {b'K'} else {b'k'};
+        let attacker=!after.white_to_move;
+        if let Some(ksq)=after.board.iter().position(|p|*p==king) {
+            if crate::attack_map(&after.board,attacker)&(1u64<<ksq)!=0 {
+                san.push(if crate::legal_moves(&after.board,after.white_to_move,after.castling,after.ep_square).is_empty() {'#'} else {'+'});
+            }
+        }
+        return Some(san);
+    }
+    let mut san=String::new();
+    if kind==b'p' {
+        if is_capture {san.push((b'a'+(from%8) as u8) as char);san.push('x');}
+        san.push_str(&crate::live::position::square_name(to as i32)?);
+        if promotion!=0 {san.push('=');san.push(promotion.to_ascii_uppercase() as char);}
+    } else {
+        san.push(kind.to_ascii_uppercase() as char);
+        let peers:Vec<usize>=position.legal_uci().iter().filter_map(|candidate| {
+            if candidate.len()<4 || candidate[2..4]!=uci[2..4] || candidate[0..2]==uci[0..2] {return None;}
+            let peer_from=crate::live::position::parse_square(&candidate[0..2])? as usize;
+            (position.board[peer_from]==moving).then_some(peer_from)
+        }).collect();
+        if !peers.is_empty() {
+            let file=from%8;let rank=from/8;
+            let same_file=peers.iter().any(|sq|sq%8==file);
+            let same_rank=peers.iter().any(|sq|sq/8==rank);
+            if !same_file {san.push((b'a'+file as u8) as char);}
+            else if !same_rank {san.push((b'1'+rank as u8) as char);}
+            else {san.push((b'a'+file as u8) as char);san.push((b'1'+rank as u8) as char);}
+        }
+        if is_capture {san.push('x');}
+        san.push_str(&crate::live::position::square_name(to as i32)?);
+    }
+    let king=if after.white_to_move {b'K'} else {b'k'};
+    if let Some(ksq)=after.board.iter().position(|p|*p==king) {
+        if crate::attack_map(&after.board,!after.white_to_move)&(1u64<<ksq)!=0 {
+            san.push(if crate::legal_moves(&after.board,after.white_to_move,after.castling,after.ep_square).is_empty() {'#'} else {'+'});
+        }
+    }
+    Some(san)
+}
+
 fn classify_opening_guidance(position:&crate::live::position::Position,uci:&str,opening_key:&str)->(bool,String) {
     if opening_key=="alien_gambit" {
         let from=crate::live::position::parse_square(&uci[0..2]).unwrap_or(-1);
@@ -11559,6 +11614,20 @@ mod opening_lookup_tests {
     }
 }
 
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSanForMove(
+    mut env:JNIEnv<'_>,_class:JClass,fen:JString,uci:JString
+)->jstring {
+    let (fen,uci):(String,String)=match (env.get_string(&fen),env.get_string(&uci)) {
+        (Ok(f),Ok(u))=>(f.into(),u.into()),
+        _=>return std::ptr::null_mut()
+    };
+    if fen.len()>160 || uci.len()>5 || !uci.is_ascii() {return std::ptr::null_mut();}
+    let Some(position)=crate::live::position::Position::parse(&fen) else{return std::ptr::null_mut();};
+    let Some(san)=san_for_uci(&position,&uci) else{return std::ptr::null_mut();};
+    env.new_string(san).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyOpeningGuidance(
