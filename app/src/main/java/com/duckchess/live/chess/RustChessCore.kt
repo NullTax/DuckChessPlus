@@ -143,12 +143,15 @@ object RustChessCore {
         availableCores: Int,
         lowMemory: Boolean,
         powerSave: Boolean,
-        thermalStatus: Int
+        thermalStatus: Int,
+        thinkingLevel: String,
+        requestedHashMb: Int
     ): IntArray? {
         if (!available) return null
         return try {
             nativeComputeEngineResourceProfile(
-                totalRamMb, availableRamMb, availableCores, lowMemory, powerSave, thermalStatus
+                totalRamMb, availableRamMb, availableCores, lowMemory, powerSave,
+                thermalStatus, thinkingLevel, requestedHashMb
             )?.takeIf { it.size == 2 && it[0] in 1..16 && it[1] in 32..1024 }
         } catch (_: NullPointerException) { null }
         catch (_: UnsatisfiedLinkError) { null }
@@ -1260,7 +1263,9 @@ object RustChessCore {
         availableCores: Int,
         lowMemory: Boolean,
         powerSave: Boolean,
-        thermalStatus: Int
+        thermalStatus: Int,
+        thinkingLevel: String,
+        requestedHashMb: Int
     ): IntArray?
 
     @JvmStatic
