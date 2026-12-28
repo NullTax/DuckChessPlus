@@ -34,6 +34,8 @@ internal data class RustMotionTrack(
     val confidence: Float
 )
 
+internal data class RustAlienGuidance(val uci: String, val brilliant: Boolean, val reason: String)
+
 internal data class ChessTalScanResult(
     val fen: String,
     val score: Float,
@@ -803,6 +805,18 @@ object RustChessCore {
         }
     }
 
+    fun alienGambitGuidance(fen: String): RustAlienGuidance? {
+        if (!available || fen.length > 160) return null
+        return try {
+            val fields = nativeAlienGambitGuidance(fen).split('\n', limit = 3)
+            if (fields.size != 3 || fields[0].length !in 4..5 ||
+                fields[1] !in setOf("BEST", "BRILLIANT") || fields[2].isBlank()) null
+            else RustAlienGuidance(fields[0], fields[1] == "BRILLIANT", fields[2])
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun preferredOpeningMove(fen: String, lines: String): String? {
         if (!available || fen.length > 160 || lines.length > 1_000_000) return null
         return try {
@@ -1211,6 +1225,9 @@ object RustChessCore {
         board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int,
         targetBoard: String, maxPlies: Int
     ): IntArray
+
+    @JvmStatic
+    private external fun nativeAlienGambitGuidance(fen: String): String
 
     @JvmStatic
     private external fun nativePreferredOpeningMove(fen: String, lines: String): String
