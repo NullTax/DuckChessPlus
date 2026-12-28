@@ -14094,6 +14094,31 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_piece_cache_merge_preserves_variants_learned_by_both_scans() {
+        let mut shared = super::PieceClassificationCache::new(91);
+        shared.store(2, super::CachedPieceSquare {
+            key: 10, label: b'P', confidence: 0.94,
+            distances: [0.2; 13], last_used: 0,
+        });
+        let mut scan_snapshot = shared.clone();
+        let base_clock = scan_snapshot.clock;
+        assert!(scan_snapshot.lookup(2, 10).is_some());
+        scan_snapshot.store(2, super::CachedPieceSquare {
+            key: 11, label: b'N', confidence: 0.96,
+            distances: [0.1; 13], last_used: 0,
+        });
+        // A second scan updates the shared cache while the first scan classifies.
+        shared.store(2, super::CachedPieceSquare {
+            key: 12, label: b'B', confidence: 0.95,
+            distances: [0.15; 13], last_used: 0,
+        });
+        shared.merge_touched(&scan_snapshot, base_clock);
+        assert!(shared.lookup(2, 10).is_some());
+        assert!(shared.lookup(2, 11).is_some());
+        assert!(shared.lookup(2, 12).is_some());
+    }
+
+    #[test]
     fn knight_is_l_shape_only() {
         let mut board = [b'.'; 64];
         board[1] = b'N';
