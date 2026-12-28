@@ -55,7 +55,7 @@ import com.duckchess.live.model.LiveStatusSnapshot
 import com.duckchess.live.security.UrlSecurityValidator
 import com.duckchess.live.security.WebSessionCleaner
 import com.duckchess.live.storage.ChessPlusStorage
-import com.duckchess.live.service.LiveAnalyzerService
+import com.duckchess.live.service.LiveCaptureService
 import com.duckchess.live.service.DuckChessAccessibilityService
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -381,9 +381,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             applyStartIcon(this, R.drawable.ic_sync, Color.parseColor("#E8EBE2"))
             isAllCaps = false
             setOnClickListener {
-                if (LiveAnalyzerService.isRunning()) {
-                    startService(Intent(this@LiveMainActivity, LiveAnalyzerService::class.java).apply {
-                        action = LiveAnalyzerService.ACTION_SYNC_NOW
+                if (LiveCaptureService.isRunning()) {
+                    startService(Intent(this@LiveMainActivity, LiveCaptureService::class.java).apply {
+                        action = LiveCaptureService.ACTION_SYNC_NOW
                     })
                 }
             }
@@ -543,9 +543,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-        if (LiveAnalyzerService.isRunning()) {
-            startService(Intent(this, LiveAnalyzerService::class.java).apply {
-                action = LiveAnalyzerService.ACTION_STOP
+        if (LiveCaptureService.isRunning()) {
+            startService(Intent(this, LiveCaptureService::class.java).apply {
+                action = LiveCaptureService.ACTION_STOP
             })
             return
         }
@@ -588,10 +588,10 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         if (requestCode == REQ_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
             if (!Settings.canDrawOverlays(this)) return
-            val svc = Intent(this, LiveAnalyzerService::class.java).apply {
-                action = LiveAnalyzerService.ACTION_START_PROJECTION
-                putExtra(LiveAnalyzerService.EXTRA_RESULT_CODE, resultCode)
-                putExtra(LiveAnalyzerService.EXTRA_RESULT_DATA, data)
+            val svc = Intent(this, LiveCaptureService::class.java).apply {
+                action = LiveCaptureService.ACTION_START_PROJECTION
+                putExtra(LiveCaptureService.EXTRA_RESULT_CODE, resultCode)
+                putExtra(LiveCaptureService.EXTRA_RESULT_DATA, data)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(svc)
