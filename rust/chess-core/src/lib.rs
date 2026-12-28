@@ -5347,36 +5347,24 @@ pub mod live {
             )
         }
         
-        fn erase_overlay_mask_from_squares(
-            squares: &mut [Image],
-            arrows: &[Arrow],
-            orientation_black: bool,
-            original: &mut Vec<u8>,
+        fn build_overlay_mask(
+            arrows: &[Arrow], orientation_black: bool
+        ) -> Option<Vec<u8>> {
+            let from: Vec<i32> = arrows.iter().map(|a| a.from as i32).collect();
+            let to: Vec<i32> = arrows.iter().map(|a| a.to as i32).collect();
+            let categories: Vec<i32> = arrows.iter().map(|a| (a.category.min(3)) as i32).collect();
+            let promotions: Vec<u8> = arrows.iter().map(|a| a.promotion).collect();
+            crate::build_overlay_arrow_mask_rust(
+                384, &from, &to, &categories, &promotions, orientation_black
+            )
+        }
+
+        fn apply_overlay_mask_to_squares(
+            squares: &mut [Image], mask: &[u8], original: &mut Vec<u8>
         ) {
-            if arrows.is_empty() || squares.len() != 64 { return; }
-            // Reuse the exact same Rust painter geometry as the overlay capture-mask path.
-            // The recognition images are grayscale, and marked arrow pixels are inpainted
-            // from nearby unmarked pixels before the CNN sees the 64 squares.
-            static OVERLAY_MASK_CACHE: OnceLock<Mutex<Option<(Vec<Arrow>, bool, Vec<u8>)>>> =
-                OnceLock::new();
-            let cache = OVERLAY_MASK_CACHE.get_or_init(|| Mutex::new(None));
-            let mut cached = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let refresh = cached.as_ref().map_or(true, |(old_arrows, old_orientation, _)| {
-                *old_orientation != orientation_black || old_arrows.as_slice() != arrows
-            });
-            if refresh {
-                let from: Vec<i32> = arrows.iter().map(|a| a.from as i32).collect();
-                let to: Vec<i32> = arrows.iter().map(|a| a.to as i32).collect();
-                let categories: Vec<i32> = arrows.iter().map(|a| (a.category.min(3)) as i32).collect();
-                let promotions: Vec<u8> = arrows.iter().map(|a| a.promotion).collect();
-                let Some(mask) = crate::build_overlay_arrow_mask_rust(
-                    384, &from, &to, &categories, &promotions, orientation_black
-                ) else { return; };
-                *cached = Some((arrows.to_vec(), orientation_black, mask));
-            }
-            let Some((_, _, mask)) = cached.as_ref() else { return; };
             const BOARD: usize = 384;
             const CELL: usize = 48;
+            if mask.len() != BOARD * BOARD || squares.len() != 64 { return; }
             for square_index in 0..64 {
                 let image = &mut squares[square_index];
                 if image.channels != 1 || image.width == 0 || image.height == 0 { continue; }
@@ -5405,8 +5393,6 @@ pub mod live {
                         if mask[my * BOARD + mx] == 0 { continue; }
                         let mut sum = 0u32;
                         let mut count = 0u32;
-                        // Average closest unmasked samples around the overlay stroke. This removes
-                        // compositor-painted arrows without erasing the underlying piece silhouette.
                         for radius in 1..=4isize {
                             for (dx, dy) in [
                                 (-radius, 0), (radius, 0), (0, -radius), (0, radius),
@@ -5432,6 +5418,35 @@ pub mod live {
                 }
             }
         }
+
+        fn erase_overlay_mask_from_squares(
+            squares: &mut [Image],
+            arrows: &[Arrow],
+            orientation_black: bool,
+            original: &mut Vec<u8>,
+        ) {
+            if arrows.is_empty() || squares.len() != 64 { return; }
+            static OVERLAY_MASK_CACHE: OnceLock<Mutex<Option<(Vec<Arrow>, bool, Vec<u8>)>>> =
+                OnceLock::new();
+            let cache = OVERLAY_MASK_CACHE.get_or_init(|| Mutex::new(None));
+            if let Ok(mut cached) = cache.try_lock() {
+                let refresh = cached.as_ref().map_or(true, |(old_arrows, old_orientation, _)| {
+                    *old_orientation != orientation_black || old_arrows.as_slice() != arrows
+                });
+                if refresh {
+                    let Some(mask) = build_overlay_mask(arrows, orientation_black) else { return; };
+                    *cached = Some((arrows.to_vec(), orientation_black, mask));
+                }
+                if let Some((_, _, mask)) = cached.as_ref() {
+                    apply_overlay_mask_to_squares(squares, mask, original);
+                }
+                return;
+            }
+            // Cache contention must not skip overlay removal or delay recognition.
+            if let Some(mask) = build_overlay_mask(arrows, orientation_black) {
+                apply_overlay_mask_to_squares(squares, &mask, original);
+            }
+        }
         
         pub fn scan_frame(
             argb: &[i32],
@@ -5441,11 +5456,19 @@ pub mod live {
             overlay_orientation_black: bool,
         ) -> Result<VisionObservation, &'static str> {
             static LEGACY_WORKSPACE: OnceLock<Mutex<VisionWorkspace>> = OnceLock::new();
-            let mut workspace = LEGACY_WORKSPACE.get_or_init(|| Mutex::new(VisionWorkspace::default()))
-                .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            scan_frame_with_workspace(
-                argb, width, height, overlay_arrows, overlay_orientation_black, &mut workspace
-            )
+            let workspace_lock = LEGACY_WORKSPACE.get_or_init(|| Mutex::new(VisionWorkspace::default()));
+            if let Ok(mut workspace) = workspace_lock.try_lock() {
+                scan_frame_with_workspace(
+                    argb, width, height, overlay_arrows, overlay_orientation_black, &mut workspace
+                )
+            } else {
+                // A busy reusable workspace is an optimization miss, not a reason to
+                // stall the live recognition path. Use an isolated one-shot workspace.
+                let mut fallback = VisionWorkspace::default();
+                scan_frame_with_workspace(
+                    argb, width, height, overlay_arrows, overlay_orientation_black, &mut fallback
+                )
+            }
         }
 
         pub(super) fn scan_frame_with_workspace(
@@ -11208,12 +11231,20 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateB
     static FRAME_BUFFER: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
     let frame_lock = FRAME_BUFFER.get_or_init(|| Mutex::new(Vec::new()));
     let result = if expected.saturating_mul(std::mem::size_of::<i32>()) <= MAX_REUSED_LOCATOR_BYTES {
-        let mut raw = frame_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        raw.resize(expected, 0);
-        if env.get_int_array_region(&pixels, 0, &mut raw[..expected]).is_err() {
-            return std::ptr::null_mut();
+        if let Ok(mut raw) = frame_lock.try_lock() {
+            raw.resize(expected, 0);
+            if env.get_int_array_region(&pixels, 0, &mut raw[..expected]).is_err() {
+                return std::ptr::null_mut();
+            }
+            locate_board_tracked_rust(&raw[..expected], w, h)
+        } else {
+            // Bypass the reusable frame buffer immediately when it is busy.
+            let mut raw = vec![0i32; expected];
+            if env.get_int_array_region(&pixels, 0, &mut raw).is_err() {
+                return std::ptr::null_mut();
+            }
+            locate_board_tracked_rust(&raw, w, h)
         }
-        locate_board_tracked_rust(&raw[..expected], w, h)
     } else {
         let mut raw = vec![0i32; expected];
         if env.get_int_array_region(&pixels, 0, &mut raw).is_err() {
