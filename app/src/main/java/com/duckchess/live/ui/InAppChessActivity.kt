@@ -1478,7 +1478,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             return
         }
         if (result.stale) return
-        handleDuckIdlerMode(result.duckIdlerMode, boardDetected = result.status != "DUCKIDLER_IDLE")
 
         val norm = if (result.size > 0) {
             NormalizedRect(
@@ -1495,6 +1494,20 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 needsFollowUpCheck = true
                 return
             }
+
+            // An accepted, non-terminal board position is authoritative evidence that
+            // play is active. Wake DuckIdler before scheduling Stockfish; otherwise an
+            // idle mode carried by this same frame can suspend the engine and then make
+            // runEngineForCurrentPosition() reject the replacement search.
+            if (!parsed.isGameOver()) {
+                handleDuckIdlerMode("ACTIVE", boardDetected = true)
+            } else {
+                handleDuckIdlerMode(
+                    result.duckIdlerMode,
+                    boardDetected = result.status != "DUCKIDLER_IDLE"
+                )
+            }
+
             // A confirmed board transition invalidates every arrow from the previous
             // position immediately. Do not leave the opponent's old suggestion visible
             // while the next live Stockfish search is being scheduled.
@@ -1526,6 +1539,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             runEngineForCurrentPosition()
             return
         }
+
+        // Only non-accepted frames may drive an idle transition. Accepted positions
+        // are handled above, after their FEN has been validated.
+        handleDuckIdlerMode(
+            result.duckIdlerMode,
+            boardDetected = result.status != "DUCKIDLER_IDLE"
+        )
 
         if (norm != null) {
             detectedNormRect = norm
