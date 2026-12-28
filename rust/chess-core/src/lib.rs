@@ -11698,6 +11698,17 @@ fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
     current.apply_uci(&movement).map(|_|movement)
 }
 
+fn is_valid_chess_position(board:&str,white_to_move:bool)->bool {
+    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p|b".PNBRQKpnbrqk".contains(&p)) {return false;}
+    let mut cells=[b'.';64];cells.copy_from_slice(board.as_bytes());
+    if cells.iter().filter(|p|**p==b'K').count()!=1 || cells.iter().filter(|p|**p==b'k').count()!=1 {return false;}
+    if cells.iter().filter(|p|**p==b'P').count()>8 || cells.iter().filter(|p|**p==b'p').count()>8 {return false;}
+    if cells[..8].iter().chain(cells[56..].iter()).any(|p|*p==b'P'||*p==b'p') {return false;}
+    let opponent_king=if white_to_move {b'k'} else {b'K'};
+    let Some(square)=cells.iter().position(|p|*p==opponent_king) else{return false;};
+    crate::attack_map(&cells,white_to_move)&(1u64<<square)==0
+}
+
 fn format_fen_from_board(board:&str,white:bool,castling:i32,ep_square:i32,halfmove:i32,fullmove:i32)->Option<String> {
     if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p|b".PNBRQKpnbrqk".contains(&p)) {return None;}
     let mut cells=[b'.';64];
@@ -11890,6 +11901,14 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePreferr
     let lines:String=match env.get_string(&lines){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
     let Some(movement)=preferred_opening_move(&fen,&lines) else { return std::ptr::null_mut(); };
     env.new_string(movement).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsValidPosition(
+    mut env:JNIEnv<'_>,_class:JClass,board:JString,white:jboolean
+)->jboolean {
+    let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return JNI_FALSE};
+    if is_valid_chess_position(&board,white==JNI_TRUE) {JNI_TRUE} else {JNI_FALSE}
 }
 
 #[no_mangle]
