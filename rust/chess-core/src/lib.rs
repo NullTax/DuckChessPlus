@@ -11199,6 +11199,79 @@ fn apply_position_move(
     let next_full=if white{clamped_full}else{clamped_full.saturating_add(1).min(10000)};
     Some((next,!white,next_castle,next_ep,next_half,next_full))
 }
+fn parse_fen_compatible_rust(fen: &str) -> Option<([u8;64],bool,i32,i32,i32,i32)> {
+    if fen.len() > 256 { return None; }
+    let trimmed=fen.trim();
+    if trimmed.is_empty() { return None; }
+    let parts:Vec<&str>=trimmed.split_whitespace().collect();
+    let placement=*parts.first()?;
+    let rows:Vec<&str>=placement.split('/').collect();
+    if rows.len()!=8 { return None; }
+    let mut board=[b'.';64];
+    for (fen_row,row) in rows.iter().enumerate() {
+        let mut file=0usize;
+        for ch in row.bytes() {
+            if (b'1'..=b'8').contains(&ch) {
+                file+= (ch-b'0') as usize;
+                if file>8 { return None; }
+            } else if b"PNBRQKpnbrqk".contains(&ch) {
+                if file>=8 { return None; }
+                board[(7-fen_row)*8+file]=ch;
+                file+=1;
+            } else { return None; }
+        }
+        if file!=8 { return None; }
+    }
+    let white=parts.get(1).map_or(true,|v|*v!="b");
+    let mut castle=0;
+    if let Some(rights)=parts.get(2) { for c in rights.chars() {
+        match c {'K'=>castle|=1,'Q'=>castle|=2,'k'=>castle|=4,'q'=>castle|=8,_=>{}}
+    }}
+    let raw_ep=parts.get(3).filter(|v|**v!="-").and_then(|v|parse_square(v)).unwrap_or(-1);
+    let ep=if (white && (40..=47).contains(&raw_ep)) || (!white && (16..=23).contains(&raw_ep)) {raw_ep} else {-1};
+    let half=parts.get(4).and_then(|v|v.parse::<i32>().ok()).unwrap_or(0).clamp(0,1000);
+    let full=parts.get(5).and_then(|v|v.parse::<i32>().ok()).unwrap_or(1).clamp(1,10000);
+    Some((board,white,castle,ep,half,full))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeParseFen(
+    mut env:JNIEnv<'_>,_class:JClass,fen:JString
+)->jni::sys::jlongArray {
+    let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let Some((board,white,castle,ep,half,full))=parse_fen_compatible_rust(&fen) else {return std::ptr::null_mut();};
+    let mut values=Vec::<jlong>::with_capacity(69);
+    values.extend(board.iter().map(|p|*p as jlong));
+    values.push(if white {1}else{0}); values.push(castle as jlong);
+    values.push(ep as jlong); values.push(half as jlong); values.push(full as jlong);
+    let out=match env.new_long_array(69){Ok(a)=>a,Err(_)=>return std::ptr::null_mut()};
+    if env.set_long_array_region(&out,0,&values).is_err(){return std::ptr::null_mut();}
+    out.into_raw()
+}
+
+#[cfg(test)]
+mod compatible_fen_parser_tests {
+    use super::*;
+    #[test]
+    fn parses_standard_and_partial_fen_like_kotlin() {
+        let (board,white,castle,ep,half,full)=parse_fen_compatible_rust(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        ).unwrap();
+        assert_eq!(board[4],b'K'); assert!(white); assert_eq!(castle,15);
+        assert_eq!(ep,-1); assert_eq!(half,0); assert_eq!(full,1);
+        let (_,white,castle,ep,half,full)=parse_fen_compatible_rust(
+            "8/8/8/8/8/8/8/8 b Kxq e3 invalid 0"
+        ).unwrap();
+        assert!(!white); assert_eq!(castle,8); assert_eq!(ep,20);
+        assert_eq!(half,0); assert_eq!(full,1);
+    }
+    #[test]
+    fn rejects_invalid_rank_width_and_piece_tokens() {
+        assert!(parse_fen_compatible_rust("9/8/8/8/8/8/8/8").is_none());
+        assert!(parse_fen_compatible_rust("8/8/8/8/8/8/8/7X").is_none());
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeApplyMove(
     mut env:JNIEnv<'_>,_class:JClass,board:JString,white:jboolean,castling:jint,ep_square:jint,
