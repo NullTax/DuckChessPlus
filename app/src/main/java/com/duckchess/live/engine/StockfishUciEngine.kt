@@ -362,10 +362,18 @@ class StockfishUciEngine(private val context: Context) {
      */
     fun warmUpNativeAsync() {
         val settings = SettingsStore.get(context).settings
-        if (NativeEngineSelectionPolicy.selectedMode(settings.engineMode) != "full") return
+        val selectedMode = NativeEngineSelectionPolicy.selectedMode(settings.engineMode)
+        if (selectedMode != "full") return
+        val selectedEngineKey = selectedMode + ":" + settings.nativeEngineVersion +
+            when (settings.thinkingLevel) {
+                "maximum" -> ":maximum"
+                "ultra" -> ":ultra"
+                else -> ""
+            }
         try {
             executor.execute {
                 if (nativeProcessHandle != null || nativeFailed) return@execute
+                activeEngineMode = selectedEngineKey
                 if (ensureNativeStartedOnce(settings.nativeEngineVersion)) {
                     activeBackendStatus = "Stockfish 19 Native · Ready"
                     Log.i("DuckChessEngine", "native_warmup_ready version=${settings.nativeEngineVersion}")
