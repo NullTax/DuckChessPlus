@@ -738,4 +738,8 @@ object OpeningBook {
         }
         return false
     }
+
+    internal fun allWhiteLines(): Map<String, List<List<String>>> = whiteLines
+
+    internal fun allBlackLines(): Map<String, List<List<String>>> = blackLines
 }
