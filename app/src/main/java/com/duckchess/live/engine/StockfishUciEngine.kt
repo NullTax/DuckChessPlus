@@ -329,7 +329,7 @@ class StockfishUciEngine(private val context: Context) {
     /** Stops both UCI backends for DuckIdler without shutting down the reusable worker. */
     fun suspendForDuckIdler() {
         synchronized(nativeRecoveryLock) {
-            generation.incrementAndGet()
+            invalidateCurrentRequest()
             latestAsyncRequest = null
             nativeRecoveryFuture?.cancel(false)
             nativeRecoveryFuture = null
@@ -481,7 +481,7 @@ class StockfishUciEngine(private val context: Context) {
                 clearNativeFailureState()
                 return snapshot
             } catch (e: Exception) {
-                if (reqGen != generation.get()) {
+                if (!isCurrentRequest(reqGen)) {
                     activeBackendStatus = "Native search superseded"
                     destroyProcess()
                     return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
@@ -498,7 +498,7 @@ class StockfishUciEngine(private val context: Context) {
                         clearNativeFailureState()
                         return snapshot
                     } catch (e: Exception) {
-                        if (reqGen != generation.get()) {
+                        if (!isCurrentRequest(reqGen)) {
                             activeBackendStatus = "Native search superseded"
                             destroyProcess()
                             return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
@@ -549,7 +549,7 @@ class StockfishUciEngine(private val context: Context) {
 
         val wasReady = wasmEngine.isReady
         if (wasReady || wasmEngine.ensureStarted()) {
-            if (reqGen != generation.get()) {
+            if (!isCurrentRequest(reqGen)) {
                 return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
             }
             if (!wasReady) {
@@ -847,7 +847,7 @@ class StockfishUciEngine(private val context: Context) {
         try {
             // A newer board may supersede this request between executor dispatch and
             // native search entry. End the native search lease without issuing stale go.
-            if (reqGen != generation.get()) {
+            if (!isCurrentRequest(reqGen)) {
                 Log.i("DuckChessEngine", "native_search_skipped_superseded generation=${reqGen}")
                 return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
             }
@@ -902,7 +902,7 @@ class StockfishUciEngine(private val context: Context) {
             val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
                 baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
             } else baseSnapshot
-            if (reqGen == generation.get() && snapshot.bestMove != null) {
+            if (isCurrentRequest(reqGen) && snapshot.bestMove != null) {
                 putCachedAnalysis(cacheKey, snapshot)
             }
             return snapshot
@@ -1005,7 +1005,7 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
             pendingWasmBestMoves++
             wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
             // Mirror the native stop-before-go guard for the WASM engine path.
-            if (reqGen != generation.get()) {
+            if (!isCurrentRequest(reqGen)) {
                 wasmEngine.sendCommand("stop")
                 sentStop = true
                 stopRequestedAtMs = System.currentTimeMillis()
@@ -1021,7 +1021,7 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
             var lastUpdateAt = 0L
             var lastEngineActivityAt = System.currentTimeMillis()
             while (continuous || System.currentTimeMillis() < timeoutAt) {
-                if (!sentStop && reqGen != generation.get()) {
+                if (!sentStop && !isCurrentRequest(reqGen)) {
                     wasmEngine.sendCommand("stop")
                     sentStop = true
                     stopRequestedAtMs = System.currentTimeMillis()
@@ -1051,7 +1051,7 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
                                 if (parsed != null) {
                                     pvMap[parsed.rank] = parsed
                                     val now = System.currentTimeMillis()
-                                    if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
+                                    if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && isCurrentRequest(reqGen)) {
                                         lastUpdateAt = now
                                         onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
                                     }
@@ -1079,7 +1079,7 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
             val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
                 baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
             } else baseSnapshot
-            if (!sentStop && gotBestMove && reqGen == generation.get() && snapshot.bestMove != null) {
+            if (!sentStop && gotBestMove && isCurrentRequest(reqGen) && snapshot.bestMove != null) {
                 putCachedAnalysis(cacheKey, snapshot)
             }
             return snapshot
