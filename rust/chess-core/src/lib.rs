@@ -11702,7 +11702,6 @@ fn is_valid_chess_position(board:&str,white_to_move:bool)->bool {
     if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p|b".PNBRQKpnbrqk".contains(&p)) {return false;}
     let mut cells=[b'.';64];cells.copy_from_slice(board.as_bytes());
     if cells.iter().filter(|p|**p==b'K').count()!=1 || cells.iter().filter(|p|**p==b'k').count()!=1 {return false;}
-    if cells.iter().filter(|p|**p==b'P').count()>8 || cells.iter().filter(|p|**p==b'p').count()>8 {return false;}
     if cells[..8].iter().chain(cells[56..].iter()).any(|p|*p==b'P'||*p==b'p') {return false;}
     let opponent_king=if white_to_move {b'k'} else {b'K'};
     let Some(square)=cells.iter().position(|p|*p==opponent_king) else{return false;};
