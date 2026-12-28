@@ -593,6 +593,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             go_sent.store(false, Ordering::Release);
             stop_requested.store(false, Ordering::Release);
             stop_sent.store(false, Ordering::Release);
+            terminate_entry(&entry);
             return fail(&mut env, "Native Stockfish did not acknowledge stop within 2500ms".to_owned());
         }
         let wait = if continuous == JNI_TRUE {
