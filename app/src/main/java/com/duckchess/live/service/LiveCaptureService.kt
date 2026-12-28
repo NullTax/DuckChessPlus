@@ -515,12 +515,13 @@ class LiveCaptureService : Service(), SettingsListener {
     }
 
     private fun handleDuckIdlerMode(mode: String, boardDetected: Boolean = true) {
-        val idle = mode != "ACTIVE"
+        val transition = NativeLivePipeline.duckIdlerTransition(duckIdlerIdle, mode, boardDetected) ?: return
+        val idle = transition[0] == 1
+        val enteringIdle = transition[1] == 1
+        val checkmateIdle = transition[2] == 1
         duckIdlerProbeIdle = idle
         if (idle) {
-            val enteringIdle = !duckIdlerIdle
             duckIdlerIdle = true
-            val checkmateIdle = mode == "CHECKMATE_IDLE" && boardDetected
             if (enteringIdle || !boardDetected) {
                 syncPending = false
                 manualSyncPending = false
