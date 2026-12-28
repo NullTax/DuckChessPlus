@@ -106,6 +106,8 @@ class LiveCaptureService : Service(), SettingsListener {
     private var captureHandler: Handler? = null
     private var analysisThread: HandlerThread? = null
     private var analysisHandler: Handler? = null
+    private var engineDispatchThread: HandlerThread? = null
+    private var engineDispatchHandler: Handler? = null
     private var windowManager: WindowManager? = null
     private var displayManager: DisplayManager? = null
     private var boardOverlayView: BoardOverlayView? = null
@@ -155,6 +157,8 @@ class LiveCaptureService : Service(), SettingsListener {
         stockfish = StockfishUciEngine(this)
         analysisThread = HandlerThread("duckchess-rust-live-analysis").apply { start() }
         analysisHandler = Handler(analysisThread!!.looper)
+        engineDispatchThread = HandlerThread("duckchess-engine-dispatch").apply { start() }
+        engineDispatchHandler = Handler(engineDispatchThread!!.looper)
         windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
         displayManager = getSystemService(DISPLAY_SERVICE) as? DisplayManager
         createOverlayWindows()
@@ -993,12 +997,18 @@ class LiveCaptureService : Service(), SettingsListener {
         boardGeneration: Long,
         boardAcceptedAtElapsedMs: Long = 0L
     ) {
-        // Called from the live-analysis worker immediately after Rust accepts a board.
-        // Avoid an extra HandlerThread hop; StockfishUciEngine owns its own serialized
-        // worker and queues the request without blocking frame recognition.
+        val handler = engineDispatchHandler ?: return
         if (!alive || duckIdlerIdle || currentBoardGeneration != boardGeneration ||
             currentFen != fen || fen.isBlank() || boardGeneration <= 0L) return
-        dispatchEngineForCurrentPosition(fen, boardGeneration, boardAcceptedAtElapsedMs)
+        handler.removeCallbacksAndMessages(null)
+        // Prioritize the newest accepted board while keeping Rust scheduling/history
+        // preparation off the vision consumer thread.
+        handler.postAtFrontOfQueue {
+            if (alive && !duckIdlerIdle && currentBoardGeneration == boardGeneration &&
+                currentFen == fen) {
+                dispatchEngineForCurrentPosition(fen, boardGeneration, boardAcceptedAtElapsedMs)
+            }
+        }
     }
 
     private fun dispatchEngineForCurrentPosition(
@@ -1330,9 +1340,17 @@ class LiveCaptureService : Service(), SettingsListener {
         }
     }
 
+    private fun stopEngineDispatchWorker() {
+        engineDispatchHandler?.removeCallbacksAndMessages(null)
+        engineDispatchHandler = null
+        engineDispatchThread?.quitSafely()
+        engineDispatchThread = null
+    }
+
     private fun stopFullService(message: String) {
         if (!alive) return
         alive = false
+        stopEngineDispatchWorker()
         stopCaptureOnly()
         scheduleAnalysisTeardown()
         if (receiverRegistered) {
