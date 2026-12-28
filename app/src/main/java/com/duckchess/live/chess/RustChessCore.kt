@@ -892,6 +892,15 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun isValidPosition(board: CharArray, whiteToMove: Boolean): Boolean? {
+        if (!available || board.size != 64) return null
+        return try {
+            nativeIsValidPosition(board.concatToString(), whiteToMove)
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun formatFen(
         board: CharArray,
         whiteToMove: Boolean,
@@ -1332,6 +1341,9 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativePreferredOpeningMove(fen: String, lines: String): String
+
+    @JvmStatic
+    private external fun nativeIsValidPosition(board: String, whiteToMove: Boolean): Boolean
 
     @JvmStatic
     private external fun nativeFormatFen(
