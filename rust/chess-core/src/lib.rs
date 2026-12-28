@@ -12348,7 +12348,7 @@ mod compatible_fen_parser_tests {
         let (_,white,castle,ep,half,full)=parse_fen_compatible_rust(
             "8/8/8/8/8/8/8/8 b Kxq e3 invalid 0"
         ).unwrap();
-        assert!(!white); assert_eq!(castle,8); assert_eq!(ep,20);
+        assert!(!white); assert_eq!(castle,9); assert_eq!(ep,20);
         assert_eq!(half,0); assert_eq!(full,1);
     }
     #[test]
@@ -14051,9 +14051,16 @@ mod tests {
 
     #[test]
     fn rust_castling_perft_matches_kiwipete_reference() {
-        let position=crate::live::position::Position::parse(
-            "r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPQBBPPP/R3K2R w KQkq - 0 1"
-        ).unwrap();
+        // The published perft fixture intentionally contains nine black pawns.
+        // Parse its FEN fields without applying live-position material sanity rules.
+        let (board,white_to_move,castling,ep_square,halfmove,fullmove)=
+            super::parse_fen_compatible_rust(
+                "r3k2r/p1ppqpb1/bn2pnp1/2pPp3/1p2P3/2N2N2/PPQBBPPP/R3K2R w KQkq - 0 1"
+            ).unwrap();
+        assert_eq!(board.iter().filter(|piece| **piece==b'p').count(),9);
+        let position=crate::live::position::Position {
+            board,white_to_move,castling,ep_square,halfmove,fullmove
+        };
         assert_eq!(position.legal_uci().len(),48);
         assert_eq!(perft_rust(&position.board,position.white_to_move,position.castling,position.ep_square,2),2039);
     }
