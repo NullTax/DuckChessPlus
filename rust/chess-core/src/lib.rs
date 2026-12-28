@@ -1253,7 +1253,6 @@ pub mod live {
         mod stockfish_request_tests {
             use super::*;
             #[test]
-            #[test]
             fn rust_visible_suggestion_count_keeps_maximum_and_ultra_single_arrow() {
                 assert_eq!(visible_suggestion_count("maximum",6),1);
                 assert_eq!(visible_suggestion_count("ultra",4),1);
@@ -1262,6 +1261,7 @@ pub mod live {
                 assert_eq!(visible_suggestion_count("balanced",99),6);
             }
 
+            #[test]
             fn rust_request_generation_rejects_superseded_and_invalidated_searches() {
                 let session=987_654_321;
                 let first=begin_stockfish_request(session,"fen-one",0).unwrap();
@@ -11874,7 +11874,6 @@ fn classify_user_move_ownership(previous_fen:&str,moves:&str,player_side:&str,or
 mod live_user_move_ownership_tests {
     use super::*;
     #[test]
-    #[test]
     fn rust_accepted_position_status_preserves_turn_and_thinking_level_rules() {
         assert_eq!(accepted_position_status(true,true,"balanced"),"Analyzing");
         assert_eq!(accepted_position_status(true,true,"ultra"),"Live search");
@@ -11882,6 +11881,7 @@ mod live_user_move_ownership_tests {
         assert_eq!(accepted_position_status(false,true,"fast"),"Opponent's turn · Monitoring");
     }
 
+    #[test]
     fn rust_classifies_player_moves_for_manual_and_auto_sides() {
         let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","white","white",false),Some((true,0)));
@@ -11968,7 +11968,6 @@ mod opening_lookup_tests {
     }
 
     #[test]
-    #[test]
     fn rust_opening_classification_preserves_alien_sacrifice_labels() {
         let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         let position=crate::live::position::Position::parse(start).unwrap();
@@ -11984,6 +11983,7 @@ mod opening_lookup_tests {
             (true,"Alien Gambit · Forced Knight Sacrifice!!".to_owned()));
     }
 
+    #[test]
     fn alien_gambit_rust_guidance_launches_and_forces_the_knight_sacrifice() {
         let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         let mut position=crate::live::position::Position::parse(start).unwrap();
@@ -11999,7 +11999,6 @@ mod opening_lookup_tests {
         assert!(sacrifice.1);
     }
 
-    #[test]
     #[test]
     fn rust_san_formats_basic_moves_and_checkmate() {
         let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -12028,6 +12027,7 @@ mod opening_lookup_tests {
         }
     }
 
+    #[test]
     fn rust_catalogue_preserves_every_white_and_black_opening_line_as_legal() {
         let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         let white_keys=["italian","ruy_lopez","queens_gambit","london","english","vienna","scotch","kings_gambit","evans_gambit","four_knights","ponziani","alapin","smith_morra","grand_prix","catalan","jobava_london","trompowsky","reti","kia","nimzo_larsen","colle_system","alien_gambit","bongcloud","dog_gambit"];
@@ -12204,7 +12204,6 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
 mod position_key_tests {
     use super::*;
     #[test]
-    #[test]
     fn rust_fen_formatter_preserves_position_metadata() {
         let board="RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
         assert_eq!(format_fen_from_board(board,true,15,-1,0,1).as_deref(),
@@ -12214,6 +12213,7 @@ mod position_key_tests {
         assert!(format_fen_from_board("invalid",true,0,-1,0,1).is_none());
     }
 
+    #[test]
     fn position_key_uses_board_and_side_only() {
         let board="RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
         assert_eq!(position_key_from_board(board,true).as_deref(),
