@@ -307,7 +307,7 @@ fn read_process_line(
 // Do not tear down a child while another JNI call is consuming its UCI stream.
 fn stop_and_terminate_entry(entry: &Arc<Mutex<NativeProcess>>) {
     let search_lock = match entry.lock() {
-        Ok(process) => {
+        Ok(mut process) => {
             process.closing.store(true, Ordering::Release);
             if process.go_sent.load(Ordering::Acquire) {
                 if process.stdin.write_all(b"stop\n").is_ok() {
