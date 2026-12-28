@@ -384,6 +384,13 @@ internal object NativeLivePipeline {
 
     fun invalidateEngine(id: Long) { if (loaded && id > 0) nativeInvalidateEngine(id) }
 
+    fun completeEngineRequest(id: Long, request: Long, generation: Long, fen: String): Boolean {
+        if (!loaded || id <= 0L || request <= 0L || generation <= 0L || fen.isBlank()) return false
+        return try { nativeCompleteEngineRequest(id, request, generation, fen) }
+        catch (_: UnsatisfiedLinkError) { false }
+        catch (_: SecurityException) { false }
+    }
+
     fun enterDuckIdlerCheckmate(id: Long, requestGeneration: Long, boardGeneration: Long, fen: String): Boolean {
         if (!loaded || id <= 0L || requestGeneration <= 0L || boardGeneration <= 0L || fen.isBlank()) return false
         return try { nativeEnterDuckIdlerCheckmate(id, requestGeneration, boardGeneration, fen) }
@@ -548,6 +555,9 @@ internal object NativeLivePipeline {
         id: Long, request: Long, generation: Long, fen: String
     ): Boolean
     @JvmStatic private external fun nativeInvalidateEngine(id: Long)
+    @JvmStatic private external fun nativeCompleteEngineRequest(
+        id: Long, request: Long, generation: Long, fen: String
+    ): Boolean
     @JvmStatic private external fun nativeEnterDuckIdlerCheckmate(
         id: Long, requestGeneration: Long, boardGeneration: Long, fen: String
     ): Boolean
