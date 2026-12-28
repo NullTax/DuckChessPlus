@@ -18,13 +18,8 @@ import com.duckchess.live.model.EvalType
 import com.duckchess.live.model.MoveSuggestion
 import com.duckchess.live.service.NativeLivePipeline
 import com.duckchess.live.storage.ChessPlusStorage
-import java.io.BufferedReader
-import java.io.BufferedWriter
 import java.io.File
 import java.io.IOException
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.nio.charset.StandardCharsets
 import java.util.LinkedHashMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
@@ -136,16 +131,9 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private val processLock = Any()
-    private val writeLock = Any()
 
     @Volatile
-    private var process: Process? = null
-
-    @Volatile
-    private var reader: BufferedReader? = null
-
-    @Volatile
-    private var writer: BufferedWriter? = null
+    private var nativeProcessHandle: Long? = null
 
     @Volatile private var nativeFailed = false
     @Volatile private var nativeFailureStreak = 0
@@ -191,7 +179,9 @@ class StockfishUciEngine(private val context: Context) {
             .put("last_native_eval_file", activeNativeEvalFile)
             .put("last_native_eval_file_small", activeNativeEvalFileSmall)
             .put("native_engine_version_selection", settings.nativeEngineVersion)
-            .put("native_process_alive", synchronized(processLock) { process?.isAlive == true })
+            .put("native_process_alive", synchronized(processLock) {
+                nativeProcessHandle?.let(NativeStockfishTransport::isAlive) == true
+            })
             .put("device_total_ram_mb", (memory.totalMem / (1024L * 1024L)).coerceAtLeast(0L))
             .put("device_available_ram_mb", (memory.availMem / (1024L * 1024L)).coerceAtLeast(0L))
             .put("device_low_memory", memory.lowMemory || activityManager?.isLowRamDevice == true)
@@ -353,9 +343,9 @@ class StockfishUciEngine(private val context: Context) {
                 nativeStopRequestedAtElapsedMs = SystemClock.elapsedRealtime()
                 val sent = sendCommand("stop")
                 Log.i("DuckChessEngine", "native_stop_requested generation=${searchGeneration} sent=${sent} pendingBestmoves=${pendingNativeBestMoves}")
-                val activeProc = synchronized(processLock) { process }
-                if (activeProc != null) {
-                    armNativeStopAcknowledgementWatchdog(activeProc, searchGeneration)
+                val activeHandle = synchronized(processLock) { nativeProcessHandle }
+                if (activeHandle != null) {
+                    armNativeStopAcknowledgementWatchdog(activeHandle, searchGeneration)
                 }
             }
         }
@@ -727,11 +717,9 @@ class StockfishUciEngine(private val context: Context) {
     private fun ensureStarted(nativeEngineVersion: String, hashMbOverride: Int? = null): Boolean {
         lastNativeLaunchFailure = null
         val launchStartedAtMs = SystemClock.elapsedRealtime()
-        val existing = synchronized(processLock) { process }
+        val existing = synchronized(processLock) { nativeProcessHandle }
         if (existing != null) {
-            val ready = synchronized(processLock) {
-                existing.isAlive && writer != null && reader != null
-            }
+            val ready = NativeStockfishTransport.isAlive(existing)
             if (ready) {
                 val desiredProfile = resourceProfile(hashMbOverride)
                 if (configuredNativeThreads == desiredProfile.first &&
@@ -770,16 +758,13 @@ class StockfishUciEngine(private val context: Context) {
         }
         return try {
             Log.i("DuckChessEngine", "Starting native Stockfish: path=${bin.absolutePath}, bytes=${bin.length()}, sdk=${Build.VERSION.SDK_INT}, abis=${Build.SUPPORTED_ABIS.joinToString()}")
-            val pb = ProcessBuilder(bin.absolutePath)
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
-            Log.i("DuckChessEngine", "native_process_started launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()}")
-            val r = BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8))
-            val w = BufferedWriter(OutputStreamWriter(proc.outputStream, StandardCharsets.UTF_8))
+            val handle = nativeRecoverySessionId
+            if (!NativeStockfishTransport.start(handle, bin.absolutePath)) {
+                throw IOException("Rust could not start native Stockfish process: ${bin.absolutePath}")
+            }
+            Log.i("DuckChessEngine", "native_process_started_rust launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()}")
             synchronized(processLock) {
-                process = proc
-                reader = r
-                writer = w
+                nativeProcessHandle = handle
                 pendingNativeBestMoves = 0
             }
 
@@ -789,9 +774,9 @@ class StockfishUciEngine(private val context: Context) {
             var detectedEvalFile: String? = null
             var detectedEvalFileSmall: String? = null
             val uciDeadline = System.currentTimeMillis() + 5_000L
-            withNativeWatchdog(proc, uciDeadline) {
+            withNativeWatchdog(handle, uciDeadline) {
                 while (System.currentTimeMillis() < uciDeadline) {
-                    val line = readBoundedNativeLine(r, uciDeadline) ?: break
+                    val line = readBoundedNativeLine(handle, uciDeadline) ?: break
                     if (line.startsWith("id name ")) {
                         detectedEngineName = line.removePrefix("id name ").trim().take(100)
                     }
@@ -825,7 +810,7 @@ class StockfishUciEngine(private val context: Context) {
             sendCommandChecked("setoption name MultiPV value 1")
             sendCommandChecked("setoption name UCI_ShowWDL value true")
             sendCommandChecked("setoption name Ponder value false")
-            if (!awaitNativeReady(proc, r, 12_000L)) {
+            if (!awaitNativeReady(handle, 12_000L)) {
                 lastNativeLaunchFailure = "Native Stockfish initial resource allocation/isready handshake timed out from ${bin.absolutePath}"
                 Log.e("DuckChessEngine", lastNativeLaunchFailure!!)
                 destroyProcess()
@@ -857,8 +842,8 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
-    private inline fun <T> withNativeWatchdog(proc: Process, deadlineMs: Long, block: () -> T): T {
-        val guard = armNativeWatchdog(proc, deadlineMs)
+    private inline fun <T> withNativeWatchdog(handle: Long, deadlineMs: Long, block: () -> T): T {
+        val guard = armNativeWatchdog(handle, deadlineMs)
         return try {
             block()
         } finally {
@@ -866,13 +851,13 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
-    private fun armNativeWatchdog(expectedProc: Process, deadlineMs: Long): ScheduledFuture<*>? {
+    private fun armNativeWatchdog(expectedHandle: Long, deadlineMs: Long): ScheduledFuture<*>? {
         val delayMs = (deadlineMs - System.currentTimeMillis() + 50L).coerceAtLeast(1L)
         return try {
             watchdog.schedule({
-                val cur = synchronized(processLock) { process }
-                if (cur === expectedProc) {
-                    destroyProcess(expectedProc)
+                val cur = synchronized(processLock) { nativeProcessHandle }
+                if (cur == expectedHandle) {
+                    destroyProcess(expectedHandle)
                 }
             }, delayMs, TimeUnit.MILLISECONDS)
         } catch (_: RejectedExecutionException) {
@@ -880,17 +865,17 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
-    private fun armNativeStopAcknowledgementWatchdog(expectedProcess: Process, expectedSearchGeneration: Long): ScheduledFuture<*>? {
+    private fun armNativeStopAcknowledgementWatchdog(expectedHandle: Long, expectedSearchGeneration: Long): ScheduledFuture<*>? {
         nativeStopAcknowledgementFuture?.cancel(false)
         return try {
             watchdog.schedule({
-                val sameProcess = synchronized(processLock) { process === expectedProcess }
+                val sameProcess = synchronized(processLock) { nativeProcessHandle == expectedHandle }
                 if (sameProcess && NativeEngineStopPolicy.shouldRestart(
                         expectedSearchGeneration, generation.get(), pendingNativeBestMoves, nativeSearchActive
                     )
                 ) {
                     Log.w("DuckChessEngine", "Native Stockfish did not acknowledge stop within ${NativeEngineStopPolicy.ACK_TIMEOUT_MS}ms; terminating stuck process")
-                    destroyProcess(expectedProcess)
+                    destroyProcess(expectedHandle)
                 }
             }, NativeEngineStopPolicy.ACK_TIMEOUT_MS, TimeUnit.MILLISECONDS).also {
                 nativeStopAcknowledgementFuture = it
@@ -900,46 +885,14 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
-    private fun readBoundedNativeLine(r: BufferedReader, deadlineMs: Long): String? {
-        if (System.currentTimeMillis() >= deadlineMs) {
-            throw IOException("Native Stockfish read deadline exceeded")
-        }
-        val sb = StringBuilder(128)
-        var overflowed = false
-        var discarded = 0
+    private fun readBoundedNativeLine(handle: Long, deadlineMs: Long): String? {
         while (true) {
-            val ch = r.read()
-            if (ch == -1) {
-                val active = synchronized(processLock) { process }
-                val alive = active?.isAlive == true
-                val exitCode = if (active != null && !alive) {
-                    try { active.exitValue() } catch (_: IllegalThreadStateException) { null }
-                } else null
-                val state = when {
-                    exitCode != null -> "process exited with code $exitCode"
-                    alive -> "output stream closed while process still reported alive"
-                    else -> "output stream closed after process teardown"
-                }
-                throw IOException("Native Stockfish UCI $state")
-            }
-            if (ch == '\n'.code) {
-                return if (overflowed) "" else sb.toString()
-            }
-            if (ch == '\r'.code) {
-                continue
-            }
-            if (!overflowed) {
-                if (sb.length < MAX_UCI_LINE_LEN) {
-                    sb.append(ch.toChar())
-                } else {
-                    overflowed = true
-                    sb.setLength(0)
-                }
-            } else {
-                discarded++
-                if ((discarded and 0xFF) == 0 && System.currentTimeMillis() >= deadlineMs) {
-                    throw IOException("Native Stockfish oversized line deadline exceeded")
-                }
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (remainingMs <= 0L) throw IOException("Native Stockfish read deadline exceeded")
+            val line = NativeStockfishTransport.readLine(handle, remainingMs.coerceAtMost(120_000L))
+            if (line != null) return line
+            if (deadlineMs != Long.MAX_VALUE && System.currentTimeMillis() >= deadlineMs) {
+                throw IOException("Native Stockfish read deadline exceeded")
             }
         }
     }
@@ -957,19 +910,17 @@ class StockfishUciEngine(private val context: Context) {
     ): AnalysisSnapshot {
         val legalCount = pos.legalMoves().size
 
-        val (proc, r) = synchronized(processLock) {
-            val p = process ?: throw IOException("Native Stockfish process unavailable")
-            val rd = reader ?: throw IOException("Native Stockfish reader unavailable")
-            p to rd
+        val handle = synchronized(processLock) {
+            nativeProcessHandle ?: throw IOException("Native Stockfish process unavailable")
         }
         val preparationStartedAtMs = SystemClock.elapsedRealtime()
 
         if (pendingNativeBestMoves > 0) {
             val drainStartedAtMs = SystemClock.elapsedRealtime()
             val drainDeadline = System.currentTimeMillis() + 1500L
-            withNativeWatchdog(proc, drainDeadline) {
+            withNativeWatchdog(handle, drainDeadline) {
                 while (pendingNativeBestMoves > 0 && System.currentTimeMillis() < drainDeadline) {
-                    val line = readBoundedNativeLine(r, drainDeadline)
+                    val line = readBoundedNativeLine(handle, drainDeadline)
                         ?: throw IOException("Native Stockfish stream closed during drain")
                     if (line.startsWith("bestmove ")) {
                         pendingNativeBestMoves = (pendingNativeBestMoves - 1).coerceAtLeast(0)
@@ -987,7 +938,7 @@ class StockfishUciEngine(private val context: Context) {
             }
         }
 
-        if (!awaitNativeReady(proc, r, 5_000L)) {
+        if (!awaitNativeReady(handle, 5_000L)) {
             throw IOException("Native Stockfish failed isready sync")
         }
 
@@ -1037,7 +988,7 @@ class StockfishUciEngine(private val context: Context) {
                     nativeStopRequestedAtElapsedMs = SystemClock.elapsedRealtime()
                     val sent = sendCommand("stop")
                     Log.i("DuckChessEngine", "native_stop_requested generation=${reqGen} sent=${sent} phase=go_race")
-                    armNativeStopAcknowledgementWatchdog(proc, reqGen)
+                    armNativeStopAcknowledgementWatchdog(handle, reqGen)
                 }
                 sentStop = true
             }
@@ -1056,9 +1007,9 @@ class StockfishUciEngine(private val context: Context) {
 
             var lastUpdateAt = 0L
             var idleGuard = if (continuous) {
-                armNativeWatchdog(proc, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
+                armNativeWatchdog(handle, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
             } else null
-            val fixedTimeoutGuard = if (continuous) null else armNativeWatchdog(proc, timeoutAt)
+            val fixedTimeoutGuard = if (continuous) null else armNativeWatchdog(handle, timeoutAt)
             try {
                     while (continuous || System.currentTimeMillis() < timeoutAt) {
                         if (!sentStop && reqGen != generation.get()) {
@@ -1067,14 +1018,14 @@ class StockfishUciEngine(private val context: Context) {
                                 nativeStopRequestedAtElapsedMs = SystemClock.elapsedRealtime()
                                 val sent = sendCommand("stop")
                                 Log.i("DuckChessEngine", "native_stop_requested generation=${reqGen} sent=${sent} phase=search_loop")
-                                armNativeStopAcknowledgementWatchdog(proc, reqGen)
+                                armNativeStopAcknowledgementWatchdog(handle, reqGen)
                             }
                             sentStop = true
                         }
-                        val line = readBoundedNativeLine(r, timeoutAt) ?: break
+                        val line = readBoundedNativeLine(handle, timeoutAt) ?: break
                         if (continuous) {
                             idleGuard?.cancel(false)
-                            idleGuard = armNativeWatchdog(proc, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
+                            idleGuard = armNativeWatchdog(handle, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
                         }
                         if (line.startsWith("info ")) {
                             if (uciLineReportsMateZero(line)) sawMateZero = true
@@ -1139,14 +1090,14 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
-    private fun awaitNativeReady(proc: Process, r: BufferedReader, timeoutMs: Long): Boolean {
+    private fun awaitNativeReady(handle: Long, timeoutMs: Long): Boolean {
         val readyStartedAtMs = SystemClock.elapsedRealtime()
         sendCommandChecked("isready")
         val deadline = System.currentTimeMillis() + timeoutMs
-        val ready = withNativeWatchdog(proc, deadline) {
+        val ready = withNativeWatchdog(handle, deadline) {
             var ok = false
             while (System.currentTimeMillis() < deadline) {
-                val line = readBoundedNativeLine(r, deadline) ?: break
+                val line = readBoundedNativeLine(handle, deadline) ?: break
                 if (line.startsWith("bestmove ")) {
                     pendingNativeBestMoves = (pendingNativeBestMoves - 1).coerceAtLeast(0)
                 }
@@ -1497,21 +1448,11 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private fun sendCommand(cmd: String): Boolean {
-        if (cmd.isEmpty() || cmd.length > MAX_UCI_CMD_LEN || !cmd.all { it.code in 0x20..0x7E }) {
-            return false
-        }
-        return synchronized(writeLock) {
-            val w = writer ?: return@synchronized false
-            try {
-                w.write(cmd)
-                w.write('\n'.code)
-                w.flush()
-                true
-            } catch (error: Exception) {
-                Log.e("DuckChessEngine", "Failed to write UCI command ${cmd.substringBefore(' ')}", error)
-                false
-            }
-        }
+        if (cmd.isEmpty() || cmd.length > MAX_UCI_CMD_LEN || !cmd.all { it.code in 0x20..0x7E }) return false
+        val handle = synchronized(processLock) { nativeProcessHandle } ?: return false
+        val sent = NativeStockfishTransport.write(handle, cmd)
+        if (!sent) Log.e("DuckChessEngine", "Rust transport rejected UCI command ${cmd.substringBefore(' ')}")
+        return sent
     }
 
     private fun sendCommandChecked(cmd: String) {
@@ -1520,52 +1461,20 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
-    fun destroyProcess(expectedProcess: Process? = null) {
-        val proc: Process?
-        val r: BufferedReader?
-        val w: BufferedWriter?
-        synchronized(processLock) {
-            if (expectedProcess != null && process !== expectedProcess) return
-            proc = process
-            r = reader
-            w = writer
-            process = null
-            reader = null
-            writer = null
+    fun destroyProcess(expectedHandle: Long? = null) {
+        val handle = synchronized(processLock) {
+            val current = nativeProcessHandle
+            if (expectedHandle != null && current != expectedHandle) return
+            nativeProcessHandle = null
             pendingNativeBestMoves = 0
             configuredNativeThreads = -1
             configuredNativeHashMb = -1
             configuredElo = Int.MIN_VALUE
+            current
         }
         nativeStopAcknowledgementFuture?.cancel(false)
         nativeStopAcknowledgementFuture = null
-        synchronized(writeLock) {
-            try {
-                w?.write("quit\n")
-                w?.flush()
-            } catch (_: Exception) {
-            }
-            try {
-                w?.close()
-            } catch (_: Exception) {
-            }
-        }
-        try {
-            proc?.inputStream?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            r?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                proc?.destroyForcibly()
-            } else {
-                proc?.destroy()
-            }
-        } catch (_: Exception) {
-        }
+        handle?.let(NativeStockfishTransport::destroy)
     }
 
     fun shutdown() {
