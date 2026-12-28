@@ -1262,6 +1262,16 @@ pub mod live {
                     r.fen == fen && r.fen == current_fen)
             }
         
+            pub fn complete(&mut self, request_generation: u64, board_generation: u64, fen: &str) -> bool {
+                let matches = self.current.as_ref().is_some_and(|current|
+                    current.request_generation == request_generation &&
+                    current.board_generation == board_generation &&
+                    current.fen == fen
+                );
+                if matches { self.current = None; }
+                matches
+            }
+
             pub fn invalidate(&mut self) {
                 self.next_request_generation = self.next_request_generation.wrapping_add(1).max(1);
                 self.current = None;
@@ -2648,6 +2658,24 @@ pub mod live {
             if let Some(s) = session(session_id) {
                 if let Ok(mut pipeline) = s.lock() { pipeline.engine.invalidate(); }
             }
+        }
+
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeCompleteEngineRequest(
+            mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+            request_generation: jlong, board_generation: jlong, fen: JString<'_>
+        ) -> jboolean {
+            if session_id <= 0 || request_generation <= 0 || board_generation <= 0 { return JNI_FALSE; }
+            let Some(fen) = read_string(&mut env, &fen) else { return JNI_FALSE; };
+            let Some(s) = session(session_id) else { return JNI_FALSE; };
+            let Ok(mut pipeline) = s.lock() else { return JNI_FALSE; };
+            if pipeline.state.snapshot.board_generation != board_generation as u64 ||
+                pipeline.state.snapshot.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) {
+                return JNI_FALSE;
+            }
+            if pipeline.engine.complete(request_generation as u64, board_generation as u64, &fen) {
+                JNI_TRUE
+            } else { JNI_FALSE }
         }
         
         #[no_mangle]
