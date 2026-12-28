@@ -59,7 +59,7 @@
             android:theme="@style/Theme.DuckChessTranslucent" />
 
         <service
-            android:name=".service.LiveAnalyzerService"
+            android:name=".service.LiveCaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
