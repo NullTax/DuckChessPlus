@@ -60,6 +60,8 @@ internal data class NativeLiveFrameResult(
 }
 
 /** Rust schedules searches; Kotlin only dispatches the returned UCI job. */
+internal data class NativeUserMoveOwnership(val playerIsWhite: Boolean, val userMoveIndex: Int)
+
 internal data class NativeEngineDispatch(
     val requestGeneration: Long,
     val boardGeneration: Long,
@@ -105,6 +107,26 @@ internal object NativeLivePipeline {
             nativeProcessFrame(id, pixels, width, height, sequence, timestampMs, force, preferredSide)
                 ?.let(NativeLiveFrameResult::parse)
         } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun classifyUserMoves(
+        previousFen: String,
+        moves: List<String>,
+        playerSide: String,
+        orientation: String,
+        duckFusionCorrection: Boolean
+    ): NativeUserMoveOwnership? {
+        if (!loaded || previousFen.length > 160 || moves.size > 128) return null
+        return try {
+            val fields = nativeClassifyUserMoves(
+                previousFen, moves.joinToString(" "), playerSide, orientation, duckFusionCorrection
+            ).split('\n', limit = 2)
+            if (fields.size != 2 || fields[0] !in setOf("0", "1")) null
+            else NativeUserMoveOwnership(fields[0] == "1", fields[1].toIntOrNull() ?: return null)
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
           catch (_: RuntimeException) { null }
     }
@@ -434,6 +456,10 @@ internal object NativeLivePipeline {
         id: Long, pixels: IntArray, width: Int, height: Int, sequence: Long,
         timestampMs: Long, forceSync: Boolean, preferredSide: String
     ): String?
+    @JvmStatic private external fun nativeClassifyUserMoves(
+        previousFen: String, moves: String, playerSide: String, orientation: String,
+        duckFusionCorrection: Boolean
+    ): String
     @JvmStatic private external fun nativeScheduleEngine(
         id: Long, generation: Long, fen: String, thinkingLevel: String, playerSide: String,
         orientation: String, movetimeMs: Long, multipv: Int, elo: Int
