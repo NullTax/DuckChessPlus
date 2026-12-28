@@ -834,6 +834,8 @@ struct VisionPerformance {
     square_cache_fingerprint_rejects: AtomicU64,
     square_cache_exact_checks: AtomicU64,
     square_cache_geometry_invalidations: AtomicU64,
+    board_cache_lock_bypasses: AtomicU64,
+    piece_cache_lock_bypasses: AtomicU64,
     last_cache_lookup_us: AtomicU64,
     last_cnn_us: AtomicU64,
     full_recognition_scans: AtomicU64,
@@ -5316,7 +5318,7 @@ pub mod live {
         pub(super) fn cache_diagnostics() -> String {
             let perf = vision_performance();
             format!(
-                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
+                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} boardCacheBypass={} pieceCacheBypass={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
                 perf.board_track_hits.load(Ordering::Relaxed),
                 perf.board_track_full_searches.load(Ordering::Relaxed),
                 perf.square_cache_hits.load(Ordering::Relaxed),
@@ -5324,6 +5326,8 @@ pub mod live {
                 perf.square_cache_fingerprint_rejects.load(Ordering::Relaxed),
                 perf.square_cache_exact_checks.load(Ordering::Relaxed),
                 perf.square_cache_geometry_invalidations.load(Ordering::Relaxed),
+                perf.board_cache_lock_bypasses.load(Ordering::Relaxed),
+                perf.piece_cache_lock_bypasses.load(Ordering::Relaxed),
                 perf.last_cache_lookup_us.load(Ordering::Relaxed),
                 perf.last_cnn_us.load(Ordering::Relaxed),
                 perf.square_cache_evictions.load(Ordering::Relaxed),
@@ -11137,25 +11141,37 @@ fn locate_board_tracked_rust(
     let call = TRACKED_BOARD_CALLS.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
     let force_full = should_force_full_localization(call);
     let cache = TRACKED_BOARD_GEOMETRY.get_or_init(|| Mutex::new(None));
-    let mut cached = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !force_full {
-        if let Some(previous) = *cached {
-            if previous.width == width && previous.height == height &&
-                verify_cached_region_rust(
-                    pixels, width, height, previous.left, previous.top, previous.size
-                ) {
-                    vision_performance().board_track_hits.fetch_add(1, Ordering::Relaxed);
-                    return Some((previous.left, previous.top, previous.size, previous.confidence));
+    // V-Caching is strictly opportunistic: never wait for the geometry-cache mutex.
+    // A contended or poisoned cache is bypassed and the normal locator runs immediately.
+    if let Ok(mut cached) = cache.try_lock() {
+        if !force_full {
+            if let Some(previous) = *cached {
+                if previous.width == width && previous.height == height &&
+                    verify_cached_region_rust(
+                        pixels, width, height, previous.left, previous.top, previous.size
+                    ) {
+                        vision_performance().board_track_hits.fetch_add(1, Ordering::Relaxed);
+                        return Some((previous.left, previous.top, previous.size, previous.confidence));
+                    }
                 }
+            }
         }
+        *cached = None;
+    } else {
+        vision_performance().board_cache_lock_bypasses.fetch_add(1, Ordering::Relaxed);
     }
+
     vision_performance().board_track_full_searches.fetch_add(1, Ordering::Relaxed);
-    *cached = None;
     let found = locate_board_rust(pixels, width, height);
+    // Store only if the cache is immediately available. Never wait after fresh work.
     if let Some((left, top, size, confidence)) = found {
-        *cached = Some(TrackedBoardGeometry {
-            width, height, left, top, size, confidence
-        });
+        if let Ok(mut cached) = cache.try_lock() {
+            *cached = Some(TrackedBoardGeometry {
+                width, height, left, top, size, confidence
+            });
+        } else {
+            vision_performance().board_cache_lock_bypasses.fetch_add(1, Ordering::Relaxed);
+        }
     }
     found
 }
@@ -13661,11 +13677,19 @@ fn classify_piece_signatures_rust(
     let cache = PIECE_CLASSIFICATION_CACHE.get_or_init(|| Mutex::new(None));
     // Snapshot the small bounded cache and release its mutex before the expensive
     // per-prototype distance calculations below.
-    let previous = {
-        let cache_guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache_guard.as_ref()
-            .filter(|entry| entry.model_key == model_key)
-            .cloned()
+    // Cache contention must never hold up classification. If the snapshot cannot be
+    // copied immediately, bypass V-Caching for this call and compute every square fresh.
+    let (previous, cache_available) = match cache.try_lock() {
+        Ok(cache_guard) => (
+            cache_guard.as_ref()
+                .filter(|entry| entry.model_key == model_key)
+                .cloned(),
+            true,
+        ),
+        Err(_) => {
+            vision_performance().piece_cache_lock_bypasses.fetch_add(1, Ordering::Relaxed);
+            (None, false)
+        }
     };
     let mut next_cache = previous.unwrap_or_else(|| PieceClassificationCache::new(model_key));
     let base_cache_clock = next_cache.clock;
@@ -13678,14 +13702,16 @@ fn classify_piece_signatures_rust(
         let sq=if black_orientation {row*8+(7-col)} else {(7-row)*8+col};
         let signature=&signatures[vis*SIG_LEN..(vis+1)*SIG_LEN];
         let key=classifier_square_key(model_key,signature,mask,vis,sq,white_bb,black_bb,occ_bb,black_orientation,mask_allowed);
-        if let Some(entry) = next_cache.lookup(vis, key) {
+        if cache_available {
+            if let Some(entry) = next_cache.lookup(vis, key) {
             result[1+vis]=entry.label as f32;
             result[1+64+vis]=entry.confidence;
             let offset=1+64+64+vis*13;
             result[offset..offset+13].copy_from_slice(&entry.distances);
             conf_sum+=entry.confidence;
-            cache_hits+=1;
-            continue;
+                cache_hits+=1;
+                continue;
+            }
         }
 
         let bit=1u64<<sq;
@@ -13744,17 +13770,24 @@ fn classify_piece_signatures_rust(
         let offset=1+64+64+vis*13;
         result[offset..offset+13].copy_from_slice(&distances);
         conf_sum+=confidence;
-        next_cache.store(vis, CachedPieceSquare { key, label, confidence, distances, last_used: 0 });
+        if cache_available {
+            next_cache.store(vis, CachedPieceSquare { key, label, confidence, distances, last_used: 0 });
+        }
     }
     result[0]=conf_sum;
     result[1+64+64+64*13]=cache_hits as f32;
-    {
-        let mut cache_guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        match cache_guard.as_mut() {
-            Some(shared) if shared.model_key == model_key => {
-                shared.merge_touched(&next_cache, base_cache_clock);
+    if cache_available {
+        // Publish cache updates only when the shared cache is immediately available.
+        // Dropping a cache write under contention is always preferable to delaying vision.
+        if let Ok(mut cache_guard) = cache.try_lock() {
+            match cache_guard.as_mut() {
+                Some(shared) if shared.model_key == model_key => {
+                    shared.merge_touched(&next_cache, base_cache_clock);
+                }
+                _ => *cache_guard = Some(next_cache),
             }
-            _ => *cache_guard = Some(next_cache),
+        } else {
+            vision_performance().piece_cache_lock_bypasses.fetch_add(1, Ordering::Relaxed);
         }
     }
     Some(result)
