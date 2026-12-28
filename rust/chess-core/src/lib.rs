@@ -1,5 +1,5 @@
-use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
-use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, jbooleanArray, JNI_FALSE, JNI_TRUE};
+use jni::objects::{JBooleanArray, JByteArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
+use jni::sys::{jboolean, jint, jintArray, jbyteArray, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, jbooleanArray, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10877,6 +10877,60 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRgbToLu
         Err(_) => return std::ptr::null_mut(),
     };
     if env.set_float_array_region(&output, 0, &luma).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePackArgbFromRgba(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, bytes: JByteArray<'_>,
+    width: jint, height: jint, pixel_stride: jint, row_stride: jint,
+) -> jintArray {
+    let (width, height, pixel_stride, row_stride) =
+        (width as usize, height as usize, pixel_stride as usize, row_stride as usize);
+    if width == 0 || height == 0 || width > 4096 || height > 4096 ||
+        pixel_stride < 4 || pixel_stride > 64 ||
+        row_stride < width.saturating_mul(pixel_stride) || row_stride > 262_144 {
+        return std::ptr::null_mut();
+    }
+    let count = match width.checked_mul(height) {
+        Some(value) if value > 0 && value <= 16_000_000 => value,
+        _ => return std::ptr::null_mut(),
+    };
+    let required = match (height - 1).checked_mul(row_stride)
+        .and_then(|value| value.checked_add((width - 1).saturating_mul(pixel_stride)))
+        .and_then(|value| value.checked_add(4)) {
+        Some(value) => value,
+        None => return std::ptr::null_mut(),
+    };
+    let byte_len = match env.get_array_length(&bytes) {
+        Ok(value) if value >= 0 => value as usize,
+        _ => return std::ptr::null_mut(),
+    };
+    if required > byte_len { return std::ptr::null_mut(); }
+    let mut raw = vec![0i8; byte_len];
+    if env.get_byte_array_region(&bytes, 0, &mut raw).is_err() {
+        return std::ptr::null_mut();
+    }
+    let mut pixels = vec![0i32; count];
+    for y in 0..height {
+        let row = y * row_stride;
+        let output = y * width;
+        for x in 0..width {
+            let offset = row + x * pixel_stride;
+            let red = raw[offset] as u8 as i32;
+            let green = raw[offset + 1] as u8 as i32;
+            let blue = raw[offset + 2] as u8 as i32;
+            let alpha = raw[offset + 3] as u8 as i32;
+            pixels[output + x] = (alpha << 24) | (red << 16) | (green << 8) | blue;
+        }
+    }
+    let output = match env.new_int_array(count as i32) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_int_array_region(&output, 0, &pixels).is_err() {
         return std::ptr::null_mut();
     }
     output.into_raw()
