@@ -671,6 +671,30 @@ pub mod live {
             }
 
             #[test]
+            fn confirmed_history_reanchors_after_captures() {
+                let after_d5 = "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 2";
+                let after_exd5 = "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2";
+                let mut history = ConfirmedMoveHistory::default();
+                history.accept("", START_FEN, "ACCEPTED_SYNC", true, &[]);
+                history.accept(START_FEN, AFTER_E4_FEN, "ACCEPTED_MOVE", true, &["e2e4".to_owned()]);
+                history.accept(AFTER_E4_FEN, after_d5, "ACCEPTED_MOVE", true, &["d7d5".to_owned()]);
+                history.accept(after_d5, after_exd5, "ACCEPTED_MOVE", true, &["e4d5".to_owned()]);
+                assert!(history.moves.is_empty());
+                assert_eq!(history.position_command(after_exd5), format!("position fen {after_exd5}"));
+            }
+
+            #[test]
+            fn confirmed_history_reanchors_when_castling_rights_are_lost() {
+                let before_rook_move = "4k3/8/8/8/8/8/8/4K2R w K - 0 1";
+                let after_rook_move = "4k3/8/8/8/8/8/7R/4K3 b - - 1 1";
+                let mut history = ConfirmedMoveHistory::default();
+                history.accept("", before_rook_move, "ACCEPTED_SYNC", true, &[]);
+                history.accept(before_rook_move, after_rook_move, "ACCEPTED_MOVE", true, &["h1h2".to_owned()]);
+                assert!(history.moves.is_empty());
+                assert_eq!(history.position_command(after_rook_move), format!("position fen {after_rook_move}"));
+            }
+
+            #[test]
             fn confirmed_history_keeps_reversible_moves_for_repetition_context() {
                 let after_knight_cycle = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 4 3";
                 let mut history = ConfirmedMoveHistory::default();
