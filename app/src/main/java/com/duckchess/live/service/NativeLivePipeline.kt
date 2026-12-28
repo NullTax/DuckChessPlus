@@ -96,6 +96,15 @@ internal object NativeLivePipeline {
     } catch (_: UnsatisfiedLinkError) { false }
       catch (_: SecurityException) { false }
 
+    fun duckIdlerTransition(previousIdle: Boolean, mode: String, boardDetected: Boolean): IntArray? {
+        if (!loaded || mode.length > 32) return null
+        return try {
+            nativeDuckIdlerTransition(previousIdle, mode, boardDetected)
+                .takeIf { it.size == 6 && it.all { value -> value == 0 || value == 1 } }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun reset(id: Long) { if (loaded && id > 0) nativeResetSession(id) }
     fun destroy(id: Long) { if (loaded && id > 0) nativeDestroySession(id) }
     fun forceSync(id: Long, manual: Boolean) { if (loaded && id > 0) nativeForceSync(id, manual) }
@@ -491,6 +500,7 @@ internal object NativeLivePipeline {
         catch (_: UnsatisfiedLinkError) { "Native live pipeline unavailable" }
     }
 
+    @JvmStatic private external fun nativeDuckIdlerTransition(previousIdle: Boolean, mode: String, boardDetected: Boolean): IntArray
     @JvmStatic private external fun nativeResetSession(id: Long)
     @JvmStatic private external fun nativeDestroySession(id: Long)
     @JvmStatic private external fun nativeForceSync(id: Long, manual: Boolean)
