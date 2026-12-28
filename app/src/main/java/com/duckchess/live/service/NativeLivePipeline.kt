@@ -419,6 +419,9 @@ internal object NativeLivePipeline {
 
     fun cancelAutoPlay(id: Long) { if (loaded && id > 0) nativeCancelAutoPlay(id) }
 
+    // Thin Android broadcast adapter; screen-off policy is implemented in Rust.
+    fun handleScreenOff(id: Long) { if (loaded && id > 0) nativeHandleScreenOff(id) }
+
     fun validateTap(
         id: Long, generation: Long, fen: String, move: String, packageName: String, text: String
     ): Boolean {
@@ -569,6 +572,7 @@ internal object NativeLivePipeline {
         id: Long, generation: Long, fen: String, move: String, packageName: String, text: String, nowMs: Long
     ): Boolean
     @JvmStatic private external fun nativeCancelAutoPlay(id: Long)
+    @JvmStatic private external fun nativeHandleScreenOff(id: Long)
     @JvmStatic private external fun nativeValidateTap(
         id: Long, generation: Long, fen: String, move: String, packageName: String, text: String
     ): Boolean
