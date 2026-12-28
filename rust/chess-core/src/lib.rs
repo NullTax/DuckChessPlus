@@ -11820,6 +11820,26 @@ fn move_quality_tracking_decision(
     (should_start,preserve_pending)
 }
 
+#[cfg(test)]
+mod move_quality_tracking_tests {
+    use super::*;
+    #[test]
+    fn rust_move_quality_tracking_starts_only_for_single_confirmed_player_move() {
+        assert_eq!(move_quality_tracking_decision(0,1,true,true,true,false,"ACCEPTED_MOVE",false,false),(true,false));
+        assert_eq!(move_quality_tracking_decision(1,2,true,true,true,false,"ACCEPTED_MOVE",false,false),(false,false));
+        assert_eq!(move_quality_tracking_decision(0,1,false,true,true,false,"ACCEPTED_MOVE",false,false),(false,false));
+        assert_eq!(move_quality_tracking_decision(0,1,true,false,true,false,"ACCEPTED_MOVE",false,false),(false,false));
+    }
+
+    #[test]
+    fn rust_move_quality_tracking_preserves_only_one_matching_opponent_reply() {
+        assert_eq!(move_quality_tracking_decision(-1,1,false,false,true,false,"ACCEPTED_MOVE",true,true),(false,true));
+        assert_eq!(move_quality_tracking_decision(-1,2,false,false,true,false,"ACCEPTED_MOVE",true,true),(false,false));
+        assert_eq!(move_quality_tracking_decision(-1,1,false,false,true,true,"ACCEPTED_MOVE",true,true),(false,false));
+        assert_eq!(move_quality_tracking_decision(-1,1,false,false,true,false,"ACCEPTED_DUCKFUSION_CORRECTION",true,true),(false,false));
+    }
+}
+
 fn accepted_position_status(white_to_move:bool,player_is_white:bool,thinking_level:&str)->String {
     let player_turn=white_to_move==player_is_white;
     let live=thinking_level=="maximum" || thinking_level=="ultra";
