@@ -1735,7 +1735,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
                 },
                 onResult = { snapshot ->
-                    publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
+                    try {
+                        publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
+                    } finally {
+                        NativeLivePipeline.completeEngineRequest(
+                            nativeSessionId, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen
+                        )
+                    }
                 }
             )
         }
