@@ -837,9 +837,9 @@ class StockfishUciEngine(private val context: Context) {
             var lastUpdateAt = 0L
             val infoCallback = java.util.function.Consumer<String> { line ->
                 if (line.startsWith("info ")) {
-                    if (uciLineReportsMateZero(line)) sawMateZero = true
+                    if (NativeLivePipeline.uciLineReportsMateZero(line)) sawMateZero = true
                     if (line.contains(" pv ")) {
-                        val parsed = parseInfoLine(pos, line, if (pos.whiteToMove) 1 else -1)
+                        val parsed = parseInfoLine(pos, line)
                         if (parsed != null) {
                             pvMap[parsed.rank] = parsed
                             if (!firstInfoLogged) {
@@ -1027,7 +1027,7 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
                         if (line.startsWith("info ")) {
                             if (uciLineReportsMateZero(line)) sawMateZero = true
                             if (line.contains(" pv ")) {
-                                val parsed = parseInfoLine(pos, line, turnSign)
+                                val parsed = parseInfoLine(pos, line)
                                 if (parsed != null) {
                                     pvMap[parsed.rank] = parsed
                                     val now = System.currentTimeMillis()
@@ -1094,157 +1094,28 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
         )
     }
 
-    private fun uciLineReportsMateZero(line: String): Boolean {
-        if (!line.startsWith("info ") || line.length > MAX_UCI_LINE_LEN) return false
-        val tokens = line.trim().split(Regex("\\s+"))
-        val scoreIndex = tokens.indexOf("score")
-        return scoreIndex >= 0 && scoreIndex + 2 < tokens.size &&
-            tokens[scoreIndex + 1] == "mate" && tokens[scoreIndex + 2] == "0"
-    }
-
-    private fun parseInfoLine(pos: ChessPosition, line: String, turnSign: Int): EngineLine? {
+    private fun parseInfoLine(pos: ChessPosition, line: String): EngineLine? {
         if (line.length > MAX_UCI_LINE_LEN) return null
-        // Rust owns UCI token interpretation and legal PV validation. Kotlin only
-        // converts the already-validated first move into the Android display model.
-        val native = NativeLivePipeline.parseUciInfo(pos.toFen(), line)
-        val nativeMove = native?.let { pos.parseUciMove(it.move) }
-        if (native != null && nativeMove != null) {
-            val evalType = when (native.scoreType) {
-                "MATE" -> EvalType.MATE
-                "CP" -> EvalType.CP
-                else -> null
-            }
-            val evaluation = if (evalType != null && native.scoreValue != null) {
-                EvalScore(evalType, native.scoreValue, native.whiteExpectedScore)
-            } else null
-            return EngineLine(
-                rank = native.rank,
-                move = nativeMove.uci(),
-                san = pos.toSan(nativeMove),
-                evaluation = evaluation,
-                depth = native.depth,
-                pv = native.pv,
-                telemetry = native.telemetry
-            )
+        // Rust is the sole UCI parser and validates the complete principal variation.
+        val native = NativeLivePipeline.parseUciInfo(pos.toFen(), line) ?: return null
+        val nativeMove = pos.parseUciMove(native.move) ?: return null
+        val evalType = when (native.scoreType) {
+            "MATE" -> EvalType.MATE
+            "CP" -> EvalType.CP
+            else -> null
         }
-        val tokens = line.trim().split(' ')
-        var depth = 0
-        var selDepth = 0
-        var nodes = 0L
-        var nodesPerSecond = 0L
-        var hashFullPermille = 0
-        var tablebaseHits = 0L
-        var elapsedMs = 0L
-        var multipv = 1
-        var eval: EvalScore? = null
-        var whiteExpectedScore: Float? = null
-        var pvStart = -1
-        var i = 1
-        while (i < tokens.size) {
-            when (tokens[i]) {
-                "depth" -> if (i + 1 < tokens.size) {
-                    depth = (tokens[i + 1].toIntOrNull() ?: depth).coerceIn(0, MAX_DEPTH)
-                    i++
-                }
-                "seldepth" -> if (i + 1 < tokens.size) {
-                    selDepth = (tokens[i + 1].toIntOrNull() ?: selDepth).coerceIn(0, MAX_DEPTH)
-                    i++
-                }
-                "nodes" -> if (i + 1 < tokens.size) {
-                    nodes = (tokens[i + 1].toLongOrNull() ?: nodes).coerceAtLeast(0L)
-                    i++
-                }
-                "nps" -> if (i + 1 < tokens.size) {
-                    nodesPerSecond = (tokens[i + 1].toLongOrNull() ?: nodesPerSecond).coerceAtLeast(0L)
-                    i++
-                }
-                "hashfull" -> if (i + 1 < tokens.size) {
-                    hashFullPermille = (tokens[i + 1].toIntOrNull() ?: hashFullPermille).coerceIn(0, 1_000)
-                    i++
-                }
-                "tbhits" -> if (i + 1 < tokens.size) {
-                    tablebaseHits = (tokens[i + 1].toLongOrNull() ?: tablebaseHits).coerceAtLeast(0L)
-                    i++
-                }
-                "time" -> if (i + 1 < tokens.size) {
-                    elapsedMs = (tokens[i + 1].toLongOrNull() ?: elapsedMs).coerceAtLeast(0L)
-                    i++
-                }
-                "multipv" -> if (i + 1 < tokens.size) {
-                    multipv = (tokens[i + 1].toIntOrNull() ?: 1).coerceIn(1, MAX_MULTIPV)
-                    i++
-                }
-                "score" -> if (i + 2 < tokens.size) {
-                    val kind = tokens[i + 1]
-                    val rawVal = tokens[i + 2].toIntOrNull()
-                    if (rawVal != null) {
-                        eval = when (kind) {
-                            "mate" -> EvalScore(EvalType.MATE, rawVal.coerceIn(-MAX_MATE_SCORE, MAX_MATE_SCORE) * turnSign)
-                            "cp" -> EvalScore(EvalType.CP, rawVal.coerceIn(-MAX_CP_SCORE, MAX_CP_SCORE) * turnSign)
-                            else -> null
-                        }
-                    }
-                    i += 2
-                }
-                "wdl" -> if (i + 3 < tokens.size) {
-                    val wins = tokens[i + 1].toIntOrNull()
-                    val draws = tokens[i + 2].toIntOrNull()
-                    val losses = tokens[i + 3].toIntOrNull()
-                    if (wins != null && draws != null && losses != null &&
-                        wins >= 0 && draws >= 0 && losses >= 0
-                    ) {
-                        val total = wins.toLong() + draws.toLong() + losses.toLong()
-                        if (total > 0L) {
-                            val sideExpected = (wins.toDouble() + draws.toDouble() * 0.5) / total.toDouble()
-                            whiteExpectedScore = (if (turnSign >= 0) sideExpected else 1.0 - sideExpected).toFloat()
-                                .coerceIn(0f, 1f)
-                        }
-                    }
-                    i += 3
-                }
-                "pv" -> {
-                    pvStart = i + 1
-                    break
-                }
-            }
-            i++
-        }
-        if (pvStart < 0 || pvStart >= tokens.size) return null
-        val pvMoves = ArrayList<String>(min(MAX_PV_MOVES, tokens.size - pvStart))
-        for (idx in pvStart until tokens.size) {
-            val tok = tokens[idx]
-            if (tok.isEmpty()) continue
-            if (!isValidUciMoveToken(tok)) break
-            pvMoves.add(tok)
-            if (pvMoves.size >= MAX_PV_MOVES) break
-        }
-        if (pvMoves.isEmpty()) return null
-        val moveObj = pos.parseUciMove(pvMoves[0]) ?: return null
-        pvMoves[0] = moveObj.uci()
+        val evaluation = if (evalType != null && native.scoreValue != null) {
+            EvalScore(evalType, native.scoreValue, native.whiteExpectedScore)
+        } else null
         return EngineLine(
-            rank = multipv,
-            move = moveObj.uci(),
-            san = pos.toSan(moveObj),
-            evaluation = eval?.copy(whiteExpectedScore = whiteExpectedScore),
-            depth = depth,
-            pv = pvMoves,
-            telemetry = EngineTelemetry(selDepth, nodes, nodesPerSecond, hashFullPermille, tablebaseHits, elapsedMs)
+            rank = native.rank,
+            move = nativeMove.uci(),
+            san = pos.toSan(nativeMove),
+            evaluation = evaluation,
+            depth = native.depth,
+            pv = native.pv,
+            telemetry = native.telemetry
         )
-    }
-
-    private fun isValidUciMoveToken(token: String): Boolean {
-        val len = token.length
-        if (len != 4 && len != 5) return false
-        if (token[0] !in 'a'..'h' || token[1] !in '1'..'8' ||
-            token[2] !in 'a'..'h' || token[3] !in '1'..'8'
-        ) {
-            return false
-        }
-        if (len == 5) {
-            val promo = token[4]
-            if (promo != 'q' && promo != 'r' && promo != 'b' && promo != 'n') return false
-        }
-        return true
     }
 
     fun destroyProcess(expectedHandle: Long? = null) {
