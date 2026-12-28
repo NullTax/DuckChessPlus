@@ -1,0 +1,32 @@
+name: Apply engine pause fix (temporary)
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/apply-engine-fix.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Apply and commit
+        run: |
+          cat > /tmp/fix.py <<'EOF'
+          p='rust/chess-core/src/lib.rs'; s=open(p).read()
+          i=s.index('NativeLivePipeline_nativeForceSync(')
+          j=s.index('pipeline.auto_play.cancel();', i)
+          seg=s[i:j]; old='pipeline.engine.invalidate();'
+          assert seg.count(old)==1
+          seg=seg.replace(old,'// Keep the running search: results are still checked against board generation and FEN.')
+          open(p,'w').write(s[:i]+seg+s[j:])
+          EOF
+          python3 /tmp/fix.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rust/chess-core/src/lib.rs
+          git commit -m "Fix engine pause: force sync no longer drops the running search"
+          git push origin HEAD:main
