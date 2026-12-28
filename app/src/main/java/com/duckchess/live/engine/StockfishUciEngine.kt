@@ -193,7 +193,6 @@ class StockfishUciEngine(private val context: Context) {
             .put("configured_native_hash_mb", activeNativeHash ?: JSONObject.NULL)
             .put("configured_wasm_hash_mb", activeWasmHash ?: JSONObject.NULL)
     }
-    private var configuredElo: Int? = Int.MIN_VALUE
     @Volatile private var configuredNativeThreads: Int = -1
     @Volatile private var configuredNativeHashMb: Int = -1
     private var configuredWasmSkill: Int = -1
@@ -818,7 +817,6 @@ class StockfishUciEngine(private val context: Context) {
             }
             configuredNativeThreads = profile.first
             configuredNativeHashMb = profile.second
-            configuredElo = Int.MIN_VALUE
             ChessPlusStorage.recordEvent(
                 context, "engine_start",
                 JSONObject()
@@ -1403,7 +1401,6 @@ class StockfishUciEngine(private val context: Context) {
             pendingNativeBestMoves = 0
             configuredNativeThreads = -1
             configuredNativeHashMb = -1
-            configuredElo = Int.MIN_VALUE
             current
         }
         nativeStopAcknowledgementFuture?.cancel(false)
