@@ -1744,6 +1744,23 @@ pub mod live {
             }
 
             #[test]
+            fn completed_search_releases_same_position_for_retry() {
+                let mut c = EngineCoordinator::default();
+                let first = c.begin(4, "same-fen");
+                assert!(c.complete(first.request_generation, 4, "same-fen"));
+                assert!(c.begin_if_changed(4, "same-fen").is_some());
+            }
+
+            #[test]
+            fn stale_completion_cannot_release_a_newer_search() {
+                let mut c = EngineCoordinator::default();
+                let old = c.begin(4, "old-fen");
+                let current = c.begin(5, "new-fen");
+                assert!(!c.complete(old.request_generation, 4, "old-fen"));
+                assert!(c.accepts(current.request_generation, 5, "new-fen", 5, "new-fen"));
+            }
+
+            #[test]
             fn suggestion_policy_filters_illegal_moves_and_falls_back_to_previous_legal_moves() {
                 let position = super::super::position::Position::parse(
                     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
