@@ -2209,7 +2209,8 @@ pub mod live {
                 let idler_mode_before_apply = pipeline.duck_idler.mode();
                 let resuming_from_idle = idler_mode_before_apply == DuckIdlerMode::BoardAbsent ||
                     (idler_mode_before_apply == DuckIdlerMode::Checkmate && checkmate_resume_candidate);
-                if resuming_from_idle {
+                let ticket_is_current = !pipeline.state.reject_stale(ticket);
+                if resuming_from_idle && ticket_is_current {
                     ticket.force_sync = true;
                     pipeline.state.snapshot.sync_pending = true;
                 }
@@ -2218,7 +2219,6 @@ pub mod live {
                 let previous_generation = pipeline.state.snapshot.board_generation;
                 // A frame may become obsolete while CNN inference runs. Do not let its
                 // observation advance DuckFusion's multi-frame agreement/rollback counters.
-                let ticket_is_current = !pipeline.state.reject_stale(ticket);
                 if ticket_is_current {
                     crate::live_intelligence::set_board_presence(true, timestamp_ms);
                 }
