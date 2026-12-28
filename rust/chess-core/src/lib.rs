@@ -2319,18 +2319,23 @@ pub mod live {
                 read_string(&mut env, &player_side), read_string(&mut env, &orientation)
             ) else { return std::ptr::null_mut(); };
             let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+            // Take only immutable snapshots under the live-session mutex. Ultra's
+            // confirmed-history replay is prepared after releasing it, so frame
+            // recognition/state commits never wait for move-history construction.
             let lock_wait_started = std::time::Instant::now();
-            let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
-            let session_lock_wait_us = lock_wait_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
-            let position = {
+            let (position, history_snapshot) = {
+                let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 let state = &pipeline.state.snapshot;
                 if state.board_generation != board_generation as u64 ||
                     state.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) {
                     return std::ptr::null_mut();
                 }
                 let Some(position) = state.position.as_ref() else { return std::ptr::null_mut(); };
-                position.clone()
+                (position.clone(), pipeline.move_history.clone())
             };
+            let mut session_lock_wait_us =
+                lock_wait_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+
             let player_white = match side.as_str() {
                 "white" => true,
                 "black" => false,
@@ -2346,11 +2351,24 @@ pub mod live {
             );
             let history_prepare_started = std::time::Instant::now();
             let position_command = if level == "ultra" {
-                pipeline.move_history.position_command(&fen)
+                history_snapshot.position_command(&fen)
             } else {
                 format!("position fen {fen}")
             };
             let history_preparation_us = history_prepare_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+
+            // Reacquire briefly and reject the prepared command if recognition committed
+            // a newer board while the history snapshot was being replayed.
+            let lock_wait_started = std::time::Instant::now();
+            let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+            session_lock_wait_us = session_lock_wait_us.saturating_add(
+                lock_wait_started.elapsed().as_micros().min(u64::MAX as u128) as u64
+            );
+            let state = &pipeline.state.snapshot;
+            if state.board_generation != board_generation as u64 ||
+                state.position.as_ref().map(Position::fen).as_deref() != Some(fen.as_str()) {
+                return std::ptr::null_mut();
+            }
             let Some(request) = pipeline.engine.begin_if_changed(board_generation as u64, &fen) else {
                 return std::ptr::null_mut();
             };
