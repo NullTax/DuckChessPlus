@@ -58,6 +58,18 @@ fn valid_uci_move_token(token: &str) -> bool {
     bytes.len() == 4 || b"qrbn".contains(&bytes[4])
 }
 
+fn uci_line_reports_mate_zero(line: &str) -> bool {
+    if line.len() > MAX_UCI_LINE_BYTES || !line.starts_with("info ") || !line.is_ascii() {
+        return false;
+    }
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let Some(index) = tokens.iter().position(|token| *token == "score") else {
+        return false;
+    };
+    tokens.get(index + 1) == Some(&"mate") &&
+        tokens.get(index + 2).and_then(|value| value.parse::<i64>().ok()) == Some(0)
+}
+
 fn parse_uci_info_json(fen: &str, line: &str) -> Option<String> {
     use crate::live::position::Position;
     if line.len() > MAX_UCI_LINE_BYTES || !line.starts_with("info ") || !line.is_ascii() {
@@ -262,6 +274,14 @@ pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_native
     ) else { return std::ptr::null_mut(); };
     let Some(parsed) = parse_uci_info_json(&fen, &line) else { return std::ptr::null_mut(); };
     return_java_string(&mut env, &parsed)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeUciLineReportsMateZero(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, line: JString<'_>
+) -> jboolean {
+    let Some(line) = read_java_string(&mut env, &line) else { return JNI_FALSE; };
+    if uci_line_reports_mate_zero(&line) { JNI_TRUE } else { JNI_FALSE }
 }
 
 #[no_mangle]
