@@ -11806,6 +11806,20 @@ fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
     current.apply_uci(&movement).map(|_|movement)
 }
 
+fn move_quality_tracking_decision(
+    user_move_index:i32,move_count:usize,analysis_matches_position:bool,has_evaluation:bool,
+    board_changed:bool,duckfusion_correction:bool,status:&str,pending_after_matches:bool,
+    submitted_generation_matches:bool
+)->(bool,bool) {
+    let user_made_move=user_move_index>=0;
+    let should_start=user_made_move && move_count==1 && user_move_index==0 &&
+        analysis_matches_position && has_evaluation;
+    let preserve_pending=!user_made_move && !duckfusion_correction && board_changed &&
+        status=="ACCEPTED_MOVE" && move_count==1 && pending_after_matches &&
+        submitted_generation_matches;
+    (should_start,preserve_pending)
+}
+
 fn accepted_position_status(white_to_move:bool,player_is_white:bool,thinking_level:&str)->String {
     let player_turn=white_to_move==player_is_white;
     let live=thinking_level=="maximum" || thinking_level=="ultra";
@@ -12087,6 +12101,24 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePreferr
     let lines:String=match env.get_string(&lines){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
     let Some(movement)=preferred_opening_move(&fen,&lines) else { return std::ptr::null_mut(); };
     env.new_string(movement).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeMoveQualityTrackingDecision(
+    mut env:JNIEnv<'_>,_class:JClass,user_move_index:jint,move_count:jint,
+    analysis_matches_position:jboolean,has_evaluation:jboolean,board_changed:jboolean,
+    duckfusion_correction:jboolean,status:JString,pending_after_matches:jboolean,
+    submitted_generation_matches:jboolean
+)->jstring {
+    let status:String=match env.get_string(&status){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    if status.len()>64 || move_count<0 || move_count>128 {return std::ptr::null_mut();}
+    let (start,preserve)=move_quality_tracking_decision(
+        user_move_index,move_count as usize,analysis_matches_position==JNI_TRUE,
+        has_evaluation==JNI_TRUE,board_changed==JNI_TRUE,duckfusion_correction==JNI_TRUE,
+        &status,pending_after_matches==JNI_TRUE,submitted_generation_matches==JNI_TRUE
+    );
+    env.new_string(format!("{}\n{}",if start {"1"} else {"0"},if preserve {"1"} else {"0"}))
+        .map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[no_mangle]
