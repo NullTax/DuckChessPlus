@@ -9765,6 +9765,18 @@ fn record_native_engine_failure(state: &mut NativeEngineRecoveryState, now_elaps
     (state.failure_count, state.retry_at_ms)
 }
 
+fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,requested_hash_mb:i32)->(String,bool,String,i32) {
+    let mode=if configured_mode=="full" {"full"} else {"lite"};
+    let uses_history=thinking_level=="ultra";
+    let label=match thinking_level {
+        "fast"=>"Fast","balanced"=>"Balanced","maximum"=>"Maximum","ultra"=>"Ultra",_=>"Analysis"
+    };
+    let ceiling=match thinking_level {
+        "maximum"=>Some(878),"ultra"=>Some(1024),_=>None
+    }.map(|cap|if requested_hash_mb>=32 {requested_hash_mb.min(cap)} else {cap}).unwrap_or(-1);
+    (mode.to_owned(),uses_history,label.to_owned(),ceiling)
+}
+
 fn cap_native_engine_hash_mb(thinking_level: &str, requested_hash_mb: i32, computed_hash_mb: i32) -> i32 {
     let absolute_cap = match thinking_level {
         "maximum" => Some(878),
@@ -9870,6 +9882,19 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetEn
     if session_id <= 0 { return; }
     native_engine_recovery_states().lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&session_id);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEngineSelectionPolicy(
+    mut env:JNIEnv<'_>,_class:JClass,configured_mode:JString,thinking_level:JString,requested_hash:jint
+)->jstring {
+    let (mode,level):(String,String)=match (env.get_string(&configured_mode),env.get_string(&thinking_level)) {
+        (Ok(m),Ok(l))=>(m.into(),l.into()),
+        _=>return std::ptr::null_mut()
+    };
+    let (selected,history,label,ceiling)=native_engine_selection_policy(&mode,&level,requested_hash);
+    env.new_string(format!("{}\n{}\n{}\n{}",selected,if history {"1"} else {"0"},label,ceiling))
+        .map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[no_mangle]
