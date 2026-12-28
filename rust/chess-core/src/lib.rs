@@ -11453,9 +11453,9 @@ fn fallback_insufficient_material(position:&crate::live::position::Position)->bo
         }
     }
     if minors.len()<=1 {return true;}
-    minors.iter().all(|(piece,_)|*piece==b'b') &&
-        minors.iter().all(|(_,square)|((square/8)+(square%8))%2==
-            ((minors[0].1/8)+(minors[0].1%8))%2)
+    if !minors.iter().all(|(piece,_)|*piece==b'b') {return false;}
+    let bishop_colour=((minors[0].1/8)+(minors[0].1%8))%2;
+    minors.iter().all(|(_,square)|((*square/8)+(*square%8))%2==bishop_colour)
 }
 
 fn fallback_is_rule_draw(position:&crate::live::position::Position)->bool {
