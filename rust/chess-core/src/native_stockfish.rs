@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -133,6 +133,18 @@ fn return_java_string(env: &mut JNIEnv<'_>, value: &str) -> jstring {
     env.new_string(value).map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+fn enqueue_reader_event(sender: &SyncSender<ReadEvent>, event: ReadEvent) -> bool {
+    match sender.try_send(event) {
+        Ok(()) => true,
+        // Analysis info is replaceable telemetry. Drop new info when the bounded
+        // channel is full rather than back-pressuring Stockfish's stdout pipe.
+        Err(TrySendError::Full(ReadEvent::Line(line))) if line.starts_with("info ") => true,
+        // Never drop control events such as bestmove, readyok, EOF, or errors.
+        Err(TrySendError::Full(event)) => sender.send(event).is_ok(),
+        Err(TrySendError::Disconnected(_)) => false,
+    }
+}
+
 fn start_process(path: &str) -> Option<(Child, ChildStdin, Receiver<ReadEvent>)> {
     if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) { return None; }
     let mut child = Command::new(path)
@@ -158,9 +170,10 @@ fn start_process(path: &str) -> Option<(Child, ChildStdin, Receiver<ReadEvent>)>
                 let mut byte = [0u8; 1];
                 match reader.read(&mut byte) {
                     Ok(0) => {
-                        let _ = sender.send(if saw_data {
+                        let event = if saw_data {
                             ReadEvent::Line(String::from_utf8_lossy(&line).into_owned())
-                        } else { ReadEvent::Eof });
+                        } else { ReadEvent::Eof };
+                        let _ = enqueue_reader_event(&sender, event);
                         return;
                     }
                     Ok(_) => {
@@ -171,11 +184,11 @@ fn start_process(path: &str) -> Option<(Child, ChildStdin, Receiver<ReadEvent>)>
                             else { overflow = true; line.clear(); }
                         }
                     }
-                    Err(error) => { let _ = sender.send(ReadEvent::Error(error.to_string())); return; }
+                    Err(error) => { let _ = enqueue_reader_event(&sender, ReadEvent::Error(error.to_string())); return; }
                 }
             }
             let value = if overflow { String::new() } else { String::from_utf8_lossy(&line).into_owned() };
-            if sender.send(ReadEvent::Line(value)).is_err() { return; }
+            if !enqueue_reader_event(&sender, ReadEvent::Line(value)) { return; }
         }
     });
     if reader_thread.is_err() {
