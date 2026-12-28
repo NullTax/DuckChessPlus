@@ -548,6 +548,9 @@ class StockfishUciEngine(private val context: Context) {
 
         val wasReady = wasmEngine.isReady
         if (wasReady || wasmEngine.ensureStarted()) {
+            if (reqGen != generation.get()) {
+                return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+            }
             if (!wasReady) {
                 configuredWasmSkill = -1
                 configuredWasmHashMb = -1
