@@ -11881,6 +11881,16 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
 mod position_key_tests {
     use super::*;
     #[test]
+    #[test]
+    fn rust_fen_formatter_preserves_position_metadata() {
+        let board="RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        assert_eq!(format_fen_from_board(board,true,15,-1,0,1).as_deref(),
+            Some("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"));
+        assert_eq!(format_fen_from_board(board,false,0,20,17,8).as_deref(),
+            Some("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b - e3 17 8"));
+        assert!(format_fen_from_board("invalid",true,0,-1,0,1).is_none());
+    }
+
     fn position_key_uses_board_and_side_only() {
         let board="RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
         assert_eq!(position_key_from_board(board,true).as_deref(),
