@@ -820,6 +820,14 @@ class LiveCaptureService : Service(), SettingsListener {
                 activeAutoPlaySignature = null
             }
             val playerTurnAfterAccepted = result.whiteToMove == playerIsWhite
+
+            // Queue Stockfish immediately after the accepted position and turn are
+            // committed. Do this before arrow generation, HUD rendering and UI posts,
+            // so a newly detected player turn is not delayed by presentation work.
+            runEngineForCurrentPosition(
+                result.fen, result.generation, boardAcceptedAtElapsedMs
+            )
+
             val immediateStatus = NativeLivePipeline.acceptedPositionStatus(
                 result.whiteToMove, playerIsWhite, qualitySettings.thinkingLevel
             ) ?: when {
@@ -883,9 +891,6 @@ class LiveCaptureService : Service(), SettingsListener {
             Log.i(
                 TAG,
                 "board_accepted generation=${result.generation} frame=${result.frameSequence} boardChanged=${result.boardChanged} playerTurn=${playerTurnAfterAccepted} diagnostics=${result.diagnostics}"
-            )
-            runEngineForCurrentPosition(
-                result.fen, result.generation, boardAcceptedAtElapsedMs
             )
         } else {
             if (rect != null) {
