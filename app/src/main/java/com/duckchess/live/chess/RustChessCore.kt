@@ -60,7 +60,6 @@ object RustChessCore {
     const val UNCLEAR_CONFIRMED = 2
     const val UNCLEAR_TIMED_OUT = 3
     const val UNCLEAR_WAITING_FOR_CLEAR = 4
-    private const val MAX_CONFIRMATION_GAP_NS = 750_000_000L
     internal val isNativeAvailable: Boolean get() = available
 
     private val available: Boolean = try {
@@ -174,13 +173,6 @@ object RustChessCore {
         catch (_: SecurityException) { null }
     }
 
-    private var fallbackLastSequence = 0L
-    private var fallbackLastTimestampNs = 0L
-    private var fallbackCandidateFen = ""
-    private var fallbackCandidateCount = 0
-    private var fallbackCandidateTimestampNs = 0L
-
-    @Synchronized
     internal fun evaluateLiveObservation(
         frameSequence: Long,
         captureTimestampNs: Long,
@@ -193,64 +185,20 @@ object RustChessCore {
         if (frameSequence <= 0L || captureTimestampNs <= 0L ||
             currentBoard.size != 64 || observedBoard.size != 64 || squareConfidences.size != 64
         ) return RustLiveObservationDecision(OBSERVATION_INVALID, 0, 0f, 3)
-
-        val current = currentBoard.concatToString()
-        val observed = observedBoard.concatToString()
-        if (available) {
-            try {
-                val native = nativeConfirmLiveObservation(
-                    frameSequence, captureTimestampNs, current, observed,
-                    squareConfidences, overallConfidence, blackOrientation
+        if (!available) return RustLiveObservationDecision(OBSERVATION_INVALID, 0, 0f, 3)
+        return try {
+            val native = nativeConfirmLiveObservation(
+                frameSequence, captureTimestampNs, currentBoard.concatToString(),
+                observedBoard.concatToString(), squareConfidences, overallConfidence, blackOrientation
+            )
+            if (native.size == 4 && native[2] in 2..3) {
+                RustLiveObservationDecision(
+                    native[0], native[1], Float.fromBits(native[3]).coerceIn(0f, 1f), native[2]
                 )
-                if (native.size == 4 && native[2] in 2..3) {
-                    return RustLiveObservationDecision(
-                        native[0], native[1], Float.fromBits(native[3]).coerceIn(0f, 1f), native[2]
-                    )
-                }
-            } catch (_: NullPointerException) {
-            } catch (_: UnsatisfiedLinkError) {
-            } catch (_: SecurityException) {
-            }
-        }
-
-        var changedSquares = 0
-        var minChangedConfidence = 1f
-        for (visualIndex in 0 until 64) {
-            val row = visualIndex / 8
-            val col = visualIndex % 8
-            val square = if (blackOrientation) row * 8 + (7 - col) else (7 - row) * 8 + col
-            if (currentBoard[square] != observedBoard[square]) {
-                changedSquares++
-                val conf = squareConfidences[visualIndex]
-                minChangedConfidence = minOf(minChangedConfidence, conf.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f)
-            }
-        }
-        val overall = overallConfidence.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
-        if (changedSquares == 0) minChangedConfidence = overall
-        // Keep fallback semantics aligned with Rust: every changed position needs
-        // three independent fresh frames before it can become trusted.
-        val required = 3
-        val status = when {
-            frameSequence <= fallbackLastSequence || captureTimestampNs <= fallbackLastTimestampNs -> OBSERVATION_STALE
-            else -> {
-                fallbackLastSequence = frameSequence
-                fallbackLastTimestampNs = captureTimestampNs
-                if (observed == current) {
-                    clearFallbackCandidate()
-                    OBSERVATION_UNCHANGED
-                } else {
-                    val recent = fallbackCandidateFen == observed && fallbackCandidateTimestampNs > 0L &&
-                        captureTimestampNs - fallbackCandidateTimestampNs <= MAX_CONFIRMATION_GAP_NS
-                    if (recent) fallbackCandidateCount++ else {
-                        fallbackCandidateFen = observed
-                        fallbackCandidateCount = 1
-                    }
-                    fallbackCandidateTimestampNs = captureTimestampNs
-                    if (fallbackCandidateCount >= required) OBSERVATION_CONFIRMED else OBSERVATION_PENDING
-                }
-            }
-        }
-        return RustLiveObservationDecision(status, changedSquares, minChangedConfidence, required)
+            } else RustLiveObservationDecision(OBSERVATION_INVALID, 0, 0f, 3)
+        } catch (_: NullPointerException) { RustLiveObservationDecision(OBSERVATION_INVALID, 0, 0f, 3) }
+          catch (_: UnsatisfiedLinkError) { RustLiveObservationDecision(OBSERVATION_INVALID, 0, 0f, 3) }
+          catch (_: SecurityException) { RustLiveObservationDecision(OBSERVATION_INVALID, 0, 0f, 3) }
     }
 
     fun liveDiagnostics(): LongArray? {
@@ -351,49 +299,26 @@ object RustChessCore {
     }
 
     fun rejectLiveObservationCandidate() {
-        clearFallbackCandidate()
-        if (available) {
-            try { nativeRejectLiveObservationCandidate() }
-            catch (_: UnsatisfiedLinkError) { }
-            catch (_: SecurityException) { }
-        }
+        if (!available) return
+        try { nativeRejectLiveObservationCandidate() }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
     }
 
     fun canAcceptLiveTransition(currentBoard: CharArray, observedBoard: CharArray): Boolean {
-        if (currentBoard.size != 64 || observedBoard.size != 64) return false
-        if (available) {
-            try { return nativeCanAcceptLiveTransition(currentBoard.concatToString(), observedBoard.concatToString()) }
-            catch (_: UnsatisfiedLinkError) { } catch (_: SecurityException) { }
-        }
-        var cw = 0; var cb = 0; var ow = 0; var ob = 0; var wk = 0; var bk = 0
-        for (i in 0 until 64) {
-            val old = currentBoard[i]; val next = observedBoard[i]
-            if (old != '.' && old !in "PNBRQKpnbrqk") return false
-            if (next != '.' && next !in "PNBRQKpnbrqk") return false
-            if (old != '.') { if (old.isUpperCase()) cw++ else cb++ }
-            if (next != '.') { if (next.isUpperCase()) ow++ else ob++; if (next == 'K') wk++; if (next == 'k') bk++ }
-        }
-        return wk == 1 && bk == 1 && ow <= cw && ob <= cb
+        if (!available || currentBoard.size != 64 || observedBoard.size != 64) return false
+        return try {
+            nativeCanAcceptLiveTransition(currentBoard.concatToString(), observedBoard.concatToString())
+        } catch (_: NullPointerException) { false }
+          catch (_: UnsatisfiedLinkError) { false }
+          catch (_: SecurityException) { false }
     }
 
-    @Synchronized
     fun resetLiveObservationGate() {
-        fallbackLastSequence = 0L
-        fallbackLastTimestampNs = 0L
-        clearFallbackCandidate()
-        if (available) {
-            try {
-                nativeResetLiveObservationGate()
-            } catch (_: UnsatisfiedLinkError) {
-            } catch (_: SecurityException) {
-            }
-        }
-    }
-
-    private fun clearFallbackCandidate() {
-        fallbackCandidateFen = ""
-        fallbackCandidateCount = 0
-        fallbackCandidateTimestampNs = 0L
+        if (!available) return
+        try { nativeResetLiveObservationGate() }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
     }
 
 
