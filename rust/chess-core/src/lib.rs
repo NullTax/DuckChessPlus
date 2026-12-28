@@ -11528,8 +11528,12 @@ fn fallback_quiescence_moves(position:&crate::live::position::Position)->Vec<Str
 
 fn fallback_quiesce(position:&crate::live::position::Position,alpha0:i32,beta:i32,q_depth:i32,deadline:std::time::Instant)->i32 {
     let stand=fallback_evaluate(position);
-    if q_depth<=0 || std::time::Instant::now()>=deadline {return stand;}
+    if std::time::Instant::now()>=deadline {return stand;}
     let in_check=fallback_position_in_check(position);
+    if q_depth<=0 {
+        // A checkmated leaf must retain its terminal score even at the quiescence horizon.
+        return if in_check && position.legal_uci().is_empty() {-95_000} else {stand};
+    }
     let mut alpha=if in_check {alpha0} else {alpha0.max(stand)};
     if !in_check && stand>=beta {return beta;}
     let mut moves=fallback_quiescence_moves(position);
@@ -12051,6 +12055,15 @@ mod opening_lookup_tests {
         let mut fool=position;
         for uci in ["f2f3","e7e5","g2g4"] {fool=fool.apply_uci(uci).unwrap();}
         assert_eq!(san_for_uci(&fool,"d8h4").as_deref(),Some("Qh4#"));
+    }
+
+    #[test]
+    fn rust_quiescence_preserves_checkmate_at_the_search_horizon() {
+        let checkmate=crate::live::position::Position::parse(
+            "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1"
+        ).unwrap();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(1);
+        assert_eq!(fallback_quiesce(&checkmate, -100_000, 100_000, 0, deadline), -95_000);
     }
 
     #[test]
