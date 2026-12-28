@@ -1,4 +1,4 @@
-use jni::objects::{JClass, JString};
+use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::collections::HashMap;
@@ -7,6 +7,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ struct NativeProcess {
     child: Child,
     stdin: ChildStdin,
     receiver: Arc<Mutex<Receiver<ReadEvent>>>,
+    pending_bestmoves: Arc<AtomicUsize>,
 }
 
 static PROCESSES: OnceLock<Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>>> = OnceLock::new();
@@ -82,7 +84,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     if handle <= 0 { return JNI_FALSE; }
     let Some(path) = read_java_string(&mut env, &path) else { return JNI_FALSE; };
     let Some((child, stdin, receiver)) = start_process(&path) else { return JNI_FALSE; };
-    let entry = Arc::new(Mutex::new(NativeProcess { child, stdin, receiver: Arc::new(Mutex::new(receiver)) }));
+    let entry = Arc::new(Mutex::new(NativeProcess { child, stdin, receiver: Arc::new(Mutex::new(receiver)), pending_bestmoves: Arc::new(AtomicUsize::new(0)) }));
     let Ok(mut map) = processes().lock() else { return JNI_FALSE; };
     if let Some(old) = map.remove(&(handle as u64)) {
         if let Ok(mut old) = old.lock() {
@@ -159,6 +161,146 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             let _ = process.stdin.flush();
             if !matches!(process.child.try_wait(), Ok(Some(_))) { let _ = process.child.kill(); }
             let _ = process.child.wait();
+        }
+    }
+}
+
+ 
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeSearch(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    position_command: JString<'_>, movetime_ms: jlong, multipv: jint,
+    elo: jint, continuous: jboolean, callback: JObject<'_>
+) -> jstring {
+    if handle <= 0 || movetime_ms < 0 { return return_java_string(&mut env, "\0ERROR:Invalid native search arguments"); }
+    let Some(position_command) = read_java_string(&mut env, &position_command) else {
+        return return_java_string(&mut env, "\0ERROR:Invalid UCI position command");
+    };
+    if !position_command.starts_with("position fen ") || position_command.len() > MAX_UCI_COMMAND_BYTES ||
+        !position_command.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+        return return_java_string(&mut env, "\0ERROR:Unsafe UCI position command");
+    }
+    let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
+    let Some(entry) = entry else { return return_java_string(&mut env, "\0ERROR:Native Stockfish process unavailable"); };
+    let (receiver, pending) = match entry.lock() {
+        Ok(process) => (process.receiver.clone(), process.pending_bestmoves.clone()),
+        Err(_) => return return_java_string(&mut env, "\0ERROR:Native Stockfish process lock failed"),
+    };
+    let write = |command: &str| -> Result<(), String> {
+        if command.is_empty() || command.len() > MAX_UCI_COMMAND_BYTES ||
+            !command.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+            return Err("Invalid UCI command".to_owned());
+        }
+        let mut process = entry.lock().map_err(|_| "Native process lock failed".to_owned())?;
+        if !matches!(process.child.try_wait(), Ok(None)) {
+            return Err("Native Stockfish process exited".to_owned());
+        }
+        process.stdin.write_all(command.as_bytes()).map_err(|e| e.to_string())?;
+        process.stdin.write_all(b"\n").map_err(|e| e.to_string())?;
+        process.stdin.flush().map_err(|e| e.to_string())
+    };
+    let read = |timeout: Duration| -> Result<Option<String>, String> {
+        let receiver = receiver.lock().map_err(|_| "Native UCI reader lock failed".to_owned())?;
+        match receiver.recv_timeout(timeout) {
+            Ok(ReadEvent::Line(line)) => Ok(Some(line)),
+            Ok(ReadEvent::Eof) => Err("Native Stockfish output closed".to_owned()),
+            Ok(ReadEvent::Error(error)) => Err(error),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err("Native Stockfish output disconnected".to_owned()),
+        }
+    };
+    let fail = |env: &mut JNIEnv<'_>, message: String| {
+        return_java_string(env, &format!("\0ERROR:{message}"))
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    if let Err(error) = write("isready") { return fail(&mut env, error); }
+    let mut ready = false;
+    while std::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        match read(remaining.min(Duration::from_millis(250))) {
+            Ok(Some(line)) if line.trim() == "readyok" => { ready = true; break; }
+            Ok(Some(line)) if line.starts_with("bestmove ") => {
+                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => {}
+            Err(error) => return fail(&mut env, error),
+        }
+    }
+    if !ready { return fail(&mut env, "Native Stockfish isready timed out".to_owned()); }
+
+    let pv = multipv.clamp(1, 6);
+    let option_result = if elo < 0 {
+        write("setoption name UCI_LimitStrength value false")
+            .and_then(|_| write("setoption name Skill Level value 20"))
+    } else {
+        let target = elo.clamp(1320, 3190);
+        write("setoption name UCI_LimitStrength value true")
+            .and_then(|_| write(&format!("setoption name UCI_Elo value {target}")))
+    }.and_then(|_| write(&format!("setoption name MultiPV value {pv}")))
+      .and_then(|_| write(&position_command));
+    if let Err(error) = option_result { return fail(&mut env, error); }
+
+    let clamped_movetime = movetime_ms.clamp(50, 120_000);
+    pending.fetch_add(1, Ordering::AcqRel);
+    if let Err(error) = write(if continuous == JNI_TRUE {
+        "go infinite".to_owned().as_str()
+    } else {
+        // The command is sent immediately; the owned string remains alive for this call.
+        // Use a local below to avoid borrowing a temporary.
+        ""
+    }) {
+        if continuous == JNI_TRUE { return fail(&mut env, error); }
+    }
+    if continuous != JNI_TRUE {
+        if let Err(error) = write(&format!("go movetime {clamped_movetime}")) {
+            pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+            return fail(&mut env, error);
+        }
+    }
+    let idle_timeout = Duration::from_secs(120);
+    let search_deadline = std::time::Instant::now() + Duration::from_millis(clamped_movetime as u64 + 2_500);
+    loop {
+        let wait = if continuous == JNI_TRUE {
+            idle_timeout
+        } else {
+            let remaining = search_deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+                return fail(&mut env, "Native Stockfish search timed out".to_owned());
+            }
+            remaining
+        };
+        match read(wait) {
+            Ok(Some(line)) if line.starts_with("info ") => {
+                if line.contains(" pv ") {
+                    if let Ok(java_line) = env.new_string(&line) {
+                        let object = JObject::from(java_line);
+                        let _ = env.call_method(
+                            &callback, "accept", "(Ljava/lang/Object;)V",
+                            &[JValue::Object(&object)]
+                        );
+                        if env.exception_check().unwrap_or(false) {
+                            let _ = env.exception_clear();
+                        }
+                    }
+                }
+            }
+            Ok(Some(line)) if line.starts_with("bestmove ") => {
+                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+                return return_java_string(&mut env, &line);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                if continuous == JNI_TRUE {
+                    pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+                    return fail(&mut env, "Native Stockfish continuous search became idle".to_owned());
+                }
+            }
+            Err(error) => {
+                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+                return fail(&mut env, error);
+            }
         }
     }
 }
