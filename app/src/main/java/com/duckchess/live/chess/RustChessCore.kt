@@ -868,6 +868,24 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun formatFen(
+        board: CharArray,
+        whiteToMove: Boolean,
+        castlingMask: Int,
+        epSquare: Int,
+        halfmoveClock: Int,
+        fullmoveNumber: Int
+    ): String? {
+        if (!available || board.size != 64) return null
+        return try {
+            nativeFormatFen(
+                board.concatToString(), whiteToMove, castlingMask, epSquare, halfmoveClock, fullmoveNumber
+            ).takeIf { it.length in 60..160 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun positionKey(board: CharArray, whiteToMove: Boolean): String? {
         if (!available || board.size != 64) return null
         return try {
@@ -1285,6 +1303,12 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativePreferredOpeningMove(fen: String, lines: String): String
+
+    @JvmStatic
+    private external fun nativeFormatFen(
+        board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int,
+        halfmoveClock: Int, fullmoveNumber: Int
+    ): String
 
     @JvmStatic
     private external fun nativePositionKey(board: String, whiteToMove: Boolean): String
