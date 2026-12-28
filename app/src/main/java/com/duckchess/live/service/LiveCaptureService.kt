@@ -695,11 +695,20 @@ class LiveCaptureService : Service(), SettingsListener {
                 }
             }
             val userMadeMove = userMoveIndex >= 0
-            val newPendingQuality = if (
+            val analysisMatchesPosition = previousSnapshot.analysis?.fen == previousSnapshot.fen
+            val hasEvaluation = previousSnapshot.analysis?.evaluation != null
+            val pendingAfterMatches = pendingMoveQuality?.afterFen == previousSnapshot.fen
+            val submittedGenerationMatches = submittedMoveQualityGeneration == pendingMoveQuality?.generation
+            val qualityDecision = NativeLivePipeline.moveQualityTrackingDecision(
+                userMoveIndex, result.moves.size, analysisMatchesPosition, hasEvaluation,
+                result.boardChanged, isDuckFusionCorrection, result.status,
+                pendingAfterMatches, submittedGenerationMatches
+            )
+            val shouldStartPendingQuality = qualityDecision?.shouldStart ?: (
                 userMadeMove && result.moves.size == 1 && userMoveIndex == 0 &&
-                previousSnapshot.analysis?.fen == previousSnapshot.fen &&
-                previousSnapshot.analysis?.evaluation != null
-            ) {
+                    analysisMatchesPosition && hasEvaluation
+                )
+            val newPendingQuality = if (shouldStartPendingQuality) {
                 val playedMove = result.moves[0]
                 val brilliant = previousSnapshot.analysis?.suggestions?.any {
                     it.move == playedMove && it.category == MoveCategory.BRILLIANT
@@ -714,11 +723,11 @@ class LiveCaptureService : Service(), SettingsListener {
                     createdAtElapsedMs = SystemClock.elapsedRealtime()
                 )
             } else null
-            val preservesPendingGradeForOpponentReply = !userMadeMove &&
-                !isDuckFusionCorrection && result.boardChanged &&
-                result.status == "ACCEPTED_MOVE" && result.moves.size == 1 &&
-                pendingMoveQuality?.afterFen == previousSnapshot.fen &&
-                submittedMoveQualityGeneration == pendingMoveQuality?.generation
+            val preservesPendingGradeForOpponentReply = qualityDecision?.preservePending ?: (
+                !userMadeMove && !isDuckFusionCorrection && result.boardChanged &&
+                    result.status == "ACCEPTED_MOVE" && result.moves.size == 1 &&
+                    pendingAfterMatches && submittedGenerationMatches
+                )
             if (userMadeMove) {
                 cancelMoveQualityPolling()
                 pendingMoveQuality = newPendingQuality
