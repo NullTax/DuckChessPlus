@@ -254,7 +254,14 @@ class StockfishUciEngine(private val context: Context) {
         if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) fraction = min(fraction, 0.24)
         if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) fraction = min(fraction, 0.16)
         val hashMb = (((totalRamMb * fraction).toInt() / 64) * 64).coerceAtLeast(32).coerceAtMost(physicalCeiling)
-        return threads.coerceIn(1, availableCores) to (hashCap?.let { min(hashMb, it) } ?: hashMb)
+        val absoluteHashCap = when (level) {
+            "maximum" -> 878
+            "ultra" -> 1_024
+            else -> Int.MAX_VALUE
+        }
+        val requestedCap = hashMbOverride?.takeIf { it >= 32 }?.coerceAtMost(absoluteHashCap)
+            ?: absoluteHashCap
+        return threads.coerceIn(1, availableCores) to min(hashMb, requestedCap)
     }
     private fun nativeBackendLabel(profile: Pair<Int, Int>): String {
         val level = SettingsStore.get(context).settings.thinkingLevel
