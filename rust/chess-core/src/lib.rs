@@ -671,6 +671,28 @@ pub mod live {
             }
 
             #[test]
+            fn confirmed_history_reanchors_after_en_passant_capture() {
+                let before = "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2";
+                let after = "4k3/8/3P4/8/8/8/8/4K3 b - - 0 2";
+                let mut history = ConfirmedMoveHistory::default();
+                history.accept("", before, "ACCEPTED_SYNC", true, &[]);
+                history.accept(before, after, "ACCEPTED_MOVE", true, &["e5d6".to_owned()]);
+                assert!(history.moves.is_empty());
+                assert_eq!(history.position_command(after), format!("position fen {after}"));
+            }
+
+            #[test]
+            fn confirmed_history_reanchors_after_promotion() {
+                let before = "4k3/P7/8/8/8/8/8/4K3 w - - 0 1";
+                let after = "Q3k3/8/8/8/8/8/8/4K3 b - - 0 1";
+                let mut history = ConfirmedMoveHistory::default();
+                history.accept("", before, "ACCEPTED_SYNC", true, &[]);
+                history.accept(before, after, "ACCEPTED_MOVE", true, &["a7a8q".to_owned()]);
+                assert!(history.moves.is_empty());
+                assert_eq!(history.position_command(after), format!("position fen {after}"));
+            }
+
+            #[test]
             fn confirmed_history_reanchors_after_captures() {
                 let after_d5 = "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 2";
                 let after_exd5 = "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2";
