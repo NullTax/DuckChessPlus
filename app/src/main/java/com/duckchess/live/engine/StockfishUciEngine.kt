@@ -944,6 +944,29 @@ class StockfishUciEngine(private val context: Context) {
 
     private fun parseInfoLine(pos: ChessPosition, line: String, turnSign: Int): EngineLine? {
         if (line.length > MAX_UCI_LINE_LEN) return null
+        // Rust owns UCI token interpretation and legal PV validation. Kotlin only
+        // converts the already-validated first move into the Android display model.
+        val native = NativeLivePipeline.parseUciInfo(pos.toFen(), line)
+        if (native != null) {
+            val moveObj = pos.parseUciMove(native.move) ?: return null
+            val evalType = when (native.scoreType) {
+                "MATE" -> EvalType.MATE
+                "CP" -> EvalType.CP
+                else -> null
+            }
+            val evaluation = if (evalType != null && native.scoreValue != null) {
+                EvalScore(evalType, native.scoreValue, native.whiteExpectedScore)
+            } else null
+            return EngineLine(
+                rank = native.rank,
+                move = moveObj.uci(),
+                san = pos.toSan(moveObj),
+                evaluation = evaluation,
+                depth = native.depth,
+                pv = native.pv,
+                telemetry = native.telemetry
+            )
+        }
         val tokens = line.trim().split(' ')
         var depth = 0
         var selDepth = 0
