@@ -11388,7 +11388,7 @@ fn alien_guidance(position:&crate::live::position::Position)->Option<(String,boo
         let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
         if from>=0 && to>=0 && board[from as usize]==b'N' && (to==43 || to==45) {
             if let Some(after)=position.apply_uci(uci) {
-                if crate::attack_map(&after.board,false)&(1u64<<if after.white_to_move {4}else{60})!=0 {
+                if crate::attack_map(&after.board,false)&(1u64 << (if after.white_to_move {4}else{60}))!=0 {
                     return Some((uci.clone(),true,"Alien Gambit · Forced Knight sacrifice!!".into()));
                 }
             }
@@ -11538,6 +11538,12 @@ mod opening_lookup_tests {
         let black_keys=["sicilian","french","caro_kann","kings_indian","queens_gambit_declined","scandinavian","pirc","sicilian_najdorf","sicilian_dragon","accelerated_dragon","petrov","philidor","stafford","alekhine","modern","slav","queens_gambit_accepted","nimzo_indian","grunfeld","dutch","budapest"];
         assert_eq!(white_keys.len(),24);
         assert_eq!(black_keys.len(),21);
+        let white_line_count:usize=white_keys.iter().map(|key|
+            opening_catalogue_lines(true,key).unwrap().lines().count()).sum();
+        let black_line_count:usize=black_keys.iter().map(|key|
+            opening_catalogue_lines(false,key).unwrap().lines().count()).sum();
+        assert_eq!(white_line_count,165);
+        assert_eq!(black_line_count,44);
         for (white,keys) in [(true,white_keys.as_slice()),(false,black_keys.as_slice())] {
             for key in keys {
                 let lines=opening_catalogue_lines(white,key).expect("catalogue key");
