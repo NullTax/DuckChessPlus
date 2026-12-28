@@ -124,20 +124,18 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile private var nativeRequestCoordination = false
 
     private fun isCurrentRequest(requestGeneration: Long): Boolean {
-        if (nativeRequestCoordination) {
-            return RustChessCore.isCurrentEngineRequest(nativeRecoverySessionId, requestGeneration)
-                ?: (requestGeneration == generation.get())
-        }
-        return requestGeneration == generation.get()
+        if (requestGeneration != generation.get()) return false
+        if (!nativeRequestCoordination) return true
+        return RustChessCore.isCurrentEngineRequest(nativeRecoverySessionId, requestGeneration) ?: true
     }
 
     private fun invalidateCurrentRequest() {
+        generation.incrementAndGet()
+        nativeRequestCoordination = true
         val nativeGeneration = RustChessCore.invalidateEngineRequest(nativeRecoverySessionId)
         if (nativeGeneration != null) {
             generation.set(nativeGeneration)
-            nativeRequestCoordination = true
         } else {
-            generation.incrementAndGet()
             nativeRequestCoordination = false
         }
     }
@@ -369,9 +367,12 @@ class StockfishUciEngine(private val context: Context) {
         positionCommand: String? = null
     ) {
         synchronized(nativeRecoveryLock) {
-            val reqGen = RustChessCore.beginEngineRequest(nativeRecoverySessionId, pos.toFen())
-                ?.also { generation.set(it); nativeRequestCoordination = true }
-                ?: run { nativeRequestCoordination = false; generation.incrementAndGet() }
+            val fallbackGeneration = generation.incrementAndGet()
+            nativeRequestCoordination = true
+            val nativeGeneration = RustChessCore.beginEngineRequest(nativeRecoverySessionId, pos.toFen())
+            val reqGen = nativeGeneration ?: fallbackGeneration
+            if (nativeGeneration != null) generation.set(nativeGeneration)
+            else nativeRequestCoordination = false
             val submittedAtElapsedMs = SystemClock.elapsedRealtime()
             val request = PendingAnalysisRequest(
                 pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult,
