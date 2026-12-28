@@ -123,7 +123,16 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private var uiCaptureBitmap: Bitmap? = null
     private var uiCaptureCanvas: Canvas? = null
     private var transferPixels: IntArray = IntArray(0)
+    // Two-buffer latest-frame handoff: the analysis worker owns workerPixels while
+    // capture writes only pendingPixels. A short lock protects buffer swaps, never
+    // image recognition or JNI work.
     private var workerPixels: IntArray = IntArray(0)
+    private var pendingPixels: IntArray = IntArray(0)
+    private val pendingFrameLock = Any()
+    private var pendingFrameAvailable = false
+    private var pendingFrameWidth = 0
+    private var pendingFrameHeight = 0
+    private var pendingFrameScrubGeneration = 0L
     private var capW = 0
     private var capH = 0
 
@@ -1285,9 +1294,17 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val bitmap = uiCaptureBitmap
         if (captureMemoryDirty || releaseBitmap) {
             if (bitmap != null && !bitmap.isRecycled) bitmap.eraseColor(0)
-            if (transferPixels.isNotEmpty()) transferPixels.fill(0)
-            if (workerPixels.isNotEmpty()) workerPixels.fill(0)
+            synchronized(pendingFrameLock) {
+                if (transferPixels.isNotEmpty()) transferPixels.fill(0)
+                if (pendingPixels.isNotEmpty()) pendingPixels.fill(0)
+                pendingFrameAvailable = false
+                pendingFrameWidth = 0
+                pendingFrameHeight = 0
+                pendingFrameScrubGeneration = captureScrubGen.get()
+            }
             captureMemoryDirty = false
+            // The worker may currently be reading its buffer; clear it only after
+            // the current worker task has observed the scrub-generation change.
             analysisHandler?.post {
                 if (workerPixels.isNotEmpty()) workerPixels.fill(0)
             }
@@ -1297,6 +1314,12 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             uiCaptureBitmap = null
             uiCaptureCanvas = null
             transferPixels = IntArray(0)
+            synchronized(pendingFrameLock) {
+                pendingPixels = IntArray(0)
+                pendingFrameAvailable = false
+                pendingFrameWidth = 0
+                pendingFrameHeight = 0
+            }
             workerPixels = IntArray(0)
             capW = 0
             capH = 0
@@ -1304,7 +1327,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     }
 
     private fun captureAndDispatchFrame() {
-        if (!activityResumed || webViewDestroyed || analysisBusy.get()) return
+        // Keep capturing while analysis is busy. The single pending slot is replaced
+        // by the newest frame, so recognition never accumulates a stale frame queue.
+        if (!activityResumed || webViewDestroyed) return
         if (isSensitiveAuthState(chessWebView.url)) {
             scrubInAppCaptureMemory(releaseBitmap = false)
             return
@@ -1331,7 +1356,12 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             uiCaptureBitmap = bitmap
             uiCaptureCanvas = canvas
             transferPixels = IntArray(targetWidth * targetHeight)
-            workerPixels = IntArray(targetWidth * targetHeight)
+            synchronized(pendingFrameLock) {
+                pendingPixels = IntArray(targetWidth * targetHeight)
+                pendingFrameAvailable = false
+                pendingFrameWidth = 0
+                pendingFrameHeight = 0
+            }
             capW = targetWidth
             capH = targetHeight
         }
@@ -1351,27 +1381,73 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         if (source.size < frameLength) return
         bitmap.getPixels(source, 0, frameWidth, 0, 0, frameWidth, frameHeight)
 
-        // Pixel copying is Android-specific. Native Rust owns 48x48 frame-difference
-        // gating, recognition scheduling and all subsequent computational decisions.
-        val worker = workerPixels
-        if (worker.size < frameLength) {
-            workerPixels = IntArray(frameLength)
-        }
-        val workerBuffer = workerPixels
+        // Pixel copying is Android-specific. Rust still owns frame gating,
+        // recognition, board state, DuckFusion and all computational decisions.
+        // Capture writes only the pending buffer; it never mutates the buffer currently
+        // being read by the analysis worker.
         val scrubGeneration = captureScrubGen.get()
-        System.arraycopy(source, 0, workerBuffer, 0, frameLength)
-        if (!analysisBusy.compareAndSet(false, true)) return
+        val shouldStartWorker = synchronized(pendingFrameLock) {
+            if (pendingPixels.size != frameLength) pendingPixels = IntArray(frameLength)
+            System.arraycopy(source, 0, pendingPixels, 0, frameLength)
+            pendingFrameWidth = frameWidth
+            pendingFrameHeight = frameHeight
+            pendingFrameScrubGeneration = scrubGeneration
+            pendingFrameAvailable = true
+            analysisBusy.compareAndSet(false, true)
+        }
+        if (shouldStartWorker) {
+            val posted = analysisHandler?.post { drainLatestCapturedFrames() } ?: false
+            if (!posted) analysisBusy.set(false)
+        }
+    }
 
-        analysisHandler?.post {
-            try {
-                if (scrubGeneration == captureScrubGen.get() && !isPasswordInputFocused) {
-                    processCapturedPixels(workerBuffer, frameWidth, frameHeight)
+    /**
+     * Processes one frame at a time while always taking the newest pending capture.
+     * Obsolete pending frames are overwritten; there is no unbounded queue and no
+     * capture-side wait for CNN inference or Rust synchronization.
+     */
+    private fun drainLatestCapturedFrames() {
+        while (true) {
+            val frame = synchronized(pendingFrameLock) {
+                if (!pendingFrameAvailable) {
+                    null
+                } else {
+                    val pixels = pendingPixels
+                    pendingPixels = workerPixels
+                    workerPixels = pixels
+                    pendingFrameAvailable = false
+                    Triple(
+                        pixels,
+                        pendingFrameWidth,
+                        pendingFrameHeight
+                    ) to pendingFrameScrubGeneration
                 }
-            } catch (_: Throwable) {
-            } finally {
-                analysisBusy.set(false)
             }
-        } ?: run { analysisBusy.set(false) }
+            if (frame == null) {
+                // Clear busy while holding the same lock used by capture enqueue.
+                // This closes the lost-wakeup race between the final drain and a new frame.
+                val restart = synchronized(pendingFrameLock) {
+                    analysisBusy.set(false)
+                    pendingFrameAvailable && analysisBusy.compareAndSet(false, true)
+                }
+                if (restart) continue
+                return
+            }
+
+            val (packet, scrubGeneration) = frame
+            val (pixels, width, height) = packet
+            if (scrubGeneration == captureScrubGen.get() &&
+                !isPasswordInputFocused && activityResumed && !webViewDestroyed
+            ) {
+                try {
+                    processCapturedPixels(pixels, width, height)
+                } catch (_: Throwable) {
+                    // A failed frame must not prevent the newest pending frame from running.
+                }
+            } else if (scrubGeneration != captureScrubGen.get()) {
+                pixels.fill(0)
+            }
+        }
     }
 
     private fun processCapturedPixels(pixels: IntArray, w: Int, h: Int) {
