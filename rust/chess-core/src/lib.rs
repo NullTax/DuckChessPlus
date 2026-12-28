@@ -11720,7 +11720,7 @@ mod position_validity_tests {
         ).unwrap();
         let checked_board=String::from_utf8(checked.board.to_vec()).unwrap();
         assert!(!is_valid_chess_position(&checked_board,true));
-        let no_black_king="RNBQKBNRPPPPPPPP................................pppppppp";
+        let no_black_king="RNBQKBNRPPPPPPPP................................pppppppprnbq.bnr";
         assert!(!is_valid_chess_position(no_black_king,true));
     }
 }
