@@ -11773,6 +11773,22 @@ mod opening_lookup_tests {
     }
 
     #[test]
+    #[test]
+    fn rust_opening_classification_preserves_alien_sacrifice_labels() {
+        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let position=crate::live::position::Position::parse(start).unwrap();
+        assert_eq!(classify_opening_guidance(&position,"e2e4","alien_gambit"),
+            (false,"Alien Gambit guidance".to_owned()));
+        assert_eq!(classify_opening_guidance(&position,"e2e4","italian"),
+            (false,"In opening book".to_owned()));
+        let mut after=position;
+        for uci in ["e2e4","c7c6","d2d4","d7d5","b1c3","d5e4","c3e4","g8f6","e4g5","h7h6"] {
+            after=after.apply_uci(uci).unwrap();
+        }
+        assert_eq!(classify_opening_guidance(&after,"g5f7","alien_gambit"),
+            (true,"Alien Gambit · Forced Knight Sacrifice!!".to_owned()));
+    }
+
     fn alien_gambit_rust_guidance_launches_and_forces_the_knight_sacrifice() {
         let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         let mut position=crate::live::position::Position::parse(start).unwrap();
