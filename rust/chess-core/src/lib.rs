@@ -1207,6 +1207,11 @@ pub mod live {
             }
         }
         
+        pub fn visible_suggestion_count(thinking_level:&str,move_count:i32)->usize {
+            if thinking_level=="maximum" || thinking_level=="ultra" {1}
+            else {(move_count.max(1) as usize).clamp(1,6)}
+        }
+
         static STOCKFISH_ENGINE_COORDINATORS: OnceLock<Mutex<HashMap<i64, EngineCoordinator>>> = OnceLock::new();
 
         fn stockfish_engine_coordinators() -> &'static Mutex<HashMap<i64, EngineCoordinator>> {
@@ -2390,11 +2395,7 @@ pub mod live {
                 _ => orientation != "black",
             };
             let is_player_turn = position.white_to_move == player_white;
-            let visible_count = if level == "maximum" || level == "ultra" {
-                1
-            } else {
-                (move_count.max(1) as usize).clamp(1, 6)
-            };
+            let visible_count = super::engine::visible_suggestion_count(&level,move_count);
             let selected = super::engine::select_suggestions(
                 position, is_player_turn, &fresh, &previous, visible_count
             );
