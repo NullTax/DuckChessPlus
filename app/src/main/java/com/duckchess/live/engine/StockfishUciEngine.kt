@@ -472,6 +472,9 @@ class StockfishUciEngine(private val context: Context) {
         }
         if (selectedMode == "full" && !nativeFailed &&
             ensureNativeStartedOnce(currentSettings.nativeEngineVersion, hashMbOverride)) {
+            if (reqGen != generation.get()) {
+                return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+            }
             val profile = resourceProfile(hashMbOverride)
             activeBackendStatus = nativeBackendLabel(profile)
             try {
