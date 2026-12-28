@@ -35,6 +35,7 @@ internal data class RustMotionTrack(
 )
 
 internal data class RustAlienGuidance(val uci: String, val brilliant: Boolean, val reason: String)
+internal data class RustGuidanceClassification(val brilliant: Boolean, val reason: String)
 
 internal data class ChessTalScanResult(
     val fen: String,
@@ -807,6 +808,17 @@ object RustChessCore {
         }
     }
 
+    fun classifyOpeningGuidance(fen: String, uci: String, openingKey: String): RustGuidanceClassification? {
+        if (!available || fen.length > 160 || uci.length !in 4..5 || openingKey.length > 64) return null
+        return try {
+            val fields = nativeClassifyOpeningGuidance(fen, uci, openingKey).split('\n', limit = 2)
+            if (fields.size != 2 || fields[0] !in setOf("BEST", "BRILLIANT") || fields[1].isBlank()) null
+            else RustGuidanceClassification(fields[0] == "BRILLIANT", fields[1])
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun alienGambitGuidance(fen: String): RustAlienGuidance? {
         if (!available || fen.length > 160) return null
         return try {
@@ -1236,6 +1248,9 @@ object RustChessCore {
         board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int,
         targetBoard: String, maxPlies: Int
     ): IntArray
+
+    @JvmStatic
+    private external fun nativeClassifyOpeningGuidance(fen: String, uci: String, openingKey: String): String
 
     @JvmStatic
     private external fun nativeAlienGambitGuidance(fen: String): String
