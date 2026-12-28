@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.ComponentName
 import android.content.res.ColorStateList
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -60,6 +62,9 @@ import com.duckchess.live.service.DuckChessAccessibilityService
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.net.InetAddress
 import java.net.Socket
 import java.net.URL
@@ -88,6 +93,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     private var batteryOptimizationButton: Button? = null
     private var wirelessDebuggingListener: ((WirelessDebuggingStatus) -> Unit)? = null
     private var chessPlusStoragePromptShown = false
+    private var pendingRustLogExport: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -558,6 +564,21 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_RUST_LOG_EXPORT) {
+            if (resultCode == RESULT_OK && data?.data != null) {
+                try {
+                    contentResolver.openOutputStream(data.data!!)?.bufferedWriter(Charsets.UTF_8)?.use {
+                        it.write(pendingRustLogExport)
+                    } ?: throw IllegalStateException("Unable to open selected file")
+                    Toast.makeText(this, "Rust logs saved", Toast.LENGTH_LONG).show()
+                } catch (error: Exception) {
+                    Toast.makeText(this, "Could not save logs: ${error.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+            pendingRustLogExport = ""
+            return
+        }
+
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_CHESS_PLUS_STORAGE_TREE) {
             val treeUri = if (resultCode == RESULT_OK) data?.data else null
@@ -1014,6 +1035,77 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             .show()
     }
 
+
+    private fun openRustCoreLogsDialog() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        val explanation = TextView(this).apply {
+            text = "Temporary Rust-core event buffer. Entries are generated inside Rust and include board processing, state synchronization, engine request lifecycle and tactical fallback events. The in-memory buffer is bounded and is cleared when the app process ends."
+            setTextColor(Color.parseColor("#AEB7A4"))
+            textSize = 11f
+        }
+        content.addView(explanation)
+        val logText = TextView(this).apply {
+            text = com.duckchess.live.chess.RustChessCore.readCoreLogs()
+            setTextColor(Color.parseColor("#DCE6D3"))
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        val logScroll = ScrollView(this).apply {
+            background = cardBg("#0D110B", "#39452E", 8)
+            addView(logText)
+        }
+        content.addView(logScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(340)
+        ).apply { topMargin = dp(8) })
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun action(label: String, onClick: () -> Unit): Button =
+            Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 11f
+                setTextColor(Color.parseColor("#D9FF61"))
+                background = cardBg("#222B1B", "#5E7429", 8)
+                filterTouchesWhenObscured = true
+                setOnClickListener { onClick() }
+            }
+        actions.addView(action("Refresh") {
+            logText.text = com.duckchess.live.chess.RustChessCore.readCoreLogs()
+            logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+        }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(4) })
+        actions.addView(action("Copy all") {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("DuckChess+ Rust Core Logs", logText.text))
+            Toast.makeText(this, "Rust logs copied", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
+        actions.addView(action("Save .txt") {
+            pendingRustLogExport = com.duckchess.live.chess.RustChessCore.readCoreLogs()
+            val stamp = SimpleDateFormat("HH-mm", Locale.US).format(Date())
+            val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TITLE, "Logs($stamp)-($date).txt")
+            }
+            startActivityForResult(intent, REQ_RUST_LOG_EXPORT)
+        }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(4) })
+        content.addView(actions, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        ).apply { topMargin = dp(8) })
+        AlertDialog.Builder(this)
+            .setTitle("Rust Core Logs")
+            .setView(content)
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun openSettingsDialog() {
         val cfg = settingsStore.settings
         val box = LinearLayout(this).apply {
@@ -1085,7 +1177,24 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             }
             setSelection(if (selected >= 0) selected else 0)
         }
-        box.addView(engineSpinner)
+        val engineRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        engineRow.addView(engineSpinner, LinearLayout.LayoutParams(0, dp(48), 1f))
+        val rustLogsButton = Button(this).apply {
+            text = "Rust Logs"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.parseColor("#D9FF61"))
+            background = cardBg("#222B1B", "#5E7429", 9)
+            filterTouchesWhenObscured = true
+            setOnClickListener { openRustCoreLogsDialog() }
+        }
+        engineRow.addView(rustLogsButton, LinearLayout.LayoutParams(dp(104), dp(44)).apply {
+            marginStart = dp(8)
+        })
+        box.addView(engineRow)
 
         box.addView(makeInfoLabel(
             "YOUR PLAYING SIDE",
@@ -1611,6 +1720,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
     companion object {
         private const val REQ_MEDIA_PROJECTION = 4101
+        private const val REQ_RUST_LOG_EXPORT = 4110
         private const val REQ_CHESS_PLUS_STORAGE_TREE = 4108
         private const val MAX_UPDATE_JSON_BYTES = 256 * 1024
         private const val GITHUB_LATEST_RELEASE_API =
