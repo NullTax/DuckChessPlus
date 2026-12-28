@@ -2025,14 +2025,18 @@ pub mod live {
                 pipeline.capture_buffer.clone()
             };
             let capture_wait_started = std::time::Instant::now();
-            let mut reusable_capture = capture_buffer.lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut reusable_capture = capture_buffer.try_lock().ok();
+            let capture_lock_wait_us = capture_wait_started.elapsed().as_micros() as u64;
             vision_performance().last_capture_buffer_wait_us.store(
-                capture_wait_started.elapsed().as_micros() as u64, Ordering::Relaxed
+                capture_lock_wait_us, Ordering::Relaxed
             );
             let copy_started = std::time::Instant::now();
             let needs_temporary_capture =
-                count.saturating_mul(std::mem::size_of::<i32>()) > MAX_REUSED_CAPTURE_BYTES;
+                count.saturating_mul(std::mem::size_of::<i32>()) > MAX_REUSED_CAPTURE_BYTES ||
+                reusable_capture.is_none();
+            if reusable_capture.is_none() && !needs_temporary_capture {
+                vision_performance().frame_buffer_lock_bypasses.fetch_add(1, Ordering::Relaxed);
+            }
             let mut temporary_capture =
                 needs_temporary_capture.then(|| vec![0i32; count]);
             let argb: &[i32] = if let Some(frame) = temporary_capture.as_mut() {
@@ -2041,11 +2045,14 @@ pub mod live {
                 }
                 frame.as_slice()
             } else {
-                reusable_capture.resize(count, 0);
-                if env.get_int_array_region(&pixels, 0, &mut reusable_capture[..count]).is_err() {
+                let Some(reusable) = reusable_capture.as_mut() else {
+                    return std::ptr::null_mut();
+                };
+                reusable.resize(count, 0);
+                if env.get_int_array_region(&pixels, 0, &mut reusable[..count]).is_err() {
                     return std::ptr::null_mut();
                 }
-                &reusable_capture[..count]
+                &reusable[..count]
             };
             vision_performance().last_jni_copy_us.store(
                 copy_started.elapsed().as_micros() as u64, Ordering::Relaxed
