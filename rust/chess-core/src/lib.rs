@@ -482,6 +482,7 @@ pub mod live {
         pub struct ConfirmedMoveHistory {
             anchor_fen: Option<String>,
             moves: Vec<String>,
+            current_position: Option<super::position::Position>,
         }
 
         impl ConfirmedMoveHistory {
@@ -510,7 +511,11 @@ pub mod live {
                 }
 
                 if !board_changed {
-                    if self.replay().map_or(true, |position| position.fen() != current_fen) {
+                    // The last accepted transition already validated this exact position.
+                    // Replaying the complete game for every unchanged camera frame was
+                    // redundant and held the live-session mutex during Ultra scheduling.
+                    if self.current_position.as_ref()
+                        .map_or(true, |position| position.fen() != current_fen) {
                         self.reset(current_fen);
                     }
                     return;
@@ -524,7 +529,9 @@ pub mod live {
                 if self.anchor_fen.is_none() {
                     self.anchor_fen = Some(previous_fen.to_owned());
                 }
-                let mut replay = self.replay();
+                let mut replay = self.current_position.clone()
+                    .filter(|position| position.fen() == previous_fen)
+                    .or_else(|| self.replay());
                 if replay.as_ref().map_or(true, |position| position.fen() != previous_fen) {
                     self.anchor_fen = Some(previous_fen.to_owned());
                     self.moves.clear();
@@ -547,6 +554,7 @@ pub mod live {
                     return;
                 }
 
+                self.current_position = Some(position);
                 self.moves.extend(accepted_moves.iter().cloned());
                 if self.moves.len() > 384 {
                     self.reset(current_fen);
@@ -556,13 +564,14 @@ pub mod live {
             pub fn reset(&mut self, fen: &str) {
                 self.anchor_fen = Some(fen.to_owned());
                 self.moves.clear();
+                self.current_position = super::position::Position::parse(fen);
             }
 
             pub fn position_command(&self, current_fen: &str) -> String {
                 let Some(anchor) = self.anchor_fen.as_deref() else {
                     return format!("position fen {current_fen}");
                 };
-                let Some(position) = self.replay() else {
+                let Some(position) = self.current_position.as_ref() else {
                     return format!("position fen {current_fen}");
                 };
                 if position.fen() != current_fen {
@@ -628,6 +637,22 @@ pub mod live {
                 assert_eq!(history.moves.len(), 2);
                 assert_eq!(history.position_command(AFTER_E5_FEN),
                     format!("position fen {START_FEN} moves e2e4 e7e5"));
+            }
+
+            #[test]
+            fn unchanged_accepted_frames_keep_cached_ultra_position_and_full_repetition_history() {
+                let mut history = ConfirmedMoveHistory::default();
+                history.accept("", START_FEN, "ACCEPTED_SYNC", true, &[]);
+                history.accept(START_FEN, AFTER_E4_FEN, "ACCEPTED_MOVE", true, &["e2e4".to_owned()]);
+                history.accept(AFTER_E4_FEN, AFTER_E5_FEN, "ACCEPTED_MOVE", true, &["e7e5".to_owned()]);
+                for _ in 0..64 {
+                    history.accept(AFTER_E5_FEN, AFTER_E5_FEN, "RECOVERED_UNCHANGED", false, &[]);
+                }
+                assert_eq!(history.moves, vec!["e2e4".to_owned(), "e7e5".to_owned()]);
+                assert_eq!(
+                    history.position_command(AFTER_E5_FEN),
+                    format!("position fen {START_FEN} moves e2e4 e7e5")
+                );
             }
 
             #[test]
