@@ -266,7 +266,8 @@ fn read_process_line(
     let receiver = receiver.lock().map_err(|_| "Native UCI reader lock failed".to_owned())?;
     match receiver.recv_timeout(timeout) {
         Ok(ReadEvent::Line(line)) => {
-            super::core_log(&format!("stockfish.uci.receive {}", line));
+            // Stockfish emits frequent "info" lines; don't serialize every line
+            // into the diagnostic buffer on the engine's hot path.
             Ok(Some(line))
         }
         Ok(ReadEvent::Eof) => {
@@ -1982,7 +1983,8 @@ pub mod live {
         ) -> jstring {
             if width < 160 || height < 160 || width > 4096 || height > 4096 ||
                 frame_sequence <= 0 || timestamp_ms < 0 { return std::ptr::null_mut(); }
-            crate::core_log(&format!("vision.frame.begin session={} sequence={} size={}x{} force_sync={} side={}", session_id, frame_sequence, width, height, force_sync == JNI_TRUE, preferred_side));
+            // Per-frame logging is intentionally disabled: formatting and locking a
+            // diagnostic buffer on every capture adds latency to the live vision path.
             let Some(preferred_side) = read_string(&mut env, &preferred_side) else {
                 return std::ptr::null_mut();
             };
