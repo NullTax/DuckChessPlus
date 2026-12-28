@@ -425,19 +425,40 @@ class StockfishUciEngine(private val context: Context) {
             executor.execute {
                 if (!isCurrentRequest(request.generation)) return@execute
                 Log.i("DuckChessEngine", "analysis_worker_started generation=${request.generation} queueWaitMs=${SystemClock.elapsedRealtime() - request.submittedAtElapsedMs}")
-                val result = analyzeSync(
-                    request.position,
-                    request.movetimeMs,
-                    request.multipv,
-                    request.elo,
-                    request.generation,
-                    request.continuous,
-                    request.onUpdate,
-                    request.hashMb,
-                    request.positionCommand
-                )
+                val result = try {
+                    analyzeSync(
+                        request.position,
+                        request.movetimeMs,
+                        request.multipv,
+                        request.elo,
+                        request.generation,
+                        request.continuous,
+                        request.onUpdate,
+                        request.hashMb,
+                        request.positionCommand
+                    )
+                } catch (error: Exception) {
+                    // A failed search must still complete its matching live-pipeline
+                    // request. Otherwise Rust keeps this FEN marked as in-flight and
+                    // begin_if_changed() refuses every retry for the same board.
+                    Log.e(
+                        "DuckChessEngine",
+                        "analysis_worker_failed generation=${request.generation} fen=${request.position.toFen()}",
+                        error
+                    )
+                    activeBackendStatus = "Stockfish search failed · retrying"
+                    AnalysisSnapshot(request.position.toFen(), null, null, null, 0, emptyList())
+                }
                 if (isCurrentRequest(request.generation)) {
-                    request.onResult(result)
+                    try {
+                        request.onResult(result)
+                    } catch (callbackError: Exception) {
+                        Log.e(
+                            "DuckChessEngine",
+                            "analysis_result_callback_failed generation=${request.generation}",
+                            callbackError
+                        )
+                    }
                 }
             }
         } catch (_: RejectedExecutionException) {
