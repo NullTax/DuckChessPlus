@@ -51,6 +51,7 @@ object ChessPlusStorage {
     @Volatile private var crashContext: Context? = null
     @Volatile private var previousCrashHandler: Thread.UncaughtExceptionHandler? = null
     @Volatile private var crashHandlerInstalled = false
+    @Volatile private var lastEngineContext = "unknown"
 
     fun hasValidAccess(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -134,6 +135,7 @@ object ChessPlusStorage {
                 .append(Build.MODEL.orEmpty()).append('\n')
             report.append("process_id=").append(Process.myPid()).append('\n')
             report.append("thread=").append(thread.name).append(" (id=").append(thread.id).append(")\n")
+            report.append("engine_context_at_crash=").append(lastEngineContext).append('\n')
             report.append("exception_type=").append(error.javaClass.name).append('\n')
             report.append("exception_message=").append(error.message.orEmpty().take(2000)).append("\n\n")
             report.append("exception_and_cause_stacktrace:\n")
@@ -190,6 +192,7 @@ object ChessPlusStorage {
         if (type.isBlank()) return
         addBreadcrumb(type)
         val payload = runCatching { JSONObject(details.toString()) }.getOrElse { JSONObject() }
+        captureEngineContext(type, payload)
         enqueue(context.applicationContext) { persistEvent(context.applicationContext, type, payload) }
     }
 
@@ -199,8 +202,19 @@ object ChessPlusStorage {
         val app = context.applicationContext
         enqueue(app) {
             val payload = runCatching { JSONObject(details().toString()) }.getOrElse { JSONObject() }
+            captureEngineContext(type, payload)
             persistEvent(app, type, payload)
         }
+    }
+
+    private fun captureEngineContext(type: String, payload: JSONObject) {
+        if (type != "engine_start" && type != "engine_failure" && type != "engine_dispatch") return
+        val fields = listOf("backend", "engine_name", "selected_mode", "thinking_level")
+            .mapNotNull { key ->
+                val value = payload.optString(key, "").take(80)
+                if (value.isBlank() || value == "null") null else "$key=$value"
+            }
+        if (fields.isNotEmpty()) lastEngineContext = fields.joinToString(", ")
     }
 
     private fun addBreadcrumb(type: String) {
