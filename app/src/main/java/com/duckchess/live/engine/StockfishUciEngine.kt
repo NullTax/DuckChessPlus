@@ -822,16 +822,13 @@ class StockfishUciEngine(private val context: Context) {
             throw IOException("Rust could not begin the native Stockfish search")
         }
 
-        var sentStop = false
-        var stopRequestedAtMs = 0L
         val searchStartedAtMs = SystemClock.elapsedRealtime()
         try {
-            // If a newer board won the race while Rust was preparing this request, its
-            // cancellation flag is consumed by the Rust controller immediately after go.
+            // A newer board may supersede this request between executor dispatch and
+            // native search entry. End the native search lease without issuing stale go.
             if (reqGen != generation.get()) {
-                stopRequestedAtMs = SystemClock.elapsedRealtime()
-                sentStop = NativeStockfishTransport.write(handle, "stop")
-                Log.i("DuckChessEngine", "native_stop_requested generation=${reqGen} sent=${sentStop} phase=rust_dispatch")
+                Log.i("DuckChessEngine", "native_search_skipped_superseded generation=${reqGen}")
+                return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
             }
 
             val pvMap = HashMap<Int, EngineLine>()
@@ -880,18 +877,11 @@ class StockfishUciEngine(private val context: Context) {
                 ?.takeIf { it != "(none)" }
                 ?.let { pos.parseUciMove(it)?.uci() }
             val gotBestMove = true
-            if (reqGen != generation.get() && stopRequestedAtMs > 0L) {
-                Log.i(
-                    "DuckChessEngine",
-                    "native_stop_acknowledged generation=${reqGen} stopWaitMs=${SystemClock.elapsedRealtime() - stopRequestedAtMs}"
-                )
-            }
-
             val baseSnapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
             val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
                 baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
             } else baseSnapshot
-            if (!sentStop && reqGen == generation.get() && snapshot.bestMove != null) {
+            if (reqGen == generation.get() && snapshot.bestMove != null) {
                 putCachedAnalysis(cacheKey, snapshot)
             }
             return snapshot
