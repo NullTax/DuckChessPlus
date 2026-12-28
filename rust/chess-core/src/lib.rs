@@ -9777,6 +9777,20 @@ fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,reque
     (mode.to_owned(),uses_history,label.to_owned(),ceiling)
 }
 
+#[cfg(test)]
+mod engine_selection_policy_tests {
+    use super::*;
+    #[test]
+    fn rust_policy_preserves_backend_history_labels_and_hash_caps() {
+        assert_eq!(native_engine_selection_policy("full","ultra",-1),
+            ("full".to_owned(),true,"Ultra".to_owned(),1024));
+        assert_eq!(native_engine_selection_policy("unexpected","maximum",1024),
+            ("lite".to_owned(),false,"Maximum".to_owned(),878));
+        assert_eq!(native_engine_selection_policy("lite","maximum",512).3,512);
+        assert_eq!(native_engine_selection_policy("lite","balanced",512).3,-1);
+    }
+}
+
 fn cap_native_engine_hash_mb(thinking_level: &str, requested_hash_mb: i32, computed_hash_mb: i32) -> i32 {
     let absolute_cap = match thinking_level {
         "maximum" => Some(878),
