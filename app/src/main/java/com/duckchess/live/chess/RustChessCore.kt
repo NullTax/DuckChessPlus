@@ -803,6 +803,16 @@ object RustChessCore {
         }
     }
 
+    fun positionKey(board: CharArray, whiteToMove: Boolean): String? {
+        if (!available || board.size != 64) return null
+        return try {
+            nativePositionKey(board.concatToString(), whiteToMove)
+                .takeIf { it.length in 3..80 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun parseFen(fen: String): LongArray? {
         if (!available || fen.length > 160) return null
         return try {
@@ -1192,6 +1202,9 @@ object RustChessCore {
         board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int,
         targetBoard: String, maxPlies: Int
     ): IntArray
+
+    @JvmStatic
+    private external fun nativePositionKey(board: String, whiteToMove: Boolean): String
 
     @JvmStatic
     private external fun nativeParseFen(fen: String): LongArray
