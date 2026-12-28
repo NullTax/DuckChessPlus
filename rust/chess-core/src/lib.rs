@@ -2281,7 +2281,7 @@ pub mod live {
                         pipeline.duck_fusion.reset();
                     }
                 }
-                if resuming_from_idle {
+                if resuming_from_idle && ticket_is_current {
                     if accepted_position {
                         pipeline.duck_idler.activate_after_sync();
                         pipeline.duck_fusion.reset();
