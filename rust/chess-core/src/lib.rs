@@ -10359,7 +10359,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetEn
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeReadCoreLogs(
-    mut env: JNIEnv<'_>, _class: JClass, clear: jboolean,
+    env: JNIEnv<'_>, _class: JClass, clear: jboolean,
 ) -> jstring {
     let mut logs = core_log_buffer().lock().unwrap_or_else(|p| p.into_inner());
     let output = logs.iter().cloned().collect::<Vec<_>>().join("\\n");
@@ -11033,7 +11033,7 @@ mod rgba_capture_tests {
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePackArgbFromRgba(
-    mut env: JNIEnv<'_>, _class: JClass<'_>, bytes: JByteArray<'_>,
+    env: JNIEnv<'_>, _class: JClass<'_>, bytes: JByteArray<'_>,
     width: jint, height: jint, pixel_stride: jint, row_stride: jint,
 ) -> jintArray {
     let (width, height, pixel_stride, row_stride) =
