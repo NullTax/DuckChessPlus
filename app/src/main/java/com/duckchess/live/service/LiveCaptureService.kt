@@ -69,6 +69,16 @@ class LiveCaptureService : Service(), SettingsListener {
     private val sessionId = System.nanoTime().coerceAtLeast(1L)
     private val frameSequence = AtomicLong(0L)
     private val processingFrame = AtomicBoolean(false)
+    private val pendingCaptureLock = Any()
+    private var pendingCapturePixels = IntArray(0)
+    private var workerCapturePixels = IntArray(0)
+    private var pendingCaptureAvailable = false
+    private var pendingCaptureWidth = 0
+    private var pendingCaptureHeight = 0
+    private var pendingCaptureSequence = 0L
+    private var pendingCaptureTimestampMs = 0L
+    private var pendingCaptureConvertUs = 0L
+    private var pendingCaptureForceSync = false
 
     private lateinit var settingsStore: SettingsStore
     private lateinit var stockfish: StockfishUciEngine
@@ -93,6 +103,8 @@ class LiveCaptureService : Service(), SettingsListener {
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
+    private var analysisThread: HandlerThread? = null
+    private var analysisHandler: Handler? = null
     private var engineDispatchThread: HandlerThread? = null
     private var engineDispatchHandler: Handler? = null
     private var windowManager: WindowManager? = null
@@ -106,7 +118,7 @@ class LiveCaptureService : Service(), SettingsListener {
     private var screenDpi = 420
     private var captureWidth = 720
     private var captureHeight = 1280
-    // Reused on the single capture worker; processingFrame prevents concurrent mutation.
+    // Capture-thread-only conversion scratch; worker receives an immutable swapped snapshot.
     private var reusableCapturePixels = IntArray(0)
     private var reusableCaptureRowBytes = ByteArray(0)
     private var activeAutoPlaySignature: String? = null
@@ -413,10 +425,6 @@ class LiveCaptureService : Service(), SettingsListener {
         val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
         imageReader = reader
         reader.setOnImageAvailableListener({ source ->
-            if (!processingFrame.compareAndSet(false, true)) {
-                try { source.acquireLatestImage()?.close() } catch (_: Throwable) { }
-                return@setOnImageAvailableListener
-            }
             processLatestImage(source)
         }, captureHandler)
 
@@ -452,6 +460,9 @@ class LiveCaptureService : Service(), SettingsListener {
         val thread = HandlerThread("duckchess-rust-live-capture").apply { start() }
         captureThread = thread
         captureHandler = Handler(thread.looper)
+        val analysis = HandlerThread("duckchess-rust-live-analysis").apply { start() }
+        analysisThread = analysis
+        analysisHandler = Handler(analysis.looper)
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
                 if (mediaProjection !== projection) return
@@ -578,30 +589,97 @@ class LiveCaptureService : Service(), SettingsListener {
                     (SystemClock.elapsedRealtimeNanos() - captureStartedNs) / 1_000L
                 val sequence = frameSequence.incrementAndGet()
                 val timestampMs = System.nanoTime() / 1_000_000L
-                val nativeStartedNs = SystemClock.elapsedRealtimeNanos()
-                val result = NativeLivePipeline.processFrame(
-                    sessionId, pixels, image.width, image.height, sequence, timestampMs,
-                    syncPending || manualSyncPending, settingsStore.settings.playerSide
-                )
-                val nativeRoundTripUs =
-                    (SystemClock.elapsedRealtimeNanos() - nativeStartedNs) / 1_000L
-                if (result == null) {
-                    publishCaptureDiagnostic("Native Rust frame processing failed")
-                } else {
-                    handleDuckIdlerMode(result.duckIdlerMode, boardDetected = result.status != "DUCKIDLER_IDLE")
-                    handleNativeFrameResult(
-                        result.copy(
-                            diagnostics = "${result.diagnostics} captureConvertUs=$captureConvertUs nativeRoundTripUs=$nativeRoundTripUs"
-                        )
-                    )
-                    pollMoveQualityResult()
+                val forceSync = syncPending || manualSyncPending
+                val shouldStartWorker = synchronized(pendingCaptureLock) {
+                    val count = image.width * image.height
+                    if (pendingCapturePixels.size != count) pendingCapturePixels = IntArray(count)
+                    System.arraycopy(pixels, 0, pendingCapturePixels, 0, count)
+                    pendingCaptureWidth = image.width
+                    pendingCaptureHeight = image.height
+                    pendingCaptureSequence = sequence
+                    pendingCaptureTimestampMs = timestampMs
+                    pendingCaptureConvertUs = captureConvertUs
+                    pendingCaptureForceSync = forceSync
+                    pendingCaptureAvailable = true
+                    processingFrame.compareAndSet(false, true)
+                }
+                if (shouldStartWorker) {
+                    val posted = analysisHandler?.post { drainLatestCapturedFrames() } ?: false
+                    if (!posted) processingFrame.set(false)
                 }
             }
         } catch (error: Throwable) {
-            Log.e(TAG, "Live frame processing failed", error)
+            Log.e(TAG, "Live frame capture failed", error)
             publishCaptureDiagnostic("Capture error · " + error.javaClass.simpleName)
-        } finally {
-            processingFrame.set(false)
+        }
+    }
+
+    /**
+     * Single analysis consumer with a one-frame latest-value mailbox. Capture never waits
+     * for JNI, Rust recognition, DuckFusion or engine work; obsolete pending frames are replaced.
+     */
+    private fun drainLatestCapturedFrames() {
+        while (true) {
+            val frame = synchronized(pendingCaptureLock) {
+                if (!pendingCaptureAvailable) {
+                    null
+                } else {
+                    val pixels = pendingCapturePixels
+                    pendingCapturePixels = workerCapturePixels
+                    workerCapturePixels = pixels
+                    pendingCaptureAvailable = false
+                    CapturedFrame(
+                        pixels, pendingCaptureWidth, pendingCaptureHeight,
+                        pendingCaptureSequence, pendingCaptureTimestampMs,
+                        pendingCaptureConvertUs, pendingCaptureForceSync
+                    )
+                }
+            }
+            if (frame == null) {
+                val restart = synchronized(pendingCaptureLock) {
+                    processingFrame.set(false)
+                    pendingCaptureAvailable && processingFrame.compareAndSet(false, true)
+                }
+                if (restart) continue
+                return
+            }
+            try {
+                if (alive) processCapturedFrame(frame)
+            } catch (error: Throwable) {
+                Log.e(TAG, "Live frame processing failed", error)
+                publishCaptureDiagnostic("Capture error · " + error.javaClass.simpleName)
+            }
+        }
+    }
+
+    private data class CapturedFrame(
+        val pixels: IntArray,
+        val width: Int,
+        val height: Int,
+        val sequence: Long,
+        val timestampMs: Long,
+        val captureConvertUs: Long,
+        val forceSync: Boolean
+    )
+
+    private fun processCapturedFrame(frame: CapturedFrame) {
+        val nativeStartedNs = SystemClock.elapsedRealtimeNanos()
+        val result = NativeLivePipeline.processFrame(
+            sessionId, frame.pixels, frame.width, frame.height, frame.sequence,
+            frame.timestampMs, frame.forceSync, settingsStore.settings.playerSide
+        )
+        val nativeRoundTripUs =
+            (SystemClock.elapsedRealtimeNanos() - nativeStartedNs) / 1_000L
+        if (result == null) {
+            publishCaptureDiagnostic("Native Rust frame processing failed")
+        } else {
+            handleDuckIdlerMode(result.duckIdlerMode, boardDetected = result.status != "DUCKIDLER_IDLE")
+            handleNativeFrameResult(
+                result.copy(
+                    diagnostics = "${result.diagnostics} captureConvertUs=${frame.captureConvertUs} nativeRoundTripUs=$nativeRoundTripUs"
+                )
+            )
+            pollMoveQualityResult()
         }
     }
 
@@ -1239,6 +1317,15 @@ class LiveCaptureService : Service(), SettingsListener {
         captureThread?.quitSafely()
         captureThread = null
         captureHandler = null
+        analysisHandler?.removeCallbacksAndMessages(null)
+        analysisThread?.quitSafely()
+        analysisThread = null
+        analysisHandler = null
+        synchronized(pendingCaptureLock) {
+            pendingCaptureAvailable = false
+            pendingCapturePixels.fill(0)
+            workerCapturePixels.fill(0)
+        }
         processingFrame.set(false)
     }
 
