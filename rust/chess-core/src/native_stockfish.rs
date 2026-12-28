@@ -21,6 +21,7 @@ struct NativeProcess {
     receiver: Arc<Mutex<Receiver<ReadEvent>>>,
     pending_bestmoves: Arc<AtomicUsize>,
     stop_requested: Arc<std::sync::atomic::AtomicBool>,
+    stop_sent: Arc<std::sync::atomic::AtomicBool>,
     search_active: Arc<std::sync::atomic::AtomicBool>,
     go_sent: Arc<std::sync::atomic::AtomicBool>,
     configured_elo: Option<i32>,
@@ -270,6 +271,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         child, stdin, receiver: Arc::new(Mutex::new(receiver)),
         pending_bestmoves: Arc::new(AtomicUsize::new(0)),
         stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        stop_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         configured_elo: Some(-1), configured_multipv: 1, configured_threads: 0, configured_hash_mb: 0
@@ -381,6 +383,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             if process.stdin.write_all(b"stop\n").is_err() || process.stdin.flush().is_err() {
                 return JNI_FALSE;
             }
+            process.stop_sent.store(true, Ordering::Release);
         } else {
             process.stop_requested.store(true, Ordering::Release);
         }
@@ -418,6 +421,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     let Ok(process) = entry.lock() else { return JNI_FALSE; };
     if !matches!(process.child.try_wait(), Ok(None)) { return JNI_FALSE; }
     process.stop_requested.store(false, Ordering::Release);
+    process.stop_sent.store(false, Ordering::Release);
     process.go_sent.store(false, Ordering::Release);
     process.search_active.store(true, Ordering::Release);
     JNI_TRUE
@@ -432,6 +436,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     if let Some(entry) = entry {
         if let Ok(process) = entry.lock() {
             process.stop_requested.store(false, Ordering::Release);
+            process.stop_sent.store(false, Ordering::Release);
             process.go_sent.store(false, Ordering::Release);
             process.search_active.store(false, Ordering::Release);
         }
@@ -454,8 +459,8 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     }
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return return_java_string(&mut env, "\0ERROR:Native Stockfish process unavailable"); };
-    let (receiver, pending, stop_requested, search_active, go_sent) = match entry.lock() {
-        Ok(process) => (process.receiver.clone(), process.pending_bestmoves.clone(), process.stop_requested.clone(), process.search_active.clone(), process.go_sent.clone()),
+    let (receiver, pending, stop_requested, stop_sent, search_active, go_sent) = match entry.lock() {
+        Ok(process) => (process.receiver.clone(), process.pending_bestmoves.clone(), process.stop_requested.clone(), process.stop_sent.clone(), process.search_active.clone(), process.go_sent.clone()),
         Err(_) => return return_java_string(&mut env, "\0ERROR:Native Stockfish process lock failed"),
     };
     let write = |command: &str| -> Result<(), String> {
@@ -549,11 +554,18 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         return fail(&mut env, error);
     }
     go_sent.store(true, Ordering::Release);
+    let mut stop_sent_at = None;
     if stop_requested.swap(false, Ordering::AcqRel) {
         if let Err(error) = write("stop") {
             pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+            search_active.store(false, Ordering::Release);
+            go_sent.store(false, Ordering::Release);
             return fail(&mut env, error);
         }
+        stop_sent_at = Some(std::time::Instant::now());
+    }
+    if stop_sent.swap(false, Ordering::AcqRel) && stop_sent_at.is_none() {
+        stop_sent_at = Some(std::time::Instant::now());
     }
     // Poll in short intervals so a stop request is observed promptly even when
     // Stockfish temporarily emits no info lines. A single quiet interval is not an
@@ -570,6 +582,18 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 go_sent.store(false, Ordering::Release);
                 return fail(&mut env, error);
             }
+            if stop_sent_at.is_none() { stop_sent_at = Some(std::time::Instant::now()); }
+        }
+        if stop_sent.swap(false, Ordering::AcqRel) && stop_sent_at.is_none() {
+            stop_sent_at = Some(std::time::Instant::now());
+        }
+        if stop_sent_at.is_some_and(|sent_at: std::time::Instant| sent_at.elapsed() >= Duration::from_millis(2_500)) {
+            pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+            search_active.store(false, Ordering::Release);
+            go_sent.store(false, Ordering::Release);
+            stop_requested.store(false, Ordering::Release);
+            stop_sent.store(false, Ordering::Release);
+            return fail(&mut env, "Native Stockfish did not acknowledge stop within 2500ms".to_owned());
         }
         let wait = if continuous == JNI_TRUE {
             if last_output_at.elapsed() >= idle_timeout {
@@ -608,6 +632,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
                 stop_requested.store(false, Ordering::Release);
+                stop_sent.store(false, Ordering::Release);
                 return return_java_string(&mut env, &line);
             }
             Ok(Some(_)) => { last_output_at = std::time::Instant::now(); }
