@@ -117,6 +117,11 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     // Engine scheduling/history preparation must never run on the board-recognition worker.
     private var engineDispatchThread: HandlerThread? = null
     private var engineDispatchHandler: Handler? = null
+    // Keep at most one not-yet-started dispatch for the newest accepted board.
+    // Repeated unchanged capture frames must never cancel the first dispatch.
+    private val engineDispatchLock = Any()
+    private var pendingEngineDispatch: Runnable? = null
+    private var pendingEngineDispatchKey: String? = null
     private val analysisBusy = AtomicBoolean(false)
     private val captureScrubGen = AtomicLong(0L)
     private var lastAppliedSettings: LiveSettings? = null
@@ -1708,11 +1713,24 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val boardGeneration = currentBoardGeneration
         if (boardGeneration <= 0L) return
 
-        // Coalesce pending dispatches on a dedicated worker. Ultra's confirmed-history
-        // replay and native scheduling are intentionally outside the vision/frame worker.
         val handler = engineDispatchHandler ?: return
-        handler.removeCallbacksAndMessages(null)
-        handler.post {
+        val dispatchKey = "$boardGeneration:$expectedFen"
+        val task = synchronized(engineDispatchLock) {
+            // The same board can be accepted on many consecutive capture frames.
+            // Do not remove/repost its pending task: that starves dispatch when Rust
+            // preparation takes longer than the capture interval.
+            if (pendingEngineDispatch != null && pendingEngineDispatchKey == dispatchKey) {
+                return
+            }
+            pendingEngineDispatch?.let(handler::removeCallbacks)
+            lateinit var next: Runnable
+            next = Runnable {
+                synchronized(engineDispatchLock) {
+                    if (pendingEngineDispatch === next) {
+                        pendingEngineDispatch = null
+                        pendingEngineDispatchKey = null
+                    }
+                }
             if (!activityResumed || duckIdlerIdle || modalOccludedActive || !hasValidBoardSync ||
                 currentBoardGeneration != boardGeneration || currentPosition.toFen() != expectedFen
             ) return@post
@@ -1753,7 +1771,12 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     }
                 }
             )
+            }
+            pendingEngineDispatch = next
+            pendingEngineDispatchKey = dispatchKey
+            next
         }
+        handler.postAtFrontOfQueue(task)
     }
 
     private fun publishNativeEngineSnapshot(
