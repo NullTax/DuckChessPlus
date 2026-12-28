@@ -76,7 +76,7 @@ fn parse_uci_info_json(fen: &str, line: &str) -> Option<String> {
                     tokens.get(index + 3).and_then(|v| v.parse::<i64>().ok())
                 ) {
                     if w >= 0 && d >= 0 && l >= 0 {
-                        let total = w + d + l;
+                        let total = w.saturating_add(d).saturating_add(l);
                         if total > 0 {
                             let side_expected = (w as f64 + d as f64 * 0.5) / total as f64;
                             white_expected_score = Some(if turn_sign > 0 { side_expected } else { 1.0 - side_expected });
