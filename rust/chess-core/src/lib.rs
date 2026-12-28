@@ -1153,6 +1153,9 @@ pub mod live {
     }
 
     pub mod engine {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+
         #[derive(Clone, Debug)]
         pub struct EngineRequest {
             pub request_generation: u64,
