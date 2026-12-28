@@ -35,6 +35,13 @@ fn processes() -> &'static Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>> {
     PROCESSES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn uci_options_changed(
+    configured_elo: Option<i32>, configured_multipv: i32,
+    desired_elo: i32, desired_multipv: i32
+) -> bool {
+    configured_elo != Some(desired_elo) || configured_multipv != desired_multipv
+}
+
 fn read_java_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
     env.get_string(value).ok().map(|value| value.into())
 }
@@ -375,6 +382,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         Ok(process) => (process.configured_elo, process.configured_multipv),
         Err(_) => return fail(&mut env, "Native process lock failed".to_owned()),
     };
+    let options_changed = uci_options_changed(configured_elo, configured_multipv, desired_elo, pv);
     let elo_changed = configured_elo != Some(desired_elo);
     let multipv_changed = configured_multipv != pv;
     if elo_changed {
@@ -392,7 +400,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             return fail(&mut env, error);
         }
     }
-    if elo_changed || multipv_changed {
+    if options_changed {
         if let Err(error) = write("isready") { return fail(&mut env, error); }
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut ready = false;
@@ -487,5 +495,22 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 return fail(&mut env, error);
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod uci_option_cache_tests {
+    use super::uci_options_changed;
+
+    #[test]
+    fn unchanged_ultra_options_skip_the_readiness_round_trip() {
+        assert!(!uci_options_changed(Some(-1), 1, -1, 1));
+    }
+
+    #[test]
+    fn changed_elo_or_multipv_requires_readiness_synchronization() {
+        assert!(uci_options_changed(Some(-1), 1, 1800, 1));
+        assert!(uci_options_changed(Some(-1), 1, -1, 3));
     }
 }
