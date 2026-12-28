@@ -1392,10 +1392,12 @@ class LiveCaptureService : Service(), SettingsListener {
     }
 
     override fun onDestroy() {
+        val wasAlive = alive
         alive = false
         cancelMoveQualityPolling()
         stopEngineDispatchWorker()
-        stopCaptureOnly()
+        // stopFullService may already have stopped capture and queued teardown.
+        if (wasAlive) stopCaptureOnly()
         // Queue teardown behind the active frame consumer. Rust session destruction must
         // never race a JNI call already executing on the analysis thread.
         scheduleAnalysisTeardown()
