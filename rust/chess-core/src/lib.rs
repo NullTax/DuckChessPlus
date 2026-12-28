@@ -11840,6 +11840,14 @@ fn classify_user_move_ownership(previous_fen:&str,moves:&str,player_side:&str,or
 mod live_user_move_ownership_tests {
     use super::*;
     #[test]
+    #[test]
+    fn rust_accepted_position_status_preserves_turn_and_thinking_level_rules() {
+        assert_eq!(accepted_position_status(true,true,"balanced"),"Analyzing");
+        assert_eq!(accepted_position_status(true,true,"ultra"),"Live search");
+        assert_eq!(accepted_position_status(false,true,"maximum"),"Opponent's turn · Live search");
+        assert_eq!(accepted_position_status(false,true,"fast"),"Opponent's turn · Monitoring");
+    }
+
     fn rust_classifies_player_moves_for_manual_and_auto_sides() {
         let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","white","white",false),Some((true,0)));
