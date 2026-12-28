@@ -121,6 +121,25 @@ class StockfishUciEngine(private val context: Context) {
     private val wasmEngine by lazy { WebViewStockfishEngine(context) }
     private val fallback = FallbackTacticalEngine()
     private val generation = AtomicLong(0L)
+    @Volatile private var nativeRequestCoordination = false
+
+    private fun isCurrentRequest(requestGeneration: Long): Boolean {
+        if (nativeRequestCoordination) {
+            return RustChessCore.isCurrentEngineRequest(nativeRecoverySessionId, requestGeneration) == true
+        }
+        return requestGeneration == generation.get()
+    }
+
+    private fun invalidateCurrentRequest() {
+        val nativeGeneration = RustChessCore.invalidateEngineRequest(nativeRecoverySessionId)
+        if (nativeGeneration != null) {
+            generation.set(nativeGeneration)
+            nativeRequestCoordination = true
+        } else {
+            generation.incrementAndGet()
+            nativeRequestCoordination = false
+        }
+    }
 
     private val cacheLock = Any()
     private val analysisCache = object : LinkedHashMap<AnalysisCacheKey, AnalysisSnapshot>(96, 0.75f, true) {
@@ -299,7 +318,7 @@ class StockfishUciEngine(private val context: Context) {
 
     fun stopCurrentSearch() {
         synchronized(nativeRecoveryLock) {
-            generation.incrementAndGet()
+            invalidateCurrentRequest()
             latestAsyncRequest = null
             nativeRecoveryFuture?.cancel(false)
             nativeRecoveryFuture = null
@@ -349,7 +368,9 @@ class StockfishUciEngine(private val context: Context) {
         positionCommand: String? = null
     ) {
         synchronized(nativeRecoveryLock) {
-            val reqGen = generation.incrementAndGet()
+            val reqGen = RustChessCore.beginEngineRequest(nativeRecoverySessionId, pos.toFen())
+                ?.also { generation.set(it); nativeRequestCoordination = true }
+                ?: run { nativeRequestCoordination = false; generation.incrementAndGet() }
             val submittedAtElapsedMs = SystemClock.elapsedRealtime()
             val request = PendingAnalysisRequest(
                 pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult,
@@ -370,7 +391,7 @@ class StockfishUciEngine(private val context: Context) {
         executor.purge()
         try {
             executor.execute {
-                if (request.generation != generation.get()) return@execute
+                if (!isCurrentRequest(request.generation)) return@execute
                 Log.i("DuckChessEngine", "analysis_worker_started generation=${request.generation} queueWaitMs=${SystemClock.elapsedRealtime() - request.submittedAtElapsedMs}")
                 val result = analyzeSync(
                     request.position,
@@ -383,7 +404,7 @@ class StockfishUciEngine(private val context: Context) {
                     request.hashMb,
                     request.positionCommand
                 )
-                if (request.generation == generation.get()) {
+                if (isCurrentRequest(request.generation)) {
                     request.onResult(result)
                 }
             }
@@ -450,7 +471,7 @@ class StockfishUciEngine(private val context: Context) {
         }
         if (selectedMode == "full" && !nativeFailed &&
             ensureNativeStartedOnce(currentSettings.nativeEngineVersion, hashMbOverride)) {
-            if (reqGen != generation.get()) {
+            if (!isCurrentRequest(reqGen)) {
                 return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
             }
             val profile = resourceProfile(hashMbOverride)
@@ -680,7 +701,7 @@ class StockfishUciEngine(private val context: Context) {
                 watchdog.schedule({
                     synchronized(nativeRecoveryLock) {
                         val latest = latestAsyncRequest
-                        if (generation.get() == expectedGeneration &&
+                        if (isCurrentRequest(expectedGeneration) &&
                             latest != null && latest.generation == expectedGeneration &&
                             latest.position.toFen() == expectedFen
                         ) {
@@ -851,7 +872,7 @@ class StockfishUciEngine(private val context: Context) {
                             }
                             val now = System.currentTimeMillis()
                             if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS &&
-                                reqGen == generation.get()) {
+                                isCurrentRequest(reqGen)) {
                                 lastUpdateAt = now
                                 onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
                             }
