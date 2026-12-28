@@ -9109,7 +9109,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCompute
     );
     let absolute_cap = match level.as_str() {
         "maximum" => Some(878),
-        "ultra" => Some(1_024),
+        "ultra" => Some(878),
         _ => None,
     };
     if let Some(cap) = absolute_cap {
