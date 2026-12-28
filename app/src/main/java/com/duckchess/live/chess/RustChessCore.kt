@@ -1512,4 +1512,16 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeAttackMap(board: String, byWhite: Boolean): Long
+    fun isPlausibleBootstrapPosition(board: CharArray): Boolean? {
+        if (!available || board.size != 64) return null
+        return try { nativeIsPlausibleBootstrapPosition(board.concatToString()) }
+        catch (_: NullPointerException) { null } catch (_: UnsatisfiedLinkError) { null } catch (_: SecurityException) { null }
+    }
+    fun inferHomeCastlingMask(board: CharArray): Int? {
+        if (!available || board.size != 64) return null
+        return try { nativeInferHomeCastlingMask(board.concatToString()).takeIf { it >= 0 } }
+        catch (_: NullPointerException) { null } catch (_: UnsatisfiedLinkError) { null } catch (_: SecurityException) { null }
+    }
+    @JvmStatic private external fun nativeIsPlausibleBootstrapPosition(board: String): Boolean
+    @JvmStatic private external fun nativeInferHomeCastlingMask(board: String): Int
 }
