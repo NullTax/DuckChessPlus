@@ -696,3 +696,32 @@ mod uci_info_parser_tests {
         assert!(parse_uci_info_json(START, "info depth 10 score cp 20 pv").is_none());
     }
 }
+
+
+#[cfg(test)]
+mod reader_queue_tests {
+    use super::{enqueue_reader_event, ReadEvent};
+    use std::sync::mpsc;
+
+    #[test]
+    fn drops_replaceable_info_when_the_bounded_queue_is_full() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.try_send(ReadEvent::Line("info depth 1 pv e2e4".to_owned())).unwrap();
+        assert!(enqueue_reader_event(&sender, ReadEvent::Line("info depth 2 pv d2d4".to_owned())));
+        assert!(matches!(receiver.try_recv(), Ok(ReadEvent::Line(line)) if line == "info depth 1 pv e2e4"));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn preserves_bestmove_control_events_when_the_queue_is_full() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.try_send(ReadEvent::Line("info depth 1 pv e2e4".to_owned())).unwrap();
+        let producer = sender.clone();
+        let join = std::thread::spawn(move || {
+            enqueue_reader_event(&producer, ReadEvent::Line("bestmove e2e4".to_owned()))
+        });
+        assert!(matches!(receiver.recv(), Ok(ReadEvent::Line(line)) if line.starts_with("info ")));
+        assert!(join.join().unwrap());
+        assert!(matches!(receiver.recv(), Ok(ReadEvent::Line(line)) if line == "bestmove e2e4"));
+    }
+}
