@@ -562,7 +562,7 @@ class StockfishUciEngine(private val context: Context) {
                 else -> "$levelLabel · Stockfish 19 Lite · WASM · 1T/${wasmHashMb}MB"
             } + recoverySuffix
             try {
-                val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionCommand
+                val result = runWasmUciSearch(pos, movetimeMs, requestedPv, elo, reqGen, cacheKey, continuous, onUpdate, effectivePositionCommand)
                 consecutiveWasmTimeouts = 0
                 return result
             } catch (e: Exception) {
@@ -942,7 +942,185 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
-    private fun buildSnapshotFromPvMap(
+private fun awaitWasmReady(timeoutMs: Long): Boolean {
+        wasmEngine.sendCommand("isready")
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            when (val ev = wasmEngine.pollEvent(100L)) {
+                null -> continue
+                is WebViewStockfishEngine.EngineEvent.Error -> return false
+                WebViewStockfishEngine.EngineEvent.Booted -> continue
+                is WebViewStockfishEngine.EngineEvent.UciLine -> {
+                    val line = ev.text
+                    if (line.startsWith("bestmove ")) {
+                        pendingWasmBestMoves = (pendingWasmBestMoves - 1).coerceAtLeast(0)
+                    }
+                    if (line.trim() == "readyok") return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun runWasmUciSearch(
+        pos: ChessPosition,
+        movetimeMs: Int,
+        multipv: Int,
+        elo: Int?,
+        reqGen: Long,
+        cacheKey: AnalysisCacheKey,
+        continuous: Boolean = false,
+        onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
+        positionCommand: String? = null
+    ): AnalysisSnapshot {
+        val legalCount = pos.legalMoves().size
+
+        // Drain any pending bestmove from a previously interrupted search BEFORE sending isready
+        if (pendingWasmBestMoves > 0) {
+            wasmEngine.sendCommand("stop")
+            val drainDeadline = System.currentTimeMillis() + 1800L
+            while (pendingWasmBestMoves > 0 && System.currentTimeMillis() < drainDeadline) {
+                when (val ev = wasmEngine.pollEvent(80L)) {
+                    null -> continue
+                    is WebViewStockfishEngine.EngineEvent.Error -> throw WasmEngineFatalException(ev.reason)
+                    WebViewStockfishEngine.EngineEvent.Booted -> continue
+                    is WebViewStockfishEngine.EngineEvent.UciLine -> {
+                        if (ev.text.startsWith("bestmove ")) {
+                            pendingWasmBestMoves = (pendingWasmBestMoves - 1).coerceAtLeast(0)
+                        }
+                    }
+                }
+            }
+            if (pendingWasmBestMoves > 0) {
+                throw IOException("WASM Stockfish failed to drain pending bestmove")
+            }
+        }
+
+        if (!awaitWasmReady(2200L)) {
+            throw WasmEngineFatalException("WASM Stockfish failed isready sync")
+        }
+        if (pendingWasmBestMoves == 0) {
+            wasmEngine.clearPendingEvents()
+        }
+
+        // stockfish.wasm supports Skill Level (0..20), NOT UCI_LimitStrength / UCI_Elo
+        // Stockfish.js Lite and Full expose the same Skill Level range (0..20).
+        // The UI maps its approximate 200..3150 strength scale onto that range.
+        val targetSkill = if (elo == null) {
+            20
+        } else {
+            (((elo.coerceIn(200, 3150) - 200) * 20) / (3150 - 200)).coerceIn(0, 20)
+        }
+        if (targetSkill != configuredWasmSkill) {
+            wasmEngine.sendCommand("setoption name Skill Level value $targetSkill")
+            configuredWasmSkill = targetSkill
+        }
+
+        wasmEngine.sendCommand("setoption name UCI_ShowWDL value true")
+        val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
+        val wasmHashMb = resourceProfile().second.coerceAtMost(128)
+        if (wasmHashMb != configuredWasmHashMb) {
+            wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
+            configuredWasmHashMb = wasmHashMb
+        }
+        wasmEngine.sendCommand("setoption name MultiPV value $searchPv")
+        val safePositionCommand = positionCommand
+                ?.takeIf { it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN }
+                ?: "position fen ${pos.toFen()}"
+            wasmEngine.sendCommand(safePositionCommand)
+        val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
+        wasmSearchActive = true
+        var sentStop = false
+        var stopRequestedAtMs = 0L
+        try {
+            pendingWasmBestMoves++
+            wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
+            // Mirror the native stop-before-go guard for the WASM engine path.
+            if (reqGen != generation.get()) {
+                wasmEngine.sendCommand("stop")
+                sentStop = true
+                stopRequestedAtMs = System.currentTimeMillis()
+            }
+
+            val pvMap = HashMap<Int, EngineLine>()
+            val turnSign = if (pos.whiteToMove) 1 else -1
+            var bestMove: String? = null
+            var gotBestMove = false
+            var noLegalBestMove = false
+            var sawMateZero = false
+            val timeoutAt = if (continuous) Long.MAX_VALUE else System.currentTimeMillis() + clampedMovetime + 2800L
+
+            var lastUpdateAt = 0L
+            var lastEngineActivityAt = System.currentTimeMillis()
+            while (continuous || System.currentTimeMillis() < timeoutAt) {
+                if (!sentStop && reqGen != generation.get()) {
+                    wasmEngine.sendCommand("stop")
+                    sentStop = true
+                    stopRequestedAtMs = System.currentTimeMillis()
+                }
+                val ev = wasmEngine.pollEvent(100L)
+                if (sentStop && !gotBestMove && stopRequestedAtMs > 0L &&
+                    System.currentTimeMillis() - stopRequestedAtMs > NativeEngineStopPolicy.ACK_TIMEOUT_MS
+                ) {
+                    throw WasmEngineFatalException("WASM Stockfish did not acknowledge stop within ${NativeEngineStopPolicy.ACK_TIMEOUT_MS}ms")
+                }
+                if (ev == null) {
+                    if (continuous && System.currentTimeMillis() - lastEngineActivityAt > CONTINUOUS_IDLE_TIMEOUT_MS) {
+                        throw WasmEngineFatalException("WASM Stockfish stopped streaming analysis")
+                    }
+                    continue
+                }
+                lastEngineActivityAt = System.currentTimeMillis()
+                when (ev) {
+                    is WebViewStockfishEngine.EngineEvent.Error -> throw WasmEngineFatalException(ev.reason)
+                    WebViewStockfishEngine.EngineEvent.Booted -> continue
+                    is WebViewStockfishEngine.EngineEvent.UciLine -> {
+                        val line = ev.text
+                        if (line.startsWith("info ")) {
+                            if (uciLineReportsMateZero(line)) sawMateZero = true
+                            if (line.contains(" pv ")) {
+                                val parsed = parseInfoLine(pos, line, turnSign)
+                                if (parsed != null) {
+                                    pvMap[parsed.rank] = parsed
+                                    val now = System.currentTimeMillis()
+                                    if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
+                                        lastUpdateAt = now
+                                        onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
+                                    }
+                                }
+                            }
+                        } else if (line.startsWith("bestmove ")) {
+                            pendingWasmBestMoves = (pendingWasmBestMoves - 1).coerceAtLeast(0)
+                            gotBestMove = true
+                            val parts = line.split(Regex("\\s+"))
+                            noLegalBestMove = parts.getOrNull(1) == "(none)"
+                            if (parts.size >= 2 && parts[1] != "(none)") {
+                                bestMove = pos.parseUciMove(parts[1])?.uci()
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+
+            if (!gotBestMove && (pvMap.isEmpty() || continuous)) {
+                throw IOException("WASM Stockfish ended continuous search before a clean bestmove")
+            }
+
+            val baseSnapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
+            val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
+                baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
+            } else baseSnapshot
+            if (!sentStop && gotBestMove && reqGen == generation.get() && snapshot.bestMove != null) {
+                putCachedAnalysis(cacheKey, snapshot)
+            }
+            return snapshot
+        } finally {
+            wasmSearchActive = false
+        }
+    }
+
+        private fun buildSnapshotFromPvMap(
         pos: ChessPosition,
         pvMap: Map<Int, EngineLine>,
         bestMove: String?,
