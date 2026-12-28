@@ -1443,6 +1443,10 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     processCapturedPixels(pixels, width, height)
                 } catch (_: Throwable) {
                     // A failed frame must not prevent the newest pending frame from running.
+                } finally {
+                    // The active buffer is a local snapshot after the handoff, so scrub it
+                    // explicitly if a sensitive-state transition occurred during recognition.
+                    if (scrubGeneration != captureScrubGen.get()) pixels.fill(0)
                 }
             } else if (scrubGeneration != captureScrubGen.get()) {
                 pixels.fill(0)
