@@ -9004,6 +9004,20 @@ fn record_native_engine_failure(state: &mut NativeEngineRecoveryState, now_elaps
     (state.failure_count, state.retry_at_ms)
 }
 
+fn cap_native_engine_hash_mb(thinking_level: &str, requested_hash_mb: i32, computed_hash_mb: i32) -> i32 {
+    let absolute_cap = match thinking_level {
+        "maximum" | "ultra" => Some(878),
+        _ => None,
+    };
+    match absolute_cap {
+        Some(cap) => {
+            let requested_cap = if requested_hash_mb >= 32 { requested_hash_mb.min(cap) } else { cap };
+            computed_hash_mb.min(requested_cap)
+        }
+        None => computed_hash_mb,
+    }
+}
+
 fn compute_native_engine_resource_profile(
     total_ram_mb: i32,
     available_ram_mb: i32,
@@ -9107,15 +9121,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCompute
         total_ram_mb, available_ram_mb, available_cores, low_memory == JNI_TRUE,
         power_save == JNI_TRUE, thermal_status,
     );
-    let absolute_cap = match level.as_str() {
-        "maximum" => Some(878),
-        "ultra" => Some(878),
-        _ => None,
-    };
-    if let Some(cap) = absolute_cap {
-        let requested_cap = if requested_hash_mb >= 32 { requested_hash_mb.min(cap) } else { cap };
-        hash_mb = hash_mb.min(requested_cap);
-    }
+    hash_mb = cap_native_engine_hash_mb(&level, requested_hash_mb, hash_mb);
     let values = [threads as jint, hash_mb as jint];
     let output = match env.new_int_array(2) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
     if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
@@ -12253,6 +12259,14 @@ mod tests {
         assert_eq!(record_native_engine_failure(&mut second, 5_000), (1, 6_000));
         assert_eq!(second.failure_count, 1);
         assert_eq!(first.failure_count, 6);
+    }
+
+    #[test]
+    fn maximum_and_ultra_resource_profiles_never_exceed_878_mb() {
+        assert_eq!(cap_native_engine_hash_mb("maximum", -1, 1_024), 878);
+        assert_eq!(cap_native_engine_hash_mb("ultra", -1, 1_024), 878);
+        assert_eq!(cap_native_engine_hash_mb("ultra", 512, 1_024), 512);
+        assert_eq!(cap_native_engine_hash_mb("balanced", -1, 1_024), 1_024);
     }
 
     #[test]
