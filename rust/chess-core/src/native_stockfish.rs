@@ -35,6 +35,81 @@ fn processes() -> &'static Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>> {
     PROCESSES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+
+fn parse_uci_info_json(fen: &str, line: &str) -> Option<String> {
+    use crate::live::position::Position;
+    if line.len() > MAX_UCI_LINE_BYTES || !line.starts_with("info ") || !line.is_ascii() {
+        return None;
+    }
+    let position = Position::parse(fen)?;
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let (mut depth, mut sel_depth, mut hash_full, mut multipv) = (0i32, 0i32, 0i32, 1i32);
+    let (mut nodes, mut nps, mut tablebase_hits, mut elapsed_ms) = (0i64, 0i64, 0i64, 0i64);
+    let (mut score_type, mut score_value, mut white_expected_score) = (None, None, None);
+    let mut pv_start = None;
+    let turn_sign = if position.white_to_move { 1i64 } else { -1i64 };
+    let mut index = 1usize;
+    while index < tokens.len() {
+        match tokens[index] {
+            "depth" => if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i32>().ok()) { depth = v.clamp(0, 256); index += 1; },
+            "seldepth" => if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i32>().ok()) { sel_depth = v.clamp(0, 256); index += 1; },
+            "nodes" => if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i64>().ok()) { nodes = v.max(0); index += 1; },
+            "nps" => if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i64>().ok()) { nps = v.max(0); index += 1; },
+            "hashfull" => if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i32>().ok()) { hash_full = v.clamp(0, 1000); index += 1; },
+            "tbhits" => if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i64>().ok()) { tablebase_hits = v.max(0); index += 1; },
+            "time" => if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i64>().ok()) { elapsed_ms = v.max(0); index += 1; },
+            "multipv" => if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i32>().ok()) { multipv = v.clamp(1, 6); index += 1; },
+            "score" => {
+                if let (Some(kind), Some(raw)) = (tokens.get(index + 1).copied(), tokens.get(index + 2).and_then(|v| v.parse::<i64>().ok())) {
+                    if kind == "cp" || kind == "mate" {
+                        score_type = Some(if kind == "mate" { "MATE" } else { "CP" });
+                        let limit = if kind == "mate" { 1_000 } else { 100_000 };
+                        score_value = Some(raw.clamp(-limit, limit) * turn_sign);
+                    }
+                    index += 2;
+                }
+            }
+            "wdl" => {
+                if let (Some(w), Some(d), Some(l)) = (
+                    tokens.get(index + 1).and_then(|v| v.parse::<i64>().ok()),
+                    tokens.get(index + 2).and_then(|v| v.parse::<i64>().ok()),
+                    tokens.get(index + 3).and_then(|v| v.parse::<i64>().ok())
+                ) {
+                    if w >= 0 && d >= 0 && l >= 0 {
+                        let total = w + d + l;
+                        if total > 0 {
+                            let side_expected = (w as f64 + d as f64 * 0.5) / total as f64;
+                            white_expected_score = Some(if turn_sign > 0 { side_expected } else { 1.0 - side_expected });
+                        }
+                    }
+                    index += 3;
+                }
+            }
+            "pv" => { pv_start = Some(index + 1); break; }
+            _ => {}
+        }
+        index += 1;
+    }
+    let start = pv_start?;
+    if start >= tokens.len() { return None; }
+    let mut current = position;
+    let mut pv = Vec::with_capacity((tokens.len() - start).min(64));
+    for movement in tokens.iter().skip(start).take(64) {
+        if movement.len() != 4 && movement.len() != 5 { break; }
+        let Some(next) = current.apply_uci(movement) else { break; };
+        pv.push(movement.to_string());
+        current = next;
+    }
+    let movement = pv.first()?.clone();
+    Some(serde_json::json!({
+        "rank": multipv, "move": movement, "score_type": score_type,
+        "score_value": score_value, "white_expected_score": white_expected_score,
+        "depth": depth, "pv": pv, "sel_depth": sel_depth, "nodes": nodes,
+        "nodes_per_second": nps, "hash_full_permille": hash_full,
+        "tablebase_hits": tablebase_hits, "elapsed_ms": elapsed_ms
+    }).to_string())
+}
+
 fn uci_options_changed(
     configured_elo: Option<i32>, configured_multipv: i32,
     desired_elo: i32, desired_multipv: i32
@@ -139,6 +214,18 @@ fn terminate_entry(entry: &Arc<Mutex<NativeProcess>>) {
         }
         let _ = process.child.wait();
     }
+}
+
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeParseUciInfo(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>, line: JString<'_>
+) -> jstring {
+    let (Some(fen), Some(line)) = (
+        read_java_string(&mut env, &fen), read_java_string(&mut env, &line)
+    ) else { return std::ptr::null_mut(); };
+    let Some(parsed) = parse_uci_info_json(&fen, &line) else { return std::ptr::null_mut(); };
+    return_java_string(&mut env, &parsed)
 }
 
 #[no_mangle]
@@ -525,5 +612,37 @@ mod uci_option_cache_tests {
     fn changed_elo_or_multipv_requires_readiness_synchronization() {
         assert!(uci_options_changed(Some(-1), 1, 1800, 1));
         assert!(uci_options_changed(Some(-1), 1, -1, 3));
+    }
+}
+
+
+#[cfg(test)]
+mod uci_info_parser_tests {
+    use super::parse_uci_info_json;
+    const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    #[test]
+    fn parses_engine_metrics_and_legal_principal_variation() {
+        let raw = parse_uci_info_json(START, "info depth 18 seldepth 24 multipv 1 score cp 42 nodes 123456 nps 987654 hashfull 17 tbhits 2 time 345 wdl 600 300 100 pv e2e4 e7e5 g1f3").unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["move"], "e2e4");
+        assert_eq!(value["pv"].as_array().unwrap().len(), 3);
+        assert_eq!(value["score_value"], 42);
+        assert_eq!(value["white_expected_score"].as_f64(), Some(0.75));
+        assert_eq!(value["nodes"], 123456);
+    }
+
+    #[test]
+    fn converts_black_side_evaluation_to_white_perspective() {
+        let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1";
+        let raw = parse_uci_info_json(fen, "info depth 9 score cp 35 pv e7e5").unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["score_value"], -35);
+    }
+
+    #[test]
+    fn rejects_illegal_or_empty_principal_variations() {
+        assert!(parse_uci_info_json(START, "info depth 10 score cp 20 pv e2e5").is_none());
+        assert!(parse_uci_info_json(START, "info depth 10 score cp 20 pv").is_none());
     }
 }
