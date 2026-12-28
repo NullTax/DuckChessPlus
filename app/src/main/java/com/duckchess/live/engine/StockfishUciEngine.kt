@@ -1030,7 +1030,7 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
                 }
                 val ev = wasmEngine.pollEvent(100L)
                 if (sentStop && !gotBestMove && stopRequestedAtMs > 0L &&
-                    System.currentTimeMillis() - stopRequestedAtMs > NativeEngineStopPolicy.ACK_TIMEOUT_MS
+                    System.currentTimeMillis() - stopRequestedAtMs > WasmEngineStopPolicy.ACK_TIMEOUT_MS
                 ) {
                     throw WasmEngineFatalException("WASM Stockfish did not acknowledge stop within ${NativeEngineStopPolicy.ACK_TIMEOUT_MS}ms")
                 }
@@ -1047,7 +1047,7 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
                     is WebViewStockfishEngine.EngineEvent.UciLine -> {
                         val line = ev.text
                         if (line.startsWith("info ")) {
-                            if (uciLineReportsMateZero(line)) sawMateZero = true
+                            if (NativeLivePipeline.uciLineReportsMateZero(line)) sawMateZero = true
                             if (line.contains(" pv ")) {
                                 val parsed = parseInfoLine(pos, line)
                                 if (parsed != null) {
