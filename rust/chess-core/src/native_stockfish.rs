@@ -25,8 +25,6 @@ struct NativeProcess {
     go_sent: Arc<std::sync::atomic::AtomicBool>,
     configured_elo: Option<i32>,
     configured_multipv: i32,
-    configured_threads: i32,
-    configured_hash_mb: i32,
 }
 
 static PROCESSES: OnceLock<Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>>> = OnceLock::new();
@@ -278,7 +276,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         stop_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        configured_elo: Some(-1), configured_multipv: 1, configured_threads: 0, configured_hash_mb: 0
+        configured_elo: Some(-1), configured_multipv: 1
     }));
     let receiver = match entry.lock() {
         Ok(process) => process.receiver.clone(),
@@ -338,10 +336,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             return return_java_string(&mut env, &format!("\0ERROR:{error}"));
         }
     };
-    if let Ok(mut process) = entry.lock() {
-        process.configured_threads = threads;
-        process.configured_hash_mb = hash_mb;
-    }
     let Ok(mut map) = processes().lock() else {
         terminate_entry(&entry);
         return return_java_string(&mut env, "\0ERROR:Native process registry lock failed");
