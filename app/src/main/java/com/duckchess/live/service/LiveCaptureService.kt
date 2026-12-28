@@ -590,7 +590,7 @@ class LiveCaptureService : Service(), SettingsListener {
             }
             if (duckIdlerProbeIdle && !syncPending && !manualSyncPending) {
                 val now = SystemClock.elapsedRealtime()
-                if (lastDuckIdlerProbeAtMs > 0L && now - lastDuckIdlerProbeAtMs < 1_000L) {
+                if (lastDuckIdlerProbeAtMs > 0L && now - lastDuckIdlerProbeAtMs < 300L) {
                     try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
                     return
                 }
@@ -690,7 +690,10 @@ class LiveCaptureService : Service(), SettingsListener {
         if (result == null) {
             publishCaptureDiagnostic("Native Rust frame processing failed")
         } else {
-            handleDuckIdlerMode(result.duckIdlerMode, boardDetected = result.status != "DUCKIDLER_IDLE")
+            handleDuckIdlerMode(
+                result.duckIdlerMode,
+                boardDetected = result.status != "DUCKIDLER_IDLE" && result.status != "NO_BOARD_TRANSIENT"
+            )
             handleNativeFrameResult(
                 result.copy(
                     diagnostics = "${result.diagnostics} captureConvertUs=${frame.captureConvertUs} nativeRoundTripUs=$nativeRoundTripUs"
