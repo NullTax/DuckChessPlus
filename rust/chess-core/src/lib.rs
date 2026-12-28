@@ -10688,10 +10688,32 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAnalyze
     }
 
     // One JNI crossing now supplies both attack maps and the structural recognition verdict.
+    let (white_mask, black_mask) = {
+        let mut white = 0u64;
+        let mut black = 0u64;
+        for (sq, piece) in bytes.iter().copied().enumerate() {
+            if piece == b'.' { continue; }
+            if piece.is_ascii_uppercase() { white |= 1u64 << sq; } else { black |= 1u64 << sq; }
+        }
+        (white, black)
+    };
+    let mut masks = [0u64; 6];
+    let (mut wk, mut bk) = (-1i64, -1i64);
+    for (sq, piece) in bytes.iter().copied().enumerate() {
+        let bit = 1u64 << sq;
+        match piece.to_ascii_lowercase() {
+            b'p' => masks[0] |= bit, b'n' => masks[1] |= bit, b'b' => masks[2] |= bit,
+            b'r' => masks[3] |= bit, b'q' => masks[4] |= bit,
+            b'k' => { masks[5] |= bit; if piece == b'K' { wk = sq as i64; } else { bk = sq as i64; } },
+            _ => {}
+        }
+    }
     let values = [
-        attack_map(bytes, true) as jlong,
-        attack_map(bytes, false) as jlong,
+        attack_map(bytes, true) as jlong, attack_map(bytes, false) as jlong,
         if plausible_position(bytes) { 1 } else { 0 },
+        white_mask as jlong, black_mask as jlong, (white_mask | black_mask) as jlong,
+        masks[0] as jlong, masks[1] as jlong, masks[2] as jlong,
+        masks[3] as jlong, masks[4] as jlong, masks[5] as jlong, wk as jlong, bk as jlong,
     ];
     let output = match env.new_long_array(values.len() as i32) {
         Ok(array) => array,
@@ -16525,4 +16547,35 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeInferHo
  let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return -1};let b=board.as_bytes();if b.len()!=64{return -1;}
  let mut m=0;if b[4]==b'K'{if b[7]==b'R'{m|=1;}if b[0]==b'R'{m|=2;}}
  if b[60]==b'k'{if b[63]==b'r'{m|=4;}if b[56]==b'r'{m|=8;}}m
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositionStatus(
+    mut env: JNIEnv<'_>, _class: JClass, board: JString, white: jboolean,
+    castling: jint, ep_square: jint, from: jint, to: jint, promotion: jchar
+) -> jni::sys::jintArray {
+    let board: String = match env.get_string(&board) { Ok(v) => v.into(), Err(_) => return std::ptr::null_mut() };
+    let bytes = board.as_bytes();
+    if bytes.len() != 64 || !bytes.iter().all(|p| b".PNBRQKpnbrqk".contains(p)) { return std::ptr::null_mut(); }
+    let side = white == JNI_TRUE;
+    let checked = in_check_board(bytes, side);
+    let moves = legal_moves(bytes, side, castling, ep_square);
+    let ended = moves.is_empty();
+    let mut capture = false;
+    let mut gives_check = false;
+    if from >= 0 && from < 64 && to >= 0 && to < 64 && from != to {
+        let source = bytes[from as usize];
+        capture = bytes[to as usize] != b'.' || (source.to_ascii_lowercase() == b'p' && to == ep_square);
+        if let Some((next, next_white, _, _, _, _)) = apply_position_move(
+            bytes, side, castling, ep_square, 0, 1, from as usize, to as usize, promotion as u8
+        ) { gives_check = in_check_board(&next, next_white); }
+    }
+    let values: [jint; 6] = [
+        if checked {1} else {0}, if checked && ended {1} else {0},
+        if !checked && ended {1} else {0}, if ended {1} else {0},
+        if capture {1} else {0}, if gives_check {1} else {0},
+    ];
+    let output = match env.new_int_array(values.len() as i32) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
+    if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
 }
