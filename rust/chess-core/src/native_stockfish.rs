@@ -320,16 +320,14 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         };
         match read(wait) {
             Ok(Some(line)) if line.starts_with("info ") => {
-                if line.contains(" pv ") {
-                    if let Ok(java_line) = env.new_string(&line) {
-                        let object = JObject::from(java_line);
-                        let _ = env.call_method(
-                            &callback, "accept", "(Ljava/lang/Object;)V",
-                            &[JValue::Object(&object)]
-                        );
-                        if env.exception_check().unwrap_or(false) {
-                            let _ = env.exception_clear();
-                        }
+                if let Ok(java_line) = env.new_string(&line) {
+                    let object = JObject::from(java_line);
+                    let _ = env.call_method(
+                        &callback, "accept", "(Ljava/lang/Object;)V",
+                        &[JValue::Object(&object)]
+                    );
+                    if env.exception_check().unwrap_or(false) {
+                        let _ = env.exception_clear();
                     }
                 }
             }
