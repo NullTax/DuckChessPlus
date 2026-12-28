@@ -1,3 +1,6 @@
+# Preserve JNI entry points for the Rust-owned native Stockfish controller.
+-keep class com.duckchess.live.engine.NativeStockfishTransport { *; }
+
 # Preserve WebView @JavascriptInterface bridge methods (WebViewStockfishEngine)
 -keepattributes JavascriptInterface
 -keepclassmembers class * {
