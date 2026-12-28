@@ -98,6 +98,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     @Volatile private var currentOrientation: String = "white"
     @Volatile private var currentBoardGeneration: Long = 0L
     @Volatile private var duckIdlerIdle = false
+    @Volatile private var lastDuckIdlerProbeAtMs = 0L
     @Volatile private var lastMoveUci: String? = null
 
     private lateinit var workspaceContainer: FrameLayout
@@ -1457,8 +1458,17 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     private fun processCapturedPixels(pixels: IntArray, w: Int, h: Int) {
         if (w <= 0 || h <= 0 || pixels.size.toLong() != w.toLong() * h) return
         val nowMs = android.os.SystemClock.elapsedRealtime()
-        val sequence = ++inAppFrameSequence
         val force = pendingSync || pendingManualSync || pendingScrollRelocate
+        // Once Rust has entered an idle state, don't run full-resolution recognition
+        // on every WebView frame. Keep one low-cost recovery probe per second, while
+        // allowing explicit/manual synchronization to bypass the throttle immediately.
+        if (duckIdlerIdle && !force) {
+            if (lastDuckIdlerProbeAtMs > 0L && nowMs - lastDuckIdlerProbeAtMs < 1_000L) return
+            lastDuckIdlerProbeAtMs = nowMs
+        } else if (!duckIdlerIdle) {
+            lastDuckIdlerProbeAtMs = 0L
+        }
+        val sequence = ++inAppFrameSequence
         val result = NativeLivePipeline.processFrame(
             nativeSessionId, pixels, w, h, sequence, nowMs, force, settingsStore.settings.playerSide
         )
@@ -1658,6 +1668,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             }
         } else {
             duckIdlerIdle = false
+            lastDuckIdlerProbeAtMs = 0L
         }
     }
 
