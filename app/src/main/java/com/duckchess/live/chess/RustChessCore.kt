@@ -112,6 +112,14 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    /** Returns and optionally clears the temporary diagnostic ring buffer owned by Rust. */
+    fun readCoreLogs(clear: Boolean = false): String {
+        if (!available) return "Rust core library unavailable"
+        return try { nativeReadCoreLogs(clear) }
+        catch (_: UnsatisfiedLinkError) { "Rust diagnostic logger unavailable in this build" }
+        catch (_: SecurityException) { "Rust diagnostic logger access denied" }
+    }
+
     fun recordNativeEngineFailure(sessionId: Long, nowElapsedMs: Long): LongArray? {
         if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
         return try {
@@ -1461,6 +1469,9 @@ object RustChessCore {
     @JvmStatic
     private external fun nativeMatchesMoveGeometry(board: String, piece: Char, from: Int, to: Int): Boolean
 
+
+    @JvmStatic
+    private external fun nativeReadCoreLogs(clear: Boolean): String
 
     @JvmStatic
     private external fun nativeRecordEngineRecoveryFailure(sessionId: Long, nowElapsedMs: Long): LongArray?
