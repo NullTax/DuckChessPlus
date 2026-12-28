@@ -937,8 +937,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             TAG,
             "engine_dispatch generation=${boardGeneration} acceptedToDispatchMs=${if (boardAcceptedAtElapsedMs > 0L) SystemClock.elapsedRealtime() - boardAcceptedAtElapsedMs else -1L} playerTurn=${dispatch.isPlayerTurn} continuous=${dispatch.continuous}"
         )
-        ChessPlusStorage.recordEvent(
-            this, "resource",
+        ChessPlusStorage.recordEventDeferred(this, "resource") {
             JSONObject()
                 .put("request_generation", dispatch.requestGeneration)
                 .put("board_generation", boardGeneration)
@@ -951,7 +950,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                 .put("backend_selection", if (settings.engineMode == "full") "full" else "lite")
                 .put("phase", "pre_dispatch")
                 .put("device_and_applied_profile", stockfish.resourceTrackingSnapshot())
-        )
+        }
         stockfish.analyzeAsync(
             pos = position,
             movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
@@ -987,8 +986,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             lastTelemetryGeneration = generation
             lastTelemetryElapsedMs = telemetryNow
             val metrics = snapshot.telemetry
-            ChessPlusStorage.recordEvent(
-                this, "search",
+            ChessPlusStorage.recordEventDeferred(this, "search") {
                 JSONObject()
                     .put("request_generation", request)
                     .put("board_generation", generation)
@@ -1004,7 +1002,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     .put("elapsed_ms", metrics?.elapsedMs ?: 0L)
                     .put("phase", "search_sample")
                     .put("device_and_applied_profile", stockfish.resourceTrackingSnapshot())
-            )
+            }
         }
         if (finalResult && snapshot.isCheckmate) {
             if (NativeLivePipeline.enterDuckIdlerCheckmate(sessionId, request, generation, fen)) {
