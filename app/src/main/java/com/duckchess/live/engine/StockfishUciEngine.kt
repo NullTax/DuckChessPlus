@@ -369,7 +369,7 @@ class StockfishUciEngine(private val context: Context) {
         synchronized(nativeRecoveryLock) {
             val fallbackGeneration = generation.incrementAndGet()
             nativeRequestCoordination = true
-            val nativeGeneration = RustChessCore.beginEngineRequest(nativeRecoverySessionId, pos.toFen())
+            val nativeGeneration = RustChessCore.beginEngineRequest(nativeRecoverySessionId, pos.toFen(), fallbackGeneration)
             val reqGen = nativeGeneration ?: fallbackGeneration
             if (nativeGeneration != null) generation.set(nativeGeneration)
             else nativeRequestCoordination = false
