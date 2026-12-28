@@ -679,16 +679,20 @@ class LiveCaptureService : Service(), SettingsListener {
                 "black" -> false
                 else -> result.orientation != "black"
             }
-            val userMoveIndex = if (!result.boardChanged) -1 else moveOwnership?.userMoveIndex ?: run {
-                var moverIsWhite = previousSnapshot.whiteToMove
-                var index = -1
-                if (result.boardChanged && !isDuckFusionCorrection) {
-                    result.moves.forEachIndexed { moveIndex, _ ->
-                        if (moverIsWhite == playerIsWhite && index < 0) index = moveIndex
-                        moverIsWhite = !moverIsWhite
+            val userMoveIndex = if (!result.boardChanged) {
+                -1
+            } else {
+                moveOwnership?.userMoveIndex ?: run {
+                    var moverIsWhite = previousSnapshot.whiteToMove
+                    var index = -1
+                    if (!isDuckFusionCorrection) {
+                        result.moves.forEachIndexed { moveIndex, _ ->
+                            if (moverIsWhite == playerIsWhite && index < 0) index = moveIndex
+                            moverIsWhite = !moverIsWhite
+                        }
                     }
+                    index
                 }
-                index
             }
             val userMadeMove = userMoveIndex >= 0
             val newPendingQuality = if (
