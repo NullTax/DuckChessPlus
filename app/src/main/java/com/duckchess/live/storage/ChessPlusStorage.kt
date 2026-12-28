@@ -2,16 +2,18 @@ package com.duckchess.live.storage
 
 import android.app.ActivityManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.util.Log
-import androidx.documentfile.provider.DocumentFile
 import org.json.JSONObject
 import java.io.BufferedOutputStream
-import java.io.OutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -22,17 +24,18 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
- * User-selected, persistent SAF storage for settings exports and engine/position diagnostics.
- * Chess remains fully functional when external storage is not connected or a provider fails.
+ * Shared Chess+ storage. Android 11+ requires the user-granted All files access special access.
+ * Chess functionality remains available if the user declines storage access.
  */
 object ChessPlusStorage {
     private const val TAG = "ChessPlusStorage"
-    private const val PREFS = "chess_plus_storage"
-    private const val KEY_TREE_URI = "tree_uri"
     private const val SETTINGS_FILE = "settings.json"
     private const val MAX_SETTINGS_BYTES = 64 * 1024
     private const val MAX_LOG_BYTES_PER_FILE = 1_048_576L
     private const val MAX_LOG_FILES_PER_EVENT_TYPE = 12
+    private const val MAX_CRASH_FILES = 10
+    private const val MAX_CRASH_REPORT_BYTES = 96 * 1024
+    private const val MAX_BREADCRUMBS = 16
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val io = ThreadPoolExecutor(
@@ -41,90 +44,138 @@ object ChessPlusStorage {
         { task -> Thread(task, "duckchess-plus-storage").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy()
     )
-    private val sessionStreams = HashMap<String, OutputStream>()
+    private val sessionStreams = HashMap<String, BufferedOutputStream>()
     private val sessionStreamBytes = HashMap<String, Long>()
+    private val breadcrumbLock = Any()
+    private val breadcrumbs = ArrayDeque<String>()
+    @Volatile private var crashContext: Context? = null
+    @Volatile private var previousCrashHandler: Thread.UncaughtExceptionHandler? = null
+    @Volatile private var crashHandlerInstalled = false
 
     fun hasValidAccess(context: Context): Boolean {
-        val app = context.applicationContext
-        val uriText = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_TREE_URI, null) ?: return false
-        val uri = runCatching { Uri.parse(uriText) }.getOrNull() ?: return false
-        val persisted = runCatching {
-            app.contentResolver.persistedUriPermissions.any {
-                it.uri == uri && it.isReadPermission && it.isWritePermission
-            }
-        }.getOrDefault(false)
-        if (!persisted) return false
-        return runCatching {
-            val tree = DocumentFile.fromTreeUri(app, uri) ?: return false
-            tree.exists() && tree.isDirectory && tree.canWrite()
-        }.getOrDefault(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager()
+        }
+        return Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED &&
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
     }
 
-    /**
-     * Persists only the directory grant selected in Android's SAF picker. The app does not
-     * request broad storage permission and cannot browse outside this selected subtree.
-     */
-    fun connect(
-        context: Context,
-        treeUri: Uri,
-        grantedFlags: Int,
-        onComplete: (Boolean, JSONObject?) -> Unit
-    ) {
+    fun sharedRoot(): File = File(Environment.getExternalStorageDirectory(), "Chess+")
+
+    /** Initializes the shared folder tree and returns a bounded settings backup, if present. */
+    fun initialize(context: Context, onComplete: (Boolean, JSONObject?) -> Unit) {
         val app = context.applicationContext
-        val persistFlags = grantedFlags and
-            (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        try {
-            require(
-                persistFlags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0 &&
-                    persistFlags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0
-            ) {
-                "The selected folder did not grant both read and write access."
-            }
-            app.contentResolver.takePersistableUriPermission(treeUri, persistFlags)
-            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(KEY_TREE_URI, treeUri.toString())
-                .apply()
-        } catch (error: Exception) {
-            Log.w(TAG, "Could not persist the selected Chess+ folder permission.", error)
+        if (!hasValidAccess(app)) {
             mainHandler.post { onComplete(false, null) }
             return
         }
-
         enqueue(app) {
             try {
-                closeSessionStreams()
-                val root = chessRoot(app) ?: throw IllegalStateException("Could not create the Chess+ folder.")
-                val config = ensureDirectory(root, "Config")
-                val tracking = ensureDirectory(root, "Tracking")
-                ensureDirectory(tracking, "search_sessions")
-                ensureDirectory(tracking, "position_history")
-                ensureDirectory(tracking, "resource_history")
-                ensureDirectory(root, "Games")
-                ensureDirectory(root, "Diagnostics")
-                ensureDirectory(root, "Crash")
-
-                val settings = config.findFile(SETTINGS_FILE)
-                    ?.let { readJson(app, it.uri) }
+                val root = sharedRoot()
+                ensureDirectory(root)
+                val config = ensureDirectory(File(root, "Config"))
+                val tracking = ensureDirectory(File(root, "Tracking"))
+                ensureDirectory(File(tracking, "search_sessions"))
+                ensureDirectory(File(tracking, "position_history"))
+                ensureDirectory(File(tracking, "resource_history"))
+                ensureDirectory(File(root, "Games"))
+                ensureDirectory(File(root, "Diagnostics"))
+                val crash = ensureDirectory(File(root, "Crash"))
+                // Rust owns this directory-creation operation when its JNI library is available.
+                // Kotlin's checked mkdir fallback keeps storage functional without the native library.
+                val rustCreated = runCatching {
+                    com.duckchess.live.chess.RustChessCore.ensureCrashDirectory(crash.absolutePath)
+                }.getOrDefault(false)
+                if (!rustCreated) ensureDirectory(crash)
+                val settings = readJson(File(config, SETTINGS_FILE))
                 writeDeviceProfile(app, config)
                 mainHandler.post { onComplete(true, settings) }
             } catch (error: Exception) {
-                Log.w(TAG, "Chess+ folder initialization failed; local app storage remains available.", error)
+                Log.w(TAG, "Chess+ shared storage initialization failed.", error)
                 mainHandler.post { onComplete(false, null) }
             }
+        }
+    }
+
+    fun installCrashHandler(context: Context) {
+        crashContext = context.applicationContext
+        if (crashHandlerInstalled) return
+        synchronized(this) {
+            if (crashHandlerInstalled) return
+            previousCrashHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                writeCrashReportSynchronously(thread, error)
+                val previous = previousCrashHandler
+                if (previous != null) previous.uncaughtException(thread, error)
+                else {
+                    android.os.Process.killProcess(Process.myPid())
+                    kotlin.system.exitProcess(10)
+                }
+            }
+            crashHandlerInstalled = true
+        }
+    }
+
+    private fun writeCrashReportSynchronously(thread: Thread, error: Throwable) {
+        val context = crashContext ?: return
+        try {
+            val root = if (hasValidAccess(context)) File(sharedRoot(), "Crash")
+                else File(context.filesDir, "Crash")
+            if (!root.exists() && !root.mkdirs() && !root.isDirectory) return
+            val report = StringBuilder(12_000)
+            report.append("DuckChess+ crash report\n")
+            report.append("timestamp_utc=").append(timestampForFile()).append('\n')
+            report.append("app_version=").append(appVersion(context)).append('\n')
+            report.append("android_api=").append(Build.VERSION.SDK_INT).append('\n')
+            report.append("device=").append(Build.MANUFACTURER.orEmpty()).append(' ')
+                .append(Build.MODEL.orEmpty()).append('\n')
+            report.append("process_id=").append(Process.myPid()).append('\n')
+            report.append("thread=").append(thread.name).append(" (id=").append(thread.id).append(")\n")
+            report.append("exception_type=").append(error.javaClass.name).append('\n')
+            report.append("exception_message=").append(error.message.orEmpty().take(2000)).append("\n\n")
+            report.append("exception_and_cause_stacktrace:\n")
+            val trace = StringWriter()
+            error.printStackTrace(java.io.PrintWriter(trace))
+            report.append(trace.toString().take(64 * 1024))
+            report.append("\nrecent_event_breadcrumbs (event names only):\n")
+            synchronized(breadcrumbLock) {
+                breadcrumbs.forEach { report.append(it).append('\n') }
+            }
+            val bytes = report.toString().toByteArray(Charsets.UTF_8)
+                .let { if (it.size > MAX_CRASH_REPORT_BYTES) it.copyOf(MAX_CRASH_REPORT_BYTES) else it }
+            val target = File(root, "crash-${timestampForFile()}-pid${Process.myPid()}.txt")
+            val temp = File(root, target.name + ".tmp")
+            FileOutputStream(temp).use { stream ->
+                stream.write(bytes)
+                stream.flush()
+                stream.fd.sync()
+            }
+            if (!temp.renameTo(target)) {
+                FileOutputStream(target).use { stream ->
+                    stream.write(bytes)
+                    stream.flush()
+                    stream.fd.sync()
+                }
+                temp.delete()
+            }
+            root.listFiles()?.filter { it.isFile && it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(MAX_CRASH_FILES)?.forEach { runCatching { it.delete() } }
+        } catch (writeError: Throwable) {
+            Log.e(TAG, "Unable to persist crash report.", writeError)
         }
     }
 
     fun exportSettings(context: Context, json: JSONObject) {
         val serialized = json.toString(2)
         enqueue(context.applicationContext) {
-            try {
-                val root = chessRoot(context.applicationContext) ?: return@enqueue
-                val config = ensureDirectory(root, "Config")
-                writeTextDocument(context.applicationContext, config, SETTINGS_FILE, "application/json", serialized)
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not export Chess+ settings.", error)
-            }
+            runCatching {
+                val config = ensureDirectory(File(sharedRoot(), "Config"))
+                writeTextFile(File(config, SETTINGS_FILE), serialized)
+            }.onFailure { Log.w(TAG, "Could not export Chess+ settings.", it) }
         }
     }
 
@@ -132,87 +183,73 @@ object ChessPlusStorage {
         recordEvent(context, "session_start", JSONObject()
             .put("app_version", appVersion(context))
             .put("android_api", Build.VERSION.SDK_INT))
-        ensureCrashDirectoryAsync(context)
         writeDeviceProfileAsync(context)
-    }
-
-    /** Creates the crash-log destination for existing SAF connections as well as new ones. */
-    private fun ensureCrashDirectoryAsync(context: Context) {
-        val app = context.applicationContext
-        enqueue(app) {
-            runCatching {
-                val root = chessRoot(app) ?: return@runCatching
-                ensureDirectory(root, "Crash")
-            }.onFailure { error ->
-                Log.w(TAG, "Could not prepare the SAF crash folder.", error)
-            }
-        }
     }
 
     fun recordEvent(context: Context, type: String, details: JSONObject) {
         if (type.isBlank()) return
+        addBreadcrumb(type)
         val payload = runCatching { JSONObject(details.toString()) }.getOrElse { JSONObject() }
-        enqueue(context.applicationContext) {
-            persistEvent(context.applicationContext, type, payload)
+        enqueue(context.applicationContext) { persistEvent(context.applicationContext, type, payload) }
+    }
+
+    fun recordEventDeferred(context: Context, type: String, details: () -> JSONObject) {
+        if (type.isBlank()) return
+        addBreadcrumb(type)
+        val app = context.applicationContext
+        enqueue(app) {
+            val payload = runCatching { JSONObject(details().toString()) }.getOrElse { JSONObject() }
+            persistEvent(app, type, payload)
         }
     }
 
-    /**
-     * Builds diagnostic payloads on the storage worker. Use this when collecting the
-     * payload itself performs Android system queries or takes engine locks, so diagnostics
-     * cannot delay a newly accepted board's search dispatch.
-     */
-    fun recordEventDeferred(context: Context, type: String, details: () -> JSONObject) {
-        if (type.isBlank()) return
-        val app = context.applicationContext
-        enqueue(app) {
-            val payload = runCatching { JSONObject(details().toString()) }
-                .getOrElse { JSONObject() }
-            persistEvent(app, type, payload)
+    private fun addBreadcrumb(type: String) {
+        val entry = "${System.currentTimeMillis()} ${safeFilePart(type).take(48)}"
+        synchronized(breadcrumbLock) {
+            if (breadcrumbs.size >= MAX_BREADCRUMBS) breadcrumbs.removeFirst()
+            breadcrumbs.addLast(entry)
         }
     }
 
     private fun persistEvent(context: Context, type: String, payload: JSONObject) {
         try {
-            val root = chessRoot(context) ?: return
-            val tracking = ensureDirectory(root, "Tracking")
+            if (!hasValidAccess(context)) return
+            val root = sharedRoot()
+            val tracking = ensureDirectory(File(root, "Tracking"))
             val category = when (type) {
                 "position" -> "position_history"
                 "resource" -> "resource_history"
                 "search", "engine_dispatch", "engine_start" -> "search_sessions"
                 else -> null
             }
-            val parent = if (category != null) ensureDirectory(tracking, category)
-                else ensureDirectory(root, "Diagnostics")
+            val parent = if (category != null) ensureDirectory(File(tracking, category))
+                else ensureDirectory(File(root, "Diagnostics"))
             val event = JSONObject()
                 .put("timestamp_ms", System.currentTimeMillis())
                 .put("type", type.take(64))
                 .put("data", payload)
-            appendSessionLine(context, parent, type, event.toString())
+            appendSessionLine(parent, type, event.toString())
         } catch (error: Exception) {
-            Log.w(TAG, "Could not persist Chess+ tracking event '$type'.", error)
+            Log.w(TAG, "Could not persist Chess+ tracking event '${type.take(64)}'.", error)
         }
     }
 
-    private fun appendSessionLine(context: Context, parent: DocumentFile, category: String, line: String) {
-        val key = "${parent.uri}|$category"
+    private fun appendSessionLine(parent: File, category: String, line: String) {
+        val key = "${parent.absolutePath}|$category"
         var stream = sessionStreams[key]
         if (stream == null || (sessionStreamBytes[key] ?: 0L) >= MAX_LOG_BYTES_PER_FILE) {
             runCatching { stream?.close() }
             sessionStreams.remove(key)
             sessionStreamBytes.remove(key)
             val safeCategory = safeFilePart(category)
-            val existing = parent.listFiles()
-                .filter { it.isFile && it.name?.startsWith("session-") == true &&
-                    it.name?.endsWith("-" + safeCategory + ".jsonl") == true }
-                .sortedBy { it.lastModified() }
-            existing.take((existing.size - MAX_LOG_FILES_PER_EVENT_TYPE + 1).coerceAtLeast(0))
-                .forEach { runCatching { it.delete() } }
-            val fileName = "session-" + timestampForFile() + "-" + safeCategory + ".jsonl"
-            val file = parent.createFile("application/x-ndjson", fileName)
-                ?: throw IllegalStateException("Could not create $fileName")
-            stream = BufferedOutputStream(context.contentResolver.openOutputStream(file.uri, "w")
-                ?: throw IllegalStateException("Could not open $fileName"))
+            parent.listFiles()?.filter {
+                it.isFile && it.name.startsWith("session-") && it.name.endsWith("-$safeCategory.jsonl")
+            }?.sortedBy { it.lastModified() }
+                ?.take(((parent.listFiles()?.count { it.isFile && it.name.endsWith("-$safeCategory.jsonl") } ?: 0)
+                    - MAX_LOG_FILES_PER_EVENT_TYPE + 1).coerceAtLeast(0))
+                ?.forEach { runCatching { it.delete() } }
+            val file = File(parent, "session-${timestampForFile()}-$safeCategory.jsonl")
+            stream = BufferedOutputStream(FileOutputStream(file, false))
             sessionStreams[key] = stream
             sessionStreamBytes[key] = 0L
         }
@@ -225,17 +262,15 @@ object ChessPlusStorage {
     private fun writeDeviceProfileAsync(context: Context) {
         val app = context.applicationContext
         enqueue(app) {
-            try {
-                val root = chessRoot(app) ?: return@enqueue
-                val config = ensureDirectory(root, "Config")
+            runCatching {
+                if (!hasValidAccess(app)) return@runCatching
+                val config = ensureDirectory(File(sharedRoot(), "Config"))
                 writeDeviceProfile(app, config)
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not persist the Chess+ device profile.", error)
-            }
+            }.onFailure { Log.w(TAG, "Could not persist the Chess+ device profile.", it) }
         }
     }
 
-    private fun writeDeviceProfile(context: Context, config: DocumentFile) {
+    private fun writeDeviceProfile(context: Context, config: File) {
         val memory = ActivityManager.MemoryInfo()
         runCatching {
             (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.getMemoryInfo(memory)
@@ -248,13 +283,14 @@ object ChessPlusStorage {
             .put("supported_abis", org.json.JSONArray(Build.SUPPORTED_ABIS.toList()))
             .put("total_ram_mb", (memory.totalMem / (1024L * 1024L)).coerceAtLeast(0L))
             .put("recorded_at_ms", System.currentTimeMillis())
-        writeTextDocument(context, config, "device_profile.json", "application/json", json.toString(2))
+        writeTextFile(File(config, "device_profile.json"), json.toString(2))
     }
 
-    private fun readJson(context: Context, uri: Uri): JSONObject? {
+    private fun readJson(file: File): JSONObject? {
         return try {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                val output = java.io.ByteArrayOutputStream()
+            if (!file.isFile || file.length() > MAX_SETTINGS_BYTES) return null
+            val bytes = file.inputStream().use { input ->
+                val output = ByteArrayOutputStream()
                 val buffer = ByteArray(8 * 1024)
                 var total = 0
                 while (true) {
@@ -265,7 +301,7 @@ object ChessPlusStorage {
                     output.write(buffer, 0, count)
                 }
                 output.toByteArray()
-            } ?: return null
+            }
             JSONObject(String(bytes, Charsets.UTF_8))
         } catch (error: Exception) {
             Log.w(TAG, "Existing Chess+ settings file could not be read.", error)
@@ -273,38 +309,26 @@ object ChessPlusStorage {
         }
     }
 
-    private fun writeTextDocument(
-        context: Context,
-        parent: DocumentFile,
-        name: String,
-        mimeType: String,
-        value: String
-    ) {
-        val file = parent.findFile(name) ?: parent.createFile(mimeType, name)
-            ?: throw IllegalStateException("Could not create $name")
-        val output = context.contentResolver.openOutputStream(file.uri, "wt")
-            ?: throw IllegalStateException("Could not open $name for writing")
-        output.use { it.write(value.toByteArray(Charsets.UTF_8)); it.flush() }
-    }
-
-    private fun chessRoot(context: Context): DocumentFile? {
-        val uriText = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_TREE_URI, null) ?: return null
-        val selected = DocumentFile.fromTreeUri(context, Uri.parse(uriText)) ?: return null
-        if (!selected.exists() || !selected.isDirectory || !selected.canWrite()) return null
-        return if (selected.name.equals("Chess+", ignoreCase = true)) {
-            selected
-        } else {
-            selected.findFile("Chess+") ?: selected.createDirectory("Chess+")
+    private fun writeTextFile(file: File, value: String) {
+        val temp = File(file.parentFile, file.name + ".tmp")
+        FileOutputStream(temp).use { it.write(value.toByteArray(Charsets.UTF_8)); it.flush() }
+        if (!temp.renameTo(file)) {
+            FileOutputStream(file).use { it.write(value.toByteArray(Charsets.UTF_8)); it.flush() }
+            temp.delete()
         }
     }
 
-    private fun ensureDirectory(parent: DocumentFile, name: String): DocumentFile {
-        val existing = parent.findFile(name)
-        if (existing != null && existing.isDirectory && existing.canWrite()) return existing
-        if (existing != null) throw IllegalStateException("$name exists but is not a writable directory")
-        return parent.createDirectory(name)
-            ?: throw IllegalStateException("Could not create $name")
+    private fun ensureDirectory(directory: File): File {
+        if (directory.exists()) {
+            if (!directory.isDirectory || !directory.canWrite()) {
+                throw IllegalStateException("${directory.absolutePath} is not a writable directory")
+            }
+            return directory
+        }
+        if (!directory.mkdirs() && !directory.isDirectory) {
+            throw IllegalStateException("Could not create ${directory.absolutePath}")
+        }
+        return directory
     }
 
     private fun closeSessionStreams() {

@@ -16836,3 +16836,27 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
     if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
     output.into_raw()
 }
+
+
+/// Create the requested application crash-report directory using Rust filesystem APIs.
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEnsureCrashDirectory(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    path: JString,
+) -> jboolean {
+    let path: String = match env.get_string(&path) {
+        Ok(value) => value.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if path.is_empty() || path.len() > 4096 {
+        return JNI_FALSE;
+    }
+    match std::fs::create_dir_all(path) {
+        Ok(()) => JNI_TRUE,
+        Err(error) => {
+            core_log(&format!("crash_directory_create_failed: {}", error.kind()));
+            JNI_FALSE
+        }
+    }
+}

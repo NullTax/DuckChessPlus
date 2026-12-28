@@ -62,6 +62,19 @@ object RustChessCore {
     const val UNCLEAR_WAITING_FOR_CLEAR = 4
     internal val isNativeAvailable: Boolean get() = available
 
+    /** Creates the shared crash-report directory through Rust filesystem APIs. */
+    fun ensureCrashDirectory(path: String): Boolean {
+        if (!available || path.isBlank()) return false
+        return try {
+            nativeEnsureCrashDirectory(path)
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+
     private val available: Boolean = try {
         System.loadLibrary("duckchess_core")
         true
@@ -1484,6 +1497,7 @@ object RustChessCore {
         return try { nativeInferHomeCastlingMask(board.concatToString()).takeIf { it >= 0 } }
         catch (_: NullPointerException) { null } catch (_: UnsatisfiedLinkError) { null } catch (_: SecurityException) { null }
     }
+    @JvmStatic private external fun nativeEnsureCrashDirectory(path: String): Boolean
     @JvmStatic private external fun nativeIsPlausibleBootstrapPosition(board: String): Boolean
     @JvmStatic private external fun nativeInferHomeCastlingMask(board: String): Int
 }

@@ -93,12 +93,14 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     private var batteryOptimizationButton: Button? = null
     private var wirelessDebuggingListener: ((WirelessDebuggingStatus) -> Unit)? = null
     private var chessPlusStoragePromptShown = false
+    private var chessPlusStorageInitialized = false
     private var pendingRustLogExport: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ChessPlusStorage.installCrashHandler(this)
         settingsStore = SettingsStore.get(this)
-        if (ChessPlusStorage.hasValidAccess(this)) ChessPlusStorage.beginSession(this)
+        initializeChessPlusStorageIfGranted()
         WirelessDebuggingController.initialize(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -146,6 +148,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     override fun onResume() {
         super.onResume()
         LiveStateRepository.setMainActivityVisible(true)
+        initializeChessPlusStorageIfGranted()
         syncControlsFromSettings()
         refreshBatteryOptimizationButton()
         maybePromptAccessibilityService()
@@ -153,25 +156,74 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         onStateChanged(LiveStateRepository.current)
     }
 
+    private fun initializeChessPlusStorageIfGranted() {
+        if (chessPlusStorageInitialized || !ChessPlusStorage.hasValidAccess(this)) return
+        chessPlusStorageInitialized = true
+        ChessPlusStorage.initialize(this) { connected, settingsJson ->
+            if (isFinishing || isDestroyed) return@initialize
+            if (connected) {
+                val restored = settingsJson?.let(settingsStore::restoreFromExternalJson) == true
+                if (settingsJson == null) {
+                    ChessPlusStorage.exportSettings(this, settingsStore.exportSettingsJson())
+                }
+                if (restored) syncControlsFromSettings()
+                ChessPlusStorage.beginSession(this)
+                Toast.makeText(
+                    this,
+                    when {
+                        restored -> "Chess+ storage ready · Settings restored"
+                        settingsJson != null -> "Chess+ storage ready · Existing backup preserved"
+                        else -> "Chess+ storage ready"
+                    },
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                chessPlusStorageInitialized = false
+                Toast.makeText(this, "Chess+ storage could not be initialized · Chess remains available", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun maybePromptChessPlusStorage() {
         if (chessPlusStoragePromptShown || isFinishing || isDestroyed) return
-        if (ChessPlusStorage.hasValidAccess(this)) return
+        if (ChessPlusStorage.hasValidAccess(this)) {
+            initializeChessPlusStorageIfGranted()
+            return
+        }
         chessPlusStoragePromptShown = true
+        val permissionMessage = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            "DuckChess+ stores its settings backup, tracking records, and crash reports in /storage/emulated/0/Chess+. Android requires you to grant the special All files access permission in Settings. Chess features continue working if you choose Not now."
+        } else {
+            "DuckChess+ stores its settings backup, tracking records, and crash reports in shared storage under Chess+. Allow storage access to enable these files. Chess features continue working if you choose Not now."
+        }
         AlertDialog.Builder(this)
-            .setTitle("Set up Chess+ storage")
-            .setMessage(
-                "Choose a folder location for a Chess+ folder. It will keep a settings backup and engine, position, and performance tracking records outside the app. These files can remain after DuckChess+ is uninstalled. Android removes the folder permission when the app is uninstalled, so you must select the folder again after reinstalling. You can choose Not now; chess features will continue working and this prompt will return on a later app start."
-            )
-            .setPositiveButton("Choose folder") { _, _ ->
-                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                    addFlags(
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                    )
+            .setTitle("Allow Chess+ storage")
+            .setMessage(permissionMessage)
+            .setPositiveButton("Open Settings") { _, _ ->
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val appIntent = Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                        try {
+                            startActivity(appIntent)
+                        } catch (_: Exception) {
+                            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                        }
+                    } else {
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(
+                                Manifest.permission.READ_EXTERNAL_STORAGE,
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                            ),
+                            REQ_CHESS_PLUS_LEGACY_STORAGE
+                        )
+                    }
+                } catch (error: Exception) {
+                    Toast.makeText(this, "Could not open storage permission settings: ${error.message}", Toast.LENGTH_LONG).show()
                 }
-                startActivityForResult(picker, REQ_CHESS_PLUS_STORAGE_TREE)
             }
             .setNegativeButton("Not now", null)
             .show()
@@ -580,33 +632,6 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
 
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_CHESS_PLUS_STORAGE_TREE) {
-            val treeUri = if (resultCode == RESULT_OK) data?.data else null
-            if (treeUri == null || data == null) return
-            ChessPlusStorage.connect(this, treeUri, data.flags) { connected, settingsJson ->
-                if (connected) {
-                    val restored = settingsJson?.let(settingsStore::restoreFromExternalJson) == true
-                    if (settingsJson == null) {
-                        ChessPlusStorage.exportSettings(this, settingsStore.exportSettingsJson())
-                    }
-                    if (restored) syncControlsFromSettings()
-                    ChessPlusStorage.beginSession(this)
-                    val connectionMessage = when {
-                        restored -> "Chess+ storage connected · Settings restored"
-                        settingsJson != null -> "Chess+ storage connected · Existing backup preserved (unsupported version)"
-                        else -> "Chess+ storage connected"
-                    }
-                    Toast.makeText(this, connectionMessage, Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(
-                        this,
-                        "Chess+ storage could not be opened · Chess features remain available",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-            return
-        }
         if (requestCode == REQ_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
             if (!Settings.canDrawOverlays(this)) return
             val svc = Intent(this, LiveCaptureService::class.java).apply {
@@ -1721,7 +1746,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     companion object {
         private const val REQ_MEDIA_PROJECTION = 4101
         private const val REQ_RUST_LOG_EXPORT = 4110
-        private const val REQ_CHESS_PLUS_STORAGE_TREE = 4108
+        private const val REQ_CHESS_PLUS_LEGACY_STORAGE = 4111
         private const val MAX_UPDATE_JSON_BYTES = 256 * 1024
         private const val GITHUB_LATEST_RELEASE_API =
             "https://api.github.com/repos/NullTax/duckchess-android/releases/latest"
