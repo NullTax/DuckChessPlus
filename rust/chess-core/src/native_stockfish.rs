@@ -546,7 +546,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         format!("go movetime {clamped_movetime}")
     };
     if let Err(error) = write(&go_command) {
-        pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
         return fail(&mut env, error);
     }
     go_sent.store(true, Ordering::Release);
@@ -582,7 +581,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             stop_sent_at = Some(std::time::Instant::now());
         }
         if stop_sent_at.is_some_and(|sent_at: std::time::Instant| sent_at.elapsed() >= Duration::from_millis(2_500)) {
-            pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
             search_active.store(false, Ordering::Release);
             go_sent.store(false, Ordering::Release);
             stop_requested.store(false, Ordering::Release);
@@ -600,7 +598,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         } else {
             let remaining = search_deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
-                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
                 return fail(&mut env, "Native Stockfish search timed out".to_owned());
@@ -622,7 +619,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 }
             }
             Ok(Some(line)) if line.starts_with("bestmove ") => {
-                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
                 stop_requested.store(false, Ordering::Release);
@@ -632,7 +628,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             Ok(Some(_)) => { last_output_at = std::time::Instant::now(); }
             Ok(None) => {}
             Err(error) => {
-                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
                 search_active.store(false, Ordering::Release);
                 go_sent.store(false, Ordering::Release);
                 return fail(&mut env, error);
