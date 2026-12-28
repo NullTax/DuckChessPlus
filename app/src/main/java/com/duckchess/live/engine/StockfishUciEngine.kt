@@ -44,7 +44,7 @@ internal object NativeEngineRecoveryPolicy {
         (retryAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
 }
 
-internal object NativeEngineStopPolicy {
+internal object WasmEngineStopPolicy {
     const val ACK_TIMEOUT_MS = 2_500L
 }
 
