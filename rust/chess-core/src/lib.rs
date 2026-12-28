@@ -11659,6 +11659,21 @@ fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
     current.apply_uci(&movement).map(|_|movement)
 }
 
+fn format_fen_from_board(board:&str,white:bool,castling:i32,ep_square:i32,halfmove:i32,fullmove:i32)->Option<String> {
+    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p|b".PNBRQKpnbrqk".contains(&p)) {return None;}
+    let mut cells=[b'.';64];
+    cells.copy_from_slice(board.as_bytes());
+    let position=crate::live::position::Position {
+        board:cells,
+        white_to_move:white,
+        castling:castling&15,
+        ep_square:if (0..64).contains(&ep_square) {ep_square} else {-1},
+        halfmove:halfmove.clamp(0,1000),
+        fullmove:fullmove.clamp(1,10000)
+    };
+    Some(position.fen())
+}
+
 fn position_key_from_board(board:&str,white:bool)->Option<String> {
     if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p| b".PNBRQKpnbrqk".contains(&p)) { return None; }
     let bytes=board.as_bytes();
@@ -11836,6 +11851,18 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePreferr
     let lines:String=match env.get_string(&lines){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
     let Some(movement)=preferred_opening_move(&fen,&lines) else { return std::ptr::null_mut(); };
     env.new_string(movement).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFormatFen(
+    mut env:JNIEnv<'_>,_class:JClass,board:JString,white:jboolean,castling:jint,
+    ep_square:jint,halfmove:jint,fullmove:jint
+)->jstring {
+    let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let Some(fen)=format_fen_from_board(&board,white==JNI_TRUE,castling,ep_square,halfmove,fullmove) else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(fen).map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[no_mangle]
