@@ -58,7 +58,9 @@ internal data class NativeEngineDispatch(
     val elo: Int?,
     val continuous: Boolean,
     val hashMb: Int,
-    val positionCommand: String
+    val positionCommand: String,
+    val sessionLockWaitUs: Long,
+    val historyPreparationUs: Long
 )
 
 internal data class NativeEnginePublication(
@@ -119,7 +121,9 @@ internal object NativeLivePipeline {
                 hashMb = json.optInt("hashMb"),
                 positionCommand = json.optString(
                     "positionCommand", "position fen " + json.optString("fen", fen)
-                )
+                ),
+                sessionLockWaitUs = json.optLong("sessionLockWaitUs"),
+                historyPreparationUs = json.optLong("historyPreparationUs")
             )
         } catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
