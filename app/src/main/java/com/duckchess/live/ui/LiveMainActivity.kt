@@ -94,7 +94,6 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     private var wirelessDebuggingListener: ((WirelessDebuggingStatus) -> Unit)? = null
     private var chessPlusStoragePromptShown = false
     private var chessPlusStorageInitialized = false
-    private var pendingRustLogExport: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -616,21 +615,6 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == REQ_RUST_LOG_EXPORT) {
-            if (resultCode == RESULT_OK && data?.data != null) {
-                try {
-                    contentResolver.openOutputStream(data.data!!)?.bufferedWriter(Charsets.UTF_8)?.use {
-                        it.write(pendingRustLogExport)
-                    } ?: throw IllegalStateException("Unable to open selected file")
-                    Toast.makeText(this, "Rust logs saved", Toast.LENGTH_LONG).show()
-                } catch (error: Exception) {
-                    Toast.makeText(this, "Could not save logs: ${error.message}", Toast.LENGTH_LONG).show()
-                }
-            }
-            pendingRustLogExport = ""
-            return
-        }
-
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
             if (!Settings.canDrawOverlays(this)) return
@@ -1111,15 +1095,14 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             Toast.makeText(this, "Rust logs copied", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
         actions.addView(action("Save .txt") {
-            pendingRustLogExport = com.duckchess.live.chess.RustChessCore.readCoreLogs()
-            val stamp = SimpleDateFormat("HH-mm", Locale.US).format(Date())
-            val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TITLE, "Logs($stamp)-($date).txt")
-            }
-            startActivityForResult(intent, REQ_RUST_LOG_EXPORT)
+            val saved = ChessPlusStorage.saveRustLogs(
+                this, com.duckchess.live.chess.RustChessCore.readCoreLogs()
+            )
+            Toast.makeText(
+                this,
+                if (saved != null) "Rust logs saved: ${saved.absolutePath}" else "Could not save Rust logs",
+                Toast.LENGTH_LONG
+            ).show()
         }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(4) })
         content.addView(actions, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
@@ -1745,7 +1728,6 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
     companion object {
         private const val REQ_MEDIA_PROJECTION = 4101
-        private const val REQ_RUST_LOG_EXPORT = 4110
         private const val REQ_CHESS_PLUS_LEGACY_STORAGE = 4111
         private const val MAX_UPDATE_JSON_BYTES = 256 * 1024
         private const val GITHUB_LATEST_RELEASE_API =

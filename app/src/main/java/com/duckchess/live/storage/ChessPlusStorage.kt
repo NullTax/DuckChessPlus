@@ -256,6 +256,20 @@ object ChessPlusStorage {
         }
     }
 
+    fun saveRustLogs(context: Context, logs: String): File? {
+        return runCatching {
+            val app = context.applicationContext
+            val parent = if (hasValidAccess(app)) File(sharedRoot(), "Diagnostics")
+                else File(app.filesDir, "Diagnostics")
+            ensureDirectory(parent)
+            val stamp = SimpleDateFormat("HH-mm", Locale.US).format(Date())
+            val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val file = File(parent, "Logs($stamp)-($date).txt")
+            writeTextFile(file, logs)
+            file
+        }.onFailure { Log.w(TAG, "Could not save Rust core logs.", it) }.getOrNull()
+    }
+
     fun beginSession(context: Context) {
         recordEvent(context, "session_start", JSONObject()
             .put("app_version", appVersion(context))
