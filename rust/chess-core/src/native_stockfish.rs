@@ -44,10 +44,18 @@ fn start_process(path: &str) -> Option<(Child, ChildStdin, Receiver<ReadEvent>)>
     if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) { return None; }
     let mut child = Command::new(path)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
+    let Some(stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     let (sender, receiver) = mpsc::sync_channel(256);
-    thread::Builder::new().name("duckchess-uci-reader".to_owned()).spawn(move || {
+    let reader_thread = thread::Builder::new().name("duckchess-uci-reader".to_owned()).spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
             let mut line = Vec::with_capacity(256);
@@ -76,7 +84,12 @@ fn start_process(path: &str) -> Option<(Child, ChildStdin, Receiver<ReadEvent>)>
             let value = if overflow { String::new() } else { String::from_utf8_lossy(&line).into_owned() };
             if sender.send(ReadEvent::Line(value)).is_err() { return; }
         }
-    }).ok()?;
+    });
+    if reader_thread.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
     Some((child, stdin, receiver))
 }
 
