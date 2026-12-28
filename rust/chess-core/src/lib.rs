@@ -16501,3 +16501,28 @@ mod square_recovery_mask_tests {
     }
 }
 
+
+fn plausible_live_bootstrap_position(board:&[u8])->bool {
+ if board.len()!=64{return false;} let(mut wk,mut bk,mut ws,mut bs)=(0usize,0usize,0usize,0usize);
+ let(mut wp,mut bp,mut wt,mut bt)=(0usize,0usize,0usize,0usize);
+ let(mut wn,mut wb,mut wr,mut wq,mut bn,mut bb,mut br,mut bq)=(0usize,0usize,0usize,0usize,0usize,0usize,0usize,0usize);
+ for(s,p)in board.iter().copied().enumerate(){if p==b'.'{continue;}if !b"PNBRQKpnbrqk".contains(&p){return false;}
+ if p.is_ascii_uppercase(){wt+=1}else{bt+=1}match p{b'K'=>{wk+=1;ws=s},b'k'=>{bk+=1;bs=s},
+ b'P'=>{if s/8==0||s/8==7{return false;}wp+=1},b'p'=>{if s/8==0||s/8==7{return false;}bp+=1},
+ b'N'=>wn+=1,b'B'=>wb+=1,b'R'=>wr+=1,b'Q'=>wq+=1,b'n'=>bn+=1,b'b'=>bb+=1,b'r'=>br+=1,b'q'=>bq+=1,_=>{}}}
+ if wk!=1||bk!=1||wp>9||bp>9||wt>18||bt>18{return false;}
+ let we=wn.saturating_sub(2)+wb.saturating_sub(2)+wr.saturating_sub(2)+wq.saturating_sub(1);
+ let be=bn.saturating_sub(2)+bb.saturating_sub(2)+br.saturating_sub(2)+bq.saturating_sub(1);
+ wp+we<=9&&bp+be<=9&&(ws/8).abs_diff(bs/8).max((ws%8).abs_diff(bs%8))>=2
+}
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsPlausibleBootstrapPosition(mut env:JNIEnv<'_>,_class:JClass,board:JString)->jboolean{
+ let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return JNI_FALSE};
+ if plausible_live_bootstrap_position(board.as_bytes()){JNI_TRUE}else{JNI_FALSE}
+}
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeInferHomeCastlingMask(mut env:JNIEnv<'_>,_class:JClass,board:JString)->jint{
+ let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return -1};let b=board.as_bytes();if b.len()!=64{return -1;}
+ let mut m=0;if b[4]==b'K'{if b[7]==b'R'{m|=1;}if b[0]==b'R'{m|=2;}}
+ if b[60]==b'k'{if b[63]==b'r'{m|=4;}if b[56]==b'r'{m|=8;}}m
+}
