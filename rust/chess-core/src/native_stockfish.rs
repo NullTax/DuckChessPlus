@@ -273,30 +273,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeReadLine(
-    mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, timeout_ms: jlong
-) -> jstring {
-    if handle <= 0 || timeout_ms <= 0 { return std::ptr::null_mut(); }
-    let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
-    let Some(entry) = entry else { return return_java_string(&mut env, "\0ERROR:Native Stockfish process handle is unavailable"); };
-    let receiver = match entry.lock() {
-        Ok(process) => process.receiver.clone(),
-        Err(_) => return return_java_string(&mut env, "\0ERROR:Native Stockfish process lock failed"),
-    };
-    let event = match receiver.lock() {
-        Ok(receiver) => receiver.recv_timeout(Duration::from_millis(timeout_ms.min(120_000) as u64)),
-        Err(_) => return return_java_string(&mut env, "\0ERROR:Native Stockfish reader lock failed"),
-    };
-    match event {
-        Ok(ReadEvent::Line(line)) => return_java_string(&mut env, &line),
-        Ok(ReadEvent::Eof) => return_java_string(&mut env, "\0EOF"),
-        Ok(ReadEvent::Error(error)) => return_java_string(&mut env, &format!("\0ERROR:{error}")),
-        Err(RecvTimeoutError::Timeout) => std::ptr::null_mut(),
-        Err(RecvTimeoutError::Disconnected) => return_java_string(&mut env, "\0EOF"),
-    }
-}
-
-#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeDestroy(
     _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong
 ) {
