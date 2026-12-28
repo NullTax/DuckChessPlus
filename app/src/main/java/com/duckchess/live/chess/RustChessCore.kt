@@ -835,6 +835,31 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun beginEngineRequest(sessionId: Long, fen: String): Long? {
+        if (!available || sessionId <= 0L || fen.isBlank() || fen.length > 160) return null
+        return try {
+            nativeBeginEngineRequest(sessionId, fen).takeIf { it > 0L }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
+    fun isCurrentEngineRequest(sessionId: Long, requestGeneration: Long): Boolean? {
+        if (!available || sessionId <= 0L || requestGeneration <= 0L) return null
+        return try { nativeIsCurrentEngineRequest(sessionId, requestGeneration) }
+        catch (_: NullPointerException) { null }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+    }
+
+    fun invalidateEngineRequest(sessionId: Long): Long? {
+        if (!available || sessionId <= 0L) return null
+        return try { nativeInvalidateEngineRequest(sessionId).takeIf { it > 0L } }
+        catch (_: NullPointerException) { null }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+    }
+
     fun engineSelectionPolicy(
         configuredEngineMode: String,
         thinkingLevel: String,
@@ -1324,6 +1349,15 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeAlienGambitGuidance(fen: String): String
+
+    @JvmStatic
+    private external fun nativeBeginEngineRequest(sessionId: Long, fen: String): Long
+
+    @JvmStatic
+    private external fun nativeIsCurrentEngineRequest(sessionId: Long, requestGeneration: Long): Boolean
+
+    @JvmStatic
+    private external fun nativeInvalidateEngineRequest(sessionId: Long): Long
 
     @JvmStatic
     private external fun nativeEngineSelectionPolicy(
