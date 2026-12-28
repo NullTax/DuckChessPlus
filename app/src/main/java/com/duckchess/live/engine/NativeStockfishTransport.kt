@@ -1,5 +1,7 @@
 package com.duckchess.live.engine
 
+import org.json.JSONObject
+
 /** Rust-owned process and UCI stream transport for the native Stockfish backend. */
 internal object NativeStockfishTransport {
     private val loaded = try {
@@ -8,8 +10,17 @@ internal object NativeStockfishTransport {
     } catch (_: UnsatisfiedLinkError) { false }
       catch (_: SecurityException) { false }
 
-    fun start(handle: Long, executablePath: String): Boolean =
-        loaded && handle > 0L && runCatching { nativeStart(handle, executablePath) }.getOrDefault(false)
+    fun start(handle: Long, executablePath: String, threads: Int, hashMb: Int): JSONObject {
+        if (!loaded || handle <= 0L) throw java.io.IOException("Native Stockfish transport unavailable")
+        val result = runCatching {
+            nativeStart(handle, executablePath, threads, hashMb)
+        }.getOrElse { throw java.io.IOException("Rust Stockfish startup failed", it) }
+            ?: throw java.io.IOException("Rust Stockfish startup returned no result")
+        if (result.startsWith(ERROR_PREFIX)) throw java.io.IOException(result.removePrefix(ERROR_PREFIX))
+        return try { JSONObject(result) } catch (error: Exception) {
+            throw java.io.IOException("Rust Stockfish startup returned invalid metadata", error)
+        }
+    }
 
     fun isAlive(handle: Long): Boolean =
         loaded && handle > 0L && runCatching { nativeIsAlive(handle) }.getOrDefault(false)
@@ -60,7 +71,7 @@ internal object NativeStockfishTransport {
 
     private const val EOF = "\u0000EOF"
     private const val ERROR_PREFIX = "\u0000ERROR:"
-    @JvmStatic private external fun nativeStart(handle: Long, executablePath: String): Boolean
+    @JvmStatic private external fun nativeStart(handle: Long, executablePath: String, threads: Int, hashMb: Int): String?
     @JvmStatic private external fun nativeIsAlive(handle: Long): Boolean
     @JvmStatic private external fun nativeWrite(handle: Long, command: String): Boolean
     @JvmStatic private external fun nativeReadLine(handle: Long, timeoutMs: Long): String?
