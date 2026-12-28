@@ -10973,6 +10973,66 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePackArg
 }
 
 
+fn duck_idler_transition(previous_idle: bool, mode: &str, board_detected: bool) -> Option<[i32; 6]> {
+    let idle = match mode {
+        "ACTIVE" => false,
+        "IDLE" | "CHECKMATE_IDLE" => true,
+        _ => return None,
+    };
+    let entering_idle = idle && !previous_idle;
+    let checkmate_idle = idle && mode == "CHECKMATE_IDLE" && board_detected;
+    Some([
+        idle as i32,
+        entering_idle as i32,
+        checkmate_idle as i32,
+        (idle && (entering_idle || !board_detected)) as i32,
+        (idle && !checkmate_idle) as i32,
+        (!idle) as i32,
+    ])
+}
+
+#[cfg(test)]
+mod duck_idler_transition_policy_tests {
+    use super::duck_idler_transition;
+
+    #[test]
+    fn entering_checkmate_idle_preserves_board_and_clears_pending_sync() {
+        assert_eq!(duck_idler_transition(false, "CHECKMATE_IDLE", true), Some([1, 1, 1, 1, 0, 0]));
+    }
+
+    #[test]
+    fn repeated_idle_without_board_clears_board_rectangle_without_reentering() {
+        assert_eq!(duck_idler_transition(true, "IDLE", false), Some([1, 0, 0, 1, 1, 0]));
+    }
+
+    #[test]
+    fn active_mode_resets_idle_probe_state() {
+        assert_eq!(duck_idler_transition(true, "ACTIVE", true), Some([0, 0, 0, 0, 0, 1]));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeDuckIdlerTransition(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, previous_idle: jboolean,
+    mode: JString<'_>, board_detected: jboolean,
+) -> jintArray {
+    let mode: String = match env.get_string(&mode) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let Some(decision) = duck_idler_transition(
+        previous_idle == JNI_TRUE, &mode, board_detected == JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
+    let output = match env.new_int_array(decision.len() as i32) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_int_array_region(&output, 0, &decision).is_err() {
+        return std::ptr::null_mut();
+    }
+    output.into_raw()
+}
+
 // --- Rust primary board locator -------------------------------------------------
 // Port of BoardDetector.locateBoard: multi-scale checkerboard separation,
 // four-edge parity, internal grid harmonics, fine median scoring and full-res snap.
