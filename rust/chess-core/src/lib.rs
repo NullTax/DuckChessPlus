@@ -11227,7 +11227,7 @@ fn parse_fen_compatible_rust(fen: &str) -> Option<([u8;64],bool,i32,i32,i32,i32)
     if let Some(rights)=parts.get(2) { for c in rights.chars() {
         match c {'K'=>castle|=1,'Q'=>castle|=2,'k'=>castle|=4,'q'=>castle|=8,_=>{}}
     }}
-    let raw_ep=parts.get(3).filter(|v|**v!="-").and_then(|v|parse_square(v)).unwrap_or(-1);
+    let raw_ep=parts.get(3).filter(|v|**v!="-").and_then(|v|crate::live::position::parse_square(v)).unwrap_or(-1);
     let ep=if (white && (40..=47).contains(&raw_ep)) || (!white && (16..=23).contains(&raw_ep)) {raw_ep} else {-1};
     let half=parts.get(4).and_then(|v|v.parse::<i32>().ok()).unwrap_or(0).clamp(0,1000);
     let full=parts.get(5).and_then(|v|v.parse::<i32>().ok()).unwrap_or(1).clamp(1,10000);
