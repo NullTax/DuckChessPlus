@@ -2122,21 +2122,34 @@ pub mod live {
                 (arrows, orientation, pipeline.vision_workspace.clone())
             };
             let workspace_wait_started = std::time::Instant::now();
-            let mut workspace = workspace_handle.lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            vision_performance().last_workspace_wait_us.store(
-                workspace_wait_started.elapsed().as_micros() as u64, Ordering::Relaxed
-            );
             let vision_started = std::time::Instant::now();
-            let (observation, scan_failure) = match super::vision::scan_frame_with_workspace(
-                &argb, width as usize, height as usize, &overlay_arrows,
-                overlay_orientation_black, &mut workspace
-            ) {
+            let scan_result = match workspace_handle.try_lock() {
+                Ok(mut workspace) => {
+                    vision_performance().last_workspace_wait_us.store(
+                        workspace_wait_started.elapsed().as_micros() as u64, Ordering::Relaxed
+                    );
+                    super::vision::scan_frame_with_workspace(
+                        &argb, width as usize, height as usize, &overlay_arrows,
+                        overlay_orientation_black, &mut workspace
+                    )
+                }
+                Err(_) => {
+                    // A contended per-session scratch/cache workspace must never serialize
+                    // live frame recognition. Run this frame with isolated scratch storage.
+                    vision_performance().workspace_lock_bypasses.fetch_add(1, Ordering::Relaxed);
+                    vision_performance().last_workspace_wait_us.store(0, Ordering::Relaxed);
+                    let mut fallback = super::vision::VisionWorkspace::default();
+                    super::vision::scan_frame_with_workspace(
+                        &argb, width as usize, height as usize, &overlay_arrows,
+                        overlay_orientation_black, &mut fallback
+                    )
+                }
+            };
+            let (observation, scan_failure) = match scan_result {
                 Ok(observation) => (Some(observation), None),
                 Err(reason) => (None, Some(reason)),
             };
             let vision_elapsed_us = vision_started.elapsed().as_micros() as u64;
-            drop(workspace);
             // The native frame is no longer borrowed; release the per-session capture buffer
             // before taking the state lock or publishing any board/engine decisions.
             drop(reusable_capture);
