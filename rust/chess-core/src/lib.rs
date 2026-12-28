@@ -12131,6 +12131,22 @@ fn alien_guidance(position:&crate::live::position::Position)->Option<(String,boo
     None
 }
 
+fn keep_single_alien_arrow(position:&crate::live::position::Position,has_suggestions:bool)->bool {
+    has_suggestions && position.white_to_move && position.fullmove<=10 &&
+        position.board.iter().filter(|piece|**piece!=b'.').count()>=24
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeShouldKeepAlienSingleArrow(
+    mut env:JNIEnv<'_>,_class:JClass,fen:JString,has_suggestions:jboolean
+)->jboolean {
+    let fen:String=match env.get_string(&fen){Ok(value)=>value.into(),Err(_)=>return JNI_FALSE};
+    if fen.len()>160 {return JNI_FALSE;}
+    let Some(position)=crate::live::position::Position::parse(&fen) else{return JNI_FALSE;};
+    if keep_single_alien_arrow(&position,has_suggestions==JNI_TRUE) {JNI_TRUE} else {JNI_FALSE}
+}
+
+
 fn opening_catalogue_lines(white:bool,key:&str)->Option<&'static str> {
     match (white,key) {
         (true, "italian") => Some("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 g8f6 e1g1\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d3 f8c5 c2c3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5\ne2e4 e7e5 g1f3 d7d6 f1c4 f8e7 d2d4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8e7 d2d4"),
