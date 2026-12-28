@@ -265,9 +265,18 @@ fn read_process_line(
 ) -> Result<Option<String>, String> {
     let receiver = receiver.lock().map_err(|_| "Native UCI reader lock failed".to_owned())?;
     match receiver.recv_timeout(timeout) {
-        Ok(ReadEvent::Line(line)) => Ok(Some(line)),
-        Ok(ReadEvent::Eof) => Err("Native Stockfish output closed".to_owned()),
-        Ok(ReadEvent::Error(error)) => Err(error),
+        Ok(ReadEvent::Line(line)) => {
+            super::core_log(&format!("stockfish.uci.receive {}", line));
+            Ok(Some(line))
+        }
+        Ok(ReadEvent::Eof) => {
+            super::core_log("stockfish.uci.eof");
+            Err("Native Stockfish output closed".to_owned())
+        }
+        Ok(ReadEvent::Error(error)) => {
+            super::core_log(&format!("stockfish.uci.error {}", error));
+            Err(error)
+        },
         Err(RecvTimeoutError::Timeout) => Ok(None),
         Err(RecvTimeoutError::Disconnected) => Err("Native Stockfish output disconnected".to_owned()),
     }
@@ -1891,6 +1900,7 @@ pub mod live {
             _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
         ) {
             super::move_quality_worker::worker().invalidate_session(session_id);
+            crate::core_log(&format!("session.reset id={}", session_id));
             crate::invalidate_tracked_board_rust();
             if let Some(s) = session(session_id) {
                 if let Ok(mut pipeline) = s.lock() { pipeline.reset(); }
@@ -1902,6 +1912,7 @@ pub mod live {
             _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
         ) {
             super::move_quality_worker::worker().invalidate_session(session_id);
+            crate::core_log(&format!("session.destroy id={}", session_id));
             remove_session(session_id);
         }
         
@@ -1910,6 +1921,7 @@ pub mod live {
             _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, _manual: jboolean
         ) {
             crate::invalidate_tracked_board_rust();
+            crate::core_log(&format!("vision.force_sync session={}", session_id));
             if let Some(s) = session(session_id) {
                 if let Ok(mut pipeline) = s.lock() {
                     pipeline.scheduler.request_force_sync();
