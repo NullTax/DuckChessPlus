@@ -348,6 +348,7 @@ class ChessPosition private constructor(
     }
 
     fun isValid(): Boolean {
+        RustChessCore.isValidPosition(rawBoard, whiteToMove)?.let { return it }
         var wk = 0
         var bk = 0
         for (sq in 0 until 64) {
