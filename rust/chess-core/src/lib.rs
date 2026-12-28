@@ -2098,8 +2098,16 @@ pub mod live {
                     // Stable full-screen thumbnails are skipped natively. During dispute, retry
                     // recognition periodically even on identical pixels, and never gate Force Sync.
                     let retry_dispute = disputed && frame_sequence % 3 == 0;
+                    // Never let the frame-difference optimization starve board discovery.
+                    // While no position is known, probe every frame; after a board has been
+                    // found, force a periodic recognition pass and keep probing while DuckIdler
+                    // is idle so an unchanged capture can still reacquire the board.
+                    let retry_board_discovery = pipeline.state.snapshot.position.is_none()
+                        || pipeline.duck_idler.mode() != DuckIdlerMode::Active
+                        || frame_sequence % 4 == 0;
                     let analyze = pipeline.frame_gate.should_analyze(
-                        &argb, width as usize, height as usize, forced || retry_dispute
+                        &argb, width as usize, height as usize,
+                        forced || retry_dispute || retry_board_discovery
                     );
                     if !analyze {
                         pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
