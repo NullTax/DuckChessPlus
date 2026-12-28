@@ -1240,6 +1240,26 @@ pub mod live {
             Some(state.next_request_generation)
         }
 
+        #[cfg(test)]
+        mod stockfish_request_tests {
+            use super::*;
+            #[test]
+            fn rust_request_generation_rejects_superseded_and_invalidated_searches() {
+                let session=987_654_321;
+                let first=begin_stockfish_request(session,"fen-one").unwrap();
+                assert_eq!(is_current_stockfish_request(session,first),Some(true));
+                let second=begin_stockfish_request(session,"fen-two").unwrap();
+                assert!(second>first);
+                assert_eq!(is_current_stockfish_request(session,first),Some(false));
+                assert_eq!(is_current_stockfish_request(session,second),Some(true));
+                invalidate_stockfish_request(session).unwrap();
+                assert_eq!(is_current_stockfish_request(session,second),Some(false));
+                let third=begin_stockfish_request(session,"fen-three").unwrap();
+                assert!(third>second);
+                assert_eq!(is_current_stockfish_request(session,third),Some(true));
+            }
+        }
+
         /// Select only legal and unique UCI moves; retain previous legal suggestions
         /// only while the current engine request has not produced a usable PV.
         pub fn select_suggestions(
