@@ -1082,11 +1082,7 @@ class LiveCaptureService : Service(), SettingsListener {
             }
         }
         val availableSuggestions = (previousSuggestions + snapshot.suggestions).associateBy { it.move }
-        val maxVisibleLines = if (
-            settings.thinkingLevel == "maximum" || settings.thinkingLevel == "ultra"
-        ) 1 else 6
-        val suggestions = publication.selectedMoves.take(maxVisibleLines)
-            .mapNotNull { availableSuggestions[it] }
+        val suggestions = publication.selectedMoves.mapNotNull { availableSuggestions[it] }
         val candidateMoves = suggestions.map { it.move }.toTypedArray()
         val candidateCategories = arrowMaskCategories(suggestions)
         val feedbackForMask = repositorySnapshot.moveQualityFeedback
