@@ -306,6 +306,15 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         mainHandler.postDelayed(captureTickRunnable, 120L)
     }
 
+    override fun onStop() {
+        // Leaving the foreground releases the in-app capture guard. External monitoring
+        // can resume on a supported chess app instead of remaining blocked after navigation.
+        LiveStateRepository.update {
+            it.copy(inAppModeActive = false)
+        }
+        super.onStop()
+    }
+
     override fun onPause() {
         activityResumed = false
         mainHandler.removeCallbacks(captureTickRunnable)
