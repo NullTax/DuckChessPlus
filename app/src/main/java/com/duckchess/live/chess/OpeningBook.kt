@@ -376,38 +376,29 @@ object OpeningBook {
         )
     )
 
-    private fun buildBook(lines: Map<String, List<List<String>>>): Map<String, Map<String, String>> {
-        val book = HashMap<String, MutableMap<String, String>>()
-        for ((openingKey, moveLines) in lines) {
-            val positions = HashMap<String, String>()
-            for (line in moveLines) {
-                var pos = ChessPosition.start()
-                for (uci in line) {
-                    val key = pos.posKey()
-                    val move = pos.parseUciMove(uci) ?: break
-                    // First prioritized line locks the single authoritative guiding arrow for this position
-                    if (!positions.containsKey(key)) {
-                        positions[key] = uci
+    private fun rustPreferredMove(pos: ChessPosition, openingKey: String): String? {
+        val lines = (if (pos.whiteToMove) whiteLines else blackLines)[openingKey] ?: return null
+        val encoded = lines.joinToString("\n") { it.joinToString(" ") }
+        return RustChessCore.preferredOpeningMove(pos.toFen(), encoded)
+            ?: run {
+                // Compatibility fallback for JVM-only tests and devices without the native library.
+                val positions = HashMap<String, String>()
+                for (line in lines) {
+                    var current = ChessPosition.start()
+                    for (uci in line) {
+                        val key = current.posKey()
+                        val move = current.parseUciMove(uci) ?: break
+                        if (!positions.containsKey(key)) positions[key] = uci
+                        current = current.applyMove(move)
                     }
-                    pos = pos.applyMove(move)
                 }
+                positions[pos.posKey()]
             }
-            book[openingKey] = positions
-        }
-        return book
     }
-
-    private val whiteBook: Map<String, Map<String, String>> by lazy { buildBook(whiteLines) }
-    private val blackBook: Map<String, Map<String, String>> by lazy { buildBook(blackLines) }
-
-    fun allWhiteLines(): Map<String, List<List<String>>> = whiteLines
-    fun allBlackLines(): Map<String, List<List<String>>> = blackLines
 
     fun preferredOpeningMoves(pos: ChessPosition, openingKey: String): List<String> {
         if (openingKey.isEmpty() || pos.fullmoveNumber > 16) return emptyList()
-        val key = pos.posKey()
-        val book = if (pos.whiteToMove) whiteBook else blackBook
-        val uci = book[openingKey]?.get(key)
+        val uci = rustPreferredMove(pos, openingKey)
         if (uci != null && pos.parseUciMove(uci) != null) {
             return listOf(uci)
         }
@@ -430,8 +421,7 @@ object OpeningBook {
 
         // 1. Exact single-arrow book guidance (up to Move 16)
         if (pos.fullmoveNumber <= 16) {
-            val book = if (pos.whiteToMove) whiteBook else blackBook
-            val uci = book[openingKey]?.get(pos.posKey())
+            val uci = rustPreferredMove(pos, openingKey)
             if (uci != null) {
                 val move = pos.parseUciMove(uci)
                 if (move != null) {
