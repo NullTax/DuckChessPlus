@@ -9048,13 +9048,24 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetEn
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeComputeEngineResourceProfile(
-    env: JNIEnv<'_>, _class: JClass, total_ram_mb: jint, available_ram_mb: jint,
+    mut env: JNIEnv<'_>, _class: JClass, total_ram_mb: jint, available_ram_mb: jint,
     available_cores: jint, low_memory: jboolean, power_save: jboolean, thermal_status: jint,
+    thinking_level: JString<'_>, requested_hash_mb: jint,
 ) -> jintArray {
-    let (threads, hash_mb) = compute_native_engine_resource_profile(
+    let level = read_java_string(&mut env, &thinking_level).unwrap_or_default();
+    let (threads, mut hash_mb) = compute_native_engine_resource_profile(
         total_ram_mb, available_ram_mb, available_cores, low_memory == JNI_TRUE,
         power_save == JNI_TRUE, thermal_status,
     );
+    let absolute_cap = match level.as_str() {
+        "maximum" => Some(878),
+        "ultra" => Some(1_024),
+        _ => None,
+    };
+    if let Some(cap) = absolute_cap {
+        let requested_cap = if requested_hash_mb >= 32 { requested_hash_mb.min(cap) } else { cap };
+        hash_mb = hash_mb.min(requested_cap);
+    }
     let values = [threads as jint, hash_mb as jint];
     let output = match env.new_int_array(2) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
     if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
