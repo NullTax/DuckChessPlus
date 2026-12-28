@@ -3,11 +3,23 @@ package com.duckchess.live.service
 import org.json.JSONArray
 import org.json.JSONObject
 import com.duckchess.live.model.EngineLine
+import com.duckchess.live.model.EngineTelemetry
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.EvalType
 import com.duckchess.live.model.MoveCategory
 import com.duckchess.live.model.MoveQualityFeedback
 import com.duckchess.live.model.MoveSuggestion
+
+internal data class NativeParsedUciInfo(
+    val rank: Int,
+    val move: String,
+    val scoreType: String?,
+    val scoreValue: Int?,
+    val whiteExpectedScore: Float?,
+    val depth: Int,
+    val pv: List<String>,
+    val telemetry: EngineTelemetry
+)
 
 internal data class NativeLiveFrameResult(
     val status: String, val generation: Long, val frameSequence: Long,
@@ -156,6 +168,40 @@ internal object NativeLivePipeline {
     }
 
     /** Engine-line interpretation and move-quality classification live in Rust. */
+    fun parseUciInfo(fen: String, line: String): NativeParsedUciInfo? {
+        if (!loaded || fen.isBlank() || line.isBlank()) return null
+        return try {
+            val json = nativeParseUciInfo(fen, line)?.let(::JSONObject) ?: return null
+            val scoreType = json.optString("score_type").takeIf { it == "CP" || it == "MATE" }
+            val scoreValue = scoreType?.let { json.optInt("score_value") }
+            val expected = json.optDouble("white_expected_score", Double.NaN)
+                .takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f)
+            val rawPv = json.optJSONArray("pv") ?: return null
+            val pv = List(rawPv.length()) { rawPv.optString(it) }.filter { it.isNotBlank() }
+            val move = json.optString("move").takeIf { it.isNotBlank() } ?: return null
+            if (pv.isEmpty() || pv.first() != move) return null
+            NativeParsedUciInfo(
+                rank = json.optInt("rank", 1).coerceIn(1, 6),
+                move = move,
+                scoreType = scoreType,
+                scoreValue = scoreValue,
+                whiteExpectedScore = expected,
+                depth = json.optInt("depth").coerceAtLeast(0),
+                pv = pv,
+                telemetry = EngineTelemetry(
+                    selDepth = json.optInt("sel_depth").coerceAtLeast(0),
+                    nodes = json.optLong("nodes").coerceAtLeast(0L),
+                    nodesPerSecond = json.optLong("nodes_per_second").coerceAtLeast(0L),
+                    hashFullPermille = json.optInt("hash_full_permille").coerceIn(0, 1_000),
+                    tablebaseHits = json.optLong("tablebase_hits").coerceAtLeast(0L),
+                    elapsedMs = json.optLong("elapsed_ms").coerceAtLeast(0L)
+                )
+            )
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
     fun classifyEngineLines(
         fen: String, lines: List<EngineLine>, maxSuggestions: Int
     ): List<MoveSuggestion>? {
@@ -389,6 +435,7 @@ internal object NativeLivePipeline {
         orientation: String, thinkingLevel: String, moveCount: Int, depth: Int,
         finalResult: Boolean, freshMoves: Array<String>, previousMoves: Array<String>
     ): String?
+    @JvmStatic private external fun nativeParseUciInfo(fen: String, line: String): String?
     @JvmStatic private external fun nativeClassifyEngineLines(
         fen: String, linesJson: String, maxSuggestions: Int
     ): String?
