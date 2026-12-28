@@ -396,10 +396,12 @@ object OpeningBook {
     }
 
     private fun rustPreferredMove(pos: ChessPosition, openingKey: String): String? {
+        if (RustChessCore.isNativeAvailable) {
+            val encoded = RustChessCore.openingLines(pos.whiteToMove, openingKey) ?: return null
+            return RustChessCore.preferredOpeningMove(pos.toFen(), encoded)
+        }
         val lines = (if (pos.whiteToMove) whiteLines else blackLines)[openingKey] ?: return null
-        val encoded = lines.joinToString("\n") { it.joinToString(" ") }
-        return RustChessCore.preferredOpeningMove(pos.toFen(), encoded)
-            ?: (if (pos.whiteToMove) fallbackWhiteBook else fallbackBlackBook)[openingKey]?.get(pos.posKey())
+        return (if (pos.whiteToMove) fallbackWhiteBook else fallbackBlackBook)[openingKey]?.get(pos.posKey())
     }
 
     fun preferredOpeningMoves(pos: ChessPosition, openingKey: String): List<String> {
