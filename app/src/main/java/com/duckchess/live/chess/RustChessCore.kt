@@ -852,6 +852,14 @@ object RustChessCore {
         catch (_: SecurityException) { null }
     }
 
+    fun clearEngineRequest(sessionId: Long) {
+        if (!available || sessionId <= 0L) return
+        try { nativeClearEngineRequest(sessionId) }
+        catch (_: NullPointerException) { }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
+    }
+
     fun invalidateEngineRequest(sessionId: Long): Long? {
         if (!available || sessionId <= 0L) return null
         return try { nativeInvalidateEngineRequest(sessionId).takeIf { it > 0L } }
@@ -1358,6 +1366,9 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeInvalidateEngineRequest(sessionId: Long): Long
+
+    @JvmStatic
+    private external fun nativeClearEngineRequest(sessionId: Long)
 
     @JvmStatic
     private external fun nativeEngineSelectionPolicy(
