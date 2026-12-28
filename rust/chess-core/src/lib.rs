@@ -11605,7 +11605,7 @@ fn alien_guidance(position:&crate::live::position::Position)->Option<(String,boo
         let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
         if from>=0 && to>=0 && board[from as usize]==b'N' && (to==43 || to==45) {
             if let Some(after)=position.apply_uci(uci) {
-                if crate::attack_map(&after.board,false)&(1u64 << (if after.white_to_move {4}else{60}))!=0 {
+                if crate::attack_map(&after.board,true)&(1u64 << (if after.white_to_move {4}else{60}))!=0 {
                     return Some((uci.clone(),true,"Alien Gambit · Forced Knight sacrifice!!".into()));
                 }
             }
