@@ -34,13 +34,13 @@ class NativeEngineSelectionPolicyTest {
     }
 
     @Test
-    fun maximumAndUltraHashBudgetsUseThe878MbCeiling() {
+    fun maximumAndUltraKeepTheirSeparateHashCeilings() {
         assertEquals(878, NativeEngineSelectionPolicy.hashCeiling("maximum", 878) ?: -1)
         assertEquals(878, NativeEngineSelectionPolicy.hashCeiling("maximum", 1_024) ?: -1)
         assertEquals(512, NativeEngineSelectionPolicy.hashCeiling("maximum", 512) ?: -1)
-        assertEquals(878, NativeEngineSelectionPolicy.hashCeiling("ultra", 1_024) ?: -1)
+        assertEquals(1_024, NativeEngineSelectionPolicy.hashCeiling("ultra", 1_024) ?: -1)
         assertEquals(768, NativeEngineSelectionPolicy.hashCeiling("ultra", 768) ?: -1)
-        assertEquals(878, NativeEngineSelectionPolicy.hashCeiling("ultra", null) ?: -1)
+        assertEquals(1_024, NativeEngineSelectionPolicy.hashCeiling("ultra", null) ?: -1)
         assertNull(NativeEngineSelectionPolicy.hashCeiling("balanced", 512))
     }
 
