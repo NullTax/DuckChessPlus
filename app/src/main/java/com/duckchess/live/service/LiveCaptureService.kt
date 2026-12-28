@@ -710,7 +710,7 @@ class LiveCaptureService : Service(), SettingsListener {
         }
     }
 
-    /** Copies the Android-owned Image plane into a packed ARGB buffer for JNI. */
+    /** Android owns Image/ByteBuffer access; Rust performs stride-aware ARGB packing. */
     private fun imageToArgb(image: Image): IntArray? {
         val plane = image.planes.firstOrNull() ?: return null
         val width = image.width
@@ -719,44 +719,15 @@ class LiveCaptureService : Service(), SettingsListener {
         val rowStride = plane.rowStride
         if (width <= 0 || height <= 0 || pixelStride < 4 ||
             rowStride.toLong() < width.toLong() * pixelStride) return null
-        val buffer: ByteBuffer = plane.buffer.duplicate()
-        val base = buffer.position()
-        val rowBytesNeededLong = (width - 1L) * pixelStride + 4L
-        val required = base.toLong() + (height - 1L) * rowStride + rowBytesNeededLong
+        val buffer = plane.buffer.duplicate()
+        val byteCount = buffer.remaining()
+        val rowBytesNeeded = (width - 1L) * pixelStride + 4L
+        val required = (height - 1L) * rowStride + rowBytesNeeded
         val count = width.toLong() * height
-        if (required > buffer.limit() || count <= 0L || count > 16_000_000L ||
-            rowBytesNeededLong <= 0L || rowBytesNeededLong > Int.MAX_VALUE) return null
-
-        val pixelCount = count.toInt()
-        // Retain at most 8 MiB of packed pixels; unusually large captures use a temporary array.
-        val pixels = if (pixelCount <= (8 * 1024 * 1024) / 4) {
-            if (reusableCapturePixels.size != pixelCount) {
-                reusableCapturePixels = IntArray(pixelCount)
-            }
-            reusableCapturePixels
-        } else {
-            IntArray(pixelCount)
-        }
-        val rowBytesNeeded = rowBytesNeededLong.toInt()
-        if (reusableCaptureRowBytes.size < rowBytesNeeded) {
-            reusableCaptureRowBytes = ByteArray(rowBytesNeeded)
-        }
-        val rowBytes = reusableCaptureRowBytes
-        for (y in 0 until height) {
-            buffer.position(base + y * rowStride)
-            buffer.get(rowBytes, 0, rowBytesNeeded)
-            val outputOffset = y * width
-            for (x in 0 until width) {
-                val offset = x * pixelStride
-                val red = rowBytes[offset].toInt() and 0xff
-                val green = rowBytes[offset + 1].toInt() and 0xff
-                val blue = rowBytes[offset + 2].toInt() and 0xff
-                val alpha = rowBytes[offset + 3].toInt() and 0xff
-                pixels[outputOffset + x] =
-                    (alpha shl 24) or (red shl 16) or (green shl 8) or blue
-            }
-        }
-        return pixels
+        if (required > byteCount || count <= 0L || count > 16_000_000L) return null
+        val raw = ByteArray(byteCount)
+        buffer.get(raw)
+        return RustChessCore.packArgbFromRgba(raw, width, height, pixelStride, rowStride)
     }
 
     private fun handleNativeFrameResult(result: NativeLiveFrameResult) {
