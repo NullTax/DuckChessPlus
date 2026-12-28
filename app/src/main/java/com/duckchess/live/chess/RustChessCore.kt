@@ -835,10 +835,10 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
-    fun beginEngineRequest(sessionId: Long, fen: String): Long? {
-        if (!available || sessionId <= 0L || fen.isBlank() || fen.length > 160) return null
+    fun beginEngineRequest(sessionId: Long, fen: String, minimumGeneration: Long): Long? {
+        if (!available || sessionId <= 0L || fen.isBlank() || fen.length > 160 || minimumGeneration < 0L) return null
         return try {
-            nativeBeginEngineRequest(sessionId, fen).takeIf { it > 0L }
+            nativeBeginEngineRequest(sessionId, fen, minimumGeneration).takeIf { it > minimumGeneration }
         } catch (_: NullPointerException) { null }
           catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
@@ -1359,7 +1359,7 @@ object RustChessCore {
     private external fun nativeAlienGambitGuidance(fen: String): String
 
     @JvmStatic
-    private external fun nativeBeginEngineRequest(sessionId: Long, fen: String): Long
+    private external fun nativeBeginEngineRequest(sessionId: Long, fen: String, minimumGeneration: Long): Long
 
     @JvmStatic
     private external fun nativeIsCurrentEngineRequest(sessionId: Long, requestGeneration: Long): Boolean
