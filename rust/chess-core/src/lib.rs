@@ -1372,7 +1372,9 @@ pub mod live {
                 read_string(&mut env, &player_side), read_string(&mut env, &orientation)
             ) else { return std::ptr::null_mut(); };
             let Some(s) = session(session_id) else { return std::ptr::null_mut(); };
+            let lock_wait_started = std::time::Instant::now();
             let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+            let session_lock_wait_us = lock_wait_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
             let position = {
                 let state = &pipeline.state.snapshot;
                 if state.board_generation != board_generation as u64 ||
@@ -1395,11 +1397,13 @@ pub mod live {
                 (configured_multipv.max(1) as usize).clamp(1, 6),
                 target_elo,
             );
+            let history_prepare_started = std::time::Instant::now();
             let position_command = if level == "ultra" {
                 pipeline.move_history.position_command(&fen)
             } else {
                 format!("position fen {fen}")
             };
+            let history_preparation_us = history_prepare_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
             let Some(request) = pipeline.engine.begin_if_changed(board_generation as u64, &fen) else {
                 return std::ptr::null_mut();
             };
@@ -1413,7 +1417,9 @@ pub mod live {
                 "multipv": profile.multipv,
                 "elo": profile.target_elo.map(|value| value as i32).unwrap_or(-1),
                 "continuous": profile.continuous,
-                "hashMb": profile.hash_mb
+                "hashMb": profile.hash_mb,
+                "sessionLockWaitUs": session_lock_wait_us,
+                "historyPreparationUs": history_preparation_us
             }))
         }
 
