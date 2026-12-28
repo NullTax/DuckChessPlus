@@ -5,9 +5,11 @@ package com.duckchess.live.chess
  * and JVM unit tests where the Android native library is not loaded.
  */
 internal data class RustPositionAnalysis(
-    val whiteAttacks: Long,
-    val blackAttacks: Long,
-    val plausible: Boolean
+    val whiteAttacks: Long, val blackAttacks: Long, val plausible: Boolean,
+    val whiteBitboard: Long, val blackBitboard: Long, val occupiedBitboard: Long,
+    val pawnsBitboard: Long, val knightsBitboard: Long, val bishopsBitboard: Long,
+    val rooksBitboard: Long, val queensBitboard: Long, val kingsBitboard: Long,
+    val whiteKingSquare: Int, val blackKingSquare: Int
 )
 
 internal data class RustSignatureBatch(
@@ -1110,6 +1112,13 @@ object RustChessCore {
         }
     }
 
+    fun positionStatus(board: CharArray, whiteToMove: Boolean, castlingMask: Int, epSquare: Int,
+        from: Int = -1, to: Int = -1, promotion: Char = '\u0000'): IntArray? {
+        if (!available || board.size != 64) return null
+        return try { nativePositionStatus(board.concatToString(), whiteToMove, castlingMask, epSquare, from, to, promotion).takeIf { it.size == 6 } }
+        catch (_: NullPointerException) { null } catch (_: UnsatisfiedLinkError) { null } catch (_: SecurityException) { null }
+    }
+
     fun attackMap(board: CharArray, byWhite: Boolean): Long? {
         val analysis = analyzePosition(board) ?: return null
         return if (byWhite) analysis.whiteAttacks else analysis.blackAttacks
@@ -1119,10 +1128,12 @@ object RustChessCore {
         if (!available || board.size != 64) return null
         return try {
             val result = nativeAnalyzePosition(board.concatToString())
-            if (result.size < 3) null else RustPositionAnalysis(
-                whiteAttacks = result[0],
-                blackAttacks = result[1],
-                plausible = result[2] != 0L
+            if (result.size < 14) null else RustPositionAnalysis(
+                whiteAttacks = result[0], blackAttacks = result[1], plausible = result[2] != 0L,
+                whiteBitboard = result[3], blackBitboard = result[4], occupiedBitboard = result[5],
+                pawnsBitboard = result[6], knightsBitboard = result[7], bishopsBitboard = result[8],
+                rooksBitboard = result[9], queensBitboard = result[10], kingsBitboard = result[11],
+                whiteKingSquare = result[12].toInt(), blackKingSquare = result[13].toInt()
             )
         } catch (_: NullPointerException) {
             null
@@ -1456,6 +1467,10 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeRgbToLumaBatch(argb: IntArray): FloatArray
+
+    @JvmStatic
+    private external fun nativePositionStatus(board: String, whiteToMove: Boolean, castlingMask: Int,
+        epSquare: Int, from: Int, to: Int, promotion: Char): IntArray
 
     @JvmStatic
     private external fun nativeAnalyzePosition(board: String): LongArray
