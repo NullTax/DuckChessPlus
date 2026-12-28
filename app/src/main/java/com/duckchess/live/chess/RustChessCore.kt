@@ -1087,15 +1087,15 @@ object RustChessCore {
         }
     }
 
-    fun packArgbFromRgba(bytes: ByteArray, width: Int, height: Int, pixelStride: Int, rowStride: Int): IntArray? {
-        if (!available || width <= 0 || height <= 0 || bytes.isEmpty() ||
-            pixelStride < 4 || rowStride <= 0) return null
+    /** Converts a direct RGBA capture buffer into [output] without per-frame allocations. */
+    fun packArgbInto(
+        buffer: java.nio.ByteBuffer, width: Int, height: Int,
+        pixelStride: Int, rowStride: Int, output: IntArray
+    ): Boolean {
+        if (!available || !buffer.isDirect) return false
         return try {
-            nativePackArgbFromRgba(bytes, width, height, pixelStride, rowStride)
-                .takeIf { it.size.toLong() == width.toLong() * height.toLong() }
-        } catch (_: NullPointerException) { null }
-          catch (_: UnsatisfiedLinkError) { null }
-          catch (_: SecurityException) { null }
+            nativePackArgbInto(buffer, width, height, pixelStride, rowStride, output)
+        } catch (_: UnsatisfiedLinkError) { false }
     }
 
     fun rgbToLabBatch(argb: IntArray): FloatArray? {
@@ -1420,7 +1420,7 @@ object RustChessCore {
     private external fun nativeMightContainBoardPattern(argb: IntArray, width: Int, height: Int): Boolean
 
     @JvmStatic
-    private external fun nativePackArgbFromRgba(bytes: ByteArray, width: Int, height: Int, pixelStride: Int, rowStride: Int): IntArray
+    private external fun nativePackArgbInto(buffer: java.nio.ByteBuffer, width: Int, height: Int, pixelStride: Int, rowStride: Int, output: IntArray): Boolean
 
     @JvmStatic
     private external fun nativeRgbToLabBatch(argb: IntArray): FloatArray

@@ -72,6 +72,7 @@ class LiveCaptureService : Service(), SettingsListener {
     private val pipelineTeardownScheduled = AtomicBoolean(false)
     private val pendingCaptureLock = Any()
     private var pendingCapturePixels = IntArray(0)
+    private var captureFillPixels = IntArray(0)
     private var workerCapturePixels = IntArray(0)
     private var pendingCaptureAvailable = false
     private var pendingCaptureWidth = 0
@@ -611,9 +612,8 @@ class LiveCaptureService : Service(), SettingsListener {
                 val timestampMs = System.nanoTime() / 1_000_000L
                 val forceSync = syncPending || manualSyncPending
                 val shouldStartWorker = synchronized(pendingCaptureLock) {
-                    val count = image.width * image.height
-                    if (pendingCapturePixels.size != count) pendingCapturePixels = IntArray(count)
-                    System.arraycopy(pixels, 0, pendingCapturePixels, 0, count)
+                    captureFillPixels = pendingCapturePixels
+                    pendingCapturePixels = pixels
                     pendingCaptureWidth = image.width
                     pendingCaptureHeight = image.height
                     pendingCaptureSequence = sequence
@@ -723,9 +723,11 @@ class LiveCaptureService : Service(), SettingsListener {
         val required = (height - 1L) * rowStride + rowBytesNeeded
         val count = width.toLong() * height
         if (required > byteCount || count <= 0L || count > 16_000_000L) return null
-        val raw = ByteArray(byteCount)
-        buffer.get(raw)
-        return RustChessCore.packArgbFromRgba(raw, width, height, pixelStride, rowStride)
+        if (captureFillPixels.size != count.toInt()) captureFillPixels = IntArray(count.toInt())
+        val output = captureFillPixels
+        return output.takeIf {
+            RustChessCore.packArgbInto(buffer, width, height, pixelStride, rowStride, it)
+        }
     }
 
     private fun handleNativeFrameResult(result: NativeLiveFrameResult) {
@@ -1315,6 +1317,7 @@ class LiveCaptureService : Service(), SettingsListener {
         synchronized(pendingCaptureLock) {
             pendingCaptureAvailable = false
             pendingCapturePixels.fill(0)
+            captureFillPixels.fill(0)
         }
     }
 

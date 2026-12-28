@@ -1,4 +1,4 @@
-use jni::objects::{JBooleanArray, JByteArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
+use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlongArray, jstring, jbooleanArray, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::collections::{HashMap, VecDeque};
@@ -10971,39 +10971,55 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRgbToLu
     output.into_raw()
 }
 
+fn for_each_argb_row(
+    bytes: &[u8], width: usize, height: usize, pixel_stride: usize, row_stride: usize,
+    mut emit: impl FnMut(usize, &[i32]) -> bool,
+) -> bool {
+    if width == 0 || height == 0 || width > 4096 || height > 4096 ||
+        pixel_stride < 4 || pixel_stride > 64 || row_stride < width * pixel_stride ||
+        row_stride > 262_144 || (height - 1) * row_stride + (width - 1) * pixel_stride + 4 > bytes.len() {
+        return false;
+    }
+    let mut row = vec![0i32; width];
+    for y in 0..height {
+        for (x, out) in row.iter_mut().enumerate() {
+            let o = y * row_stride + x * pixel_stride;
+            *out = u32::from_be_bytes([bytes[o + 3], bytes[o], bytes[o + 1], bytes[o + 2]]) as i32;
+        }
+        if !emit(y, &row) { return false; }
+    }
+    true
+}
+
+#[cfg(test)]
 fn pack_rgba_to_argb(
     bytes: &[u8], width: usize, height: usize, pixel_stride: usize, row_stride: usize
 ) -> Option<Vec<i32>> {
-    if width == 0 || height == 0 || width > 4096 || height > 4096 ||
-        pixel_stride < 4 || pixel_stride > 64 ||
-        row_stride < width.checked_mul(pixel_stride)? || row_stride > 262_144 {
-        return None;
-    }
-    let count = width.checked_mul(height)?;
-    if count == 0 || count > 16_000_000 { return None; }
-    let required = (height - 1).checked_mul(row_stride)?
-        .checked_add((width - 1).checked_mul(pixel_stride)?)?
-        .checked_add(4)?;
-    if required > bytes.len() { return None; }
-    let mut pixels = vec![0i32; count];
-    for y in 0..height {
-        let row = y * row_stride;
-        let output = y * width;
-        for x in 0..width {
-            let offset = row + x * pixel_stride;
-            let red = bytes[offset] as i32;
-            let green = bytes[offset + 1] as i32;
-            let blue = bytes[offset + 2] as i32;
-            let alpha = bytes[offset + 3] as i32;
-            pixels[output + x] = (alpha << 24) | (red << 16) | (green << 8) | blue;
-        }
-    }
-    Some(pixels)
+    let mut pixels = Vec::new();
+    for_each_argb_row(bytes, width, height, pixel_stride, row_stride, |_, row| {
+        pixels.extend_from_slice(row);
+        true
+    }).then_some(pixels)
 }
 
 #[cfg(test)]
 mod rgba_capture_tests {
     use super::pack_rgba_to_argb;
+
+    #[test]
+    fn matches_channel_by_channel_reference_on_padded_frames() {
+        let (w, h, ps, rs) = (37usize, 23usize, 4usize, 37 * 4 + 24);
+        let bytes: Vec<u8> = (0..rs * h).map(|i| (i * 131 + i / 7) as u8).collect();
+        let mut expected = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let o = y * rs + x * ps;
+                let c = |k: usize| bytes[o + k] as i32;
+                expected.push((c(3) << 24) | (c(0) << 16) | (c(1) << 8) | c(2));
+            }
+        }
+        assert_eq!(pack_rgba_to_argb(&bytes, w, h, ps, rs).unwrap(), expected);
+    }
 
     #[test]
     fn packs_rgba_and_preserves_alpha() {
@@ -11032,33 +11048,25 @@ mod rgba_capture_tests {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePackArgbFromRgba(
-    env: JNIEnv<'_>, _class: JClass<'_>, bytes: JByteArray<'_>,
-    width: jint, height: jint, pixel_stride: jint, row_stride: jint,
-) -> jintArray {
-    let (width, height, pixel_stride, row_stride) =
-        (width as usize, height as usize, pixel_stride as usize, row_stride as usize);
-    let byte_len = match env.get_array_length(&bytes) {
-        Ok(value) if value >= 0 => value as usize,
-        _ => return std::ptr::null_mut(),
-    };
-    if byte_len > 64 * 1024 * 1024 { return std::ptr::null_mut(); }
-    let mut raw = vec![0i8; byte_len];
-    if env.get_byte_array_region(&bytes, 0, &mut raw).is_err() {
-        return std::ptr::null_mut();
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePackArgbInto(
+    env: JNIEnv<'_>, _class: JClass<'_>, buffer: jni::objects::JByteBuffer<'_>,
+    width: jint, height: jint, pixel_stride: jint, row_stride: jint, output: JIntArray<'_>,
+) -> jboolean {
+    if width <= 0 || height <= 0 || pixel_stride <= 0 || row_stride <= 0 { return 0; }
+    let (width, height) = (width as usize, height as usize);
+    if width > 4096 || height > 4096 { return 0; }
+    match env.get_array_length(&output) {
+        Ok(length) if length as usize == width * height => {}
+        _ => return 0,
     }
-    let raw: Vec<u8> = raw.into_iter().map(|value| value as u8).collect();
-    let Some(pixels) = pack_rgba_to_argb(&raw, width, height, pixel_stride, row_stride) else {
-        return std::ptr::null_mut();
-    };
-    let output = match env.new_int_array(pixels.len() as i32) {
-        Ok(array) => array,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    if env.set_int_array_region(&output, 0, &pixels).is_err() {
-        return std::ptr::null_mut();
-    }
-    output.into_raw()
+    let (Ok(address), Ok(capacity)) =
+        (env.get_direct_buffer_address(&buffer), env.get_direct_buffer_capacity(&buffer)) else { return 0; };
+    if address.is_null() { return 0; }
+    // SAFETY: the Java caller keeps the Image (and so this direct buffer) open for the whole call.
+    let bytes = unsafe { std::slice::from_raw_parts(address, capacity) };
+    for_each_argb_row(bytes, width, height, pixel_stride as usize, row_stride as usize, |y, row| {
+        env.set_int_array_region(&output, (y * width) as i32, row).is_ok()
+    }) as jboolean
 }
 
 
