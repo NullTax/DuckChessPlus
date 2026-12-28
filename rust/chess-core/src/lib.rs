@@ -11291,6 +11291,130 @@ fn alien_safe_setup(before:&crate::live::position::Position,uci:&str)->bool {
         !alien_black_non_queen_attacks(&after,dst)
 }
 
+
+fn fallback_piece_value(piece:u8)->i32 {
+    match piece.to_ascii_lowercase() {b'p'=>100,b'n'=>320,b'b'=>330,b'r'=>500,b'q'=>900,_=>0}
+}
+fn fallback_pst_bonus(kind:u8,sq:usize)->i32 {
+    const PAWN:[i32;64]=[
+        0,0,0,0,0,0,0,0, 5,10,10,-20,-20,10,10,5, 5,-5,-10,0,0,-10,-5,5,
+        0,0,0,22,22,0,0,0, 5,5,12,26,26,12,5,5, 10,10,20,30,30,20,10,10,
+        50,50,50,50,50,50,50,50, 0,0,0,0,0,0,0,0
+    ];
+    const KNIGHT:[i32;64]=[
+        -50,-40,-30,-30,-30,-30,-40,-50, -40,-20,0,5,5,0,-20,-40,
+        -30,5,12,16,16,12,5,-30, -30,0,16,22,22,16,0,-30,
+        -30,5,16,22,22,16,5,-30, -30,0,12,16,16,12,0,-30,
+        -40,-20,0,0,0,0,-20,-40, -50,-40,-30,-30,-30,-30,-40,-50
+    ];
+    let rank=sq/8;let file=sq%8;
+    let center=(3.5f32-file as f32).abs()+(3.5f32-rank as f32).abs();
+    match kind {
+        b'p'=>PAWN[sq],
+        b'n'=>KNIGHT[sq],
+        b'b'=>14-(center*4.0) as i32,
+        b'r'=>if rank==6 {22} else if file==3 || file==4 {8} else {0},
+        b'q'=>10-(center*3.0) as i32,
+        b'k'=>if rank==0 && (file==6 || file==2) {24} else if rank>1 {-20} else {0},
+        _=>0
+    }
+}
+fn fallback_evaluate(position:&crate::live::position::Position)->i32 {
+    let mut white_score=0;
+    for sq in 0..64 {
+        let piece=position.board[sq];if piece==b'.' {continue;}
+        let white=piece.is_ascii_uppercase();
+        let pst_sq=if white {sq} else {(7-(sq/8))*8+(sq%8)};
+        let value=fallback_piece_value(piece)+fallback_pst_bonus(piece.to_ascii_lowercase(),pst_sq);
+        if white {white_score+=value;} else {white_score-=value;}
+    }
+    if position.white_to_move {white_score} else {-white_score}
+}
+fn fallback_move_order_score(position:&crate::live::position::Position,uci:&str)->i32 {
+    let from=crate::live::position::parse_square(&uci[0..2]).unwrap_or(-1);
+    let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
+    if from<0 || to<0 {return 0;}
+    let captured=position.board[to as usize];
+    let moving=position.board[from as usize];
+    let capture=if captured!=b'.' {fallback_piece_value(captured)*12-fallback_piece_value(moving)} else {0};
+    capture+if uci.len()==5 {800} else {0}
+}
+fn fallback_quiesce(position:&crate::live::position::Position,alpha0:i32,beta:i32,q_depth:i32,deadline:std::time::Instant)->i32 {
+    let stand=fallback_evaluate(position);
+    if q_depth<=0 || std::time::Instant::now()>=deadline {return stand;}
+    if stand>=beta {return beta;}
+    let mut alpha=alpha0.max(stand);
+    let mut captures:Vec<String>=position.legal_uci().into_iter().filter(|uci| {
+        let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
+        to>=0 && (position.board[to as usize]!=b'.' || uci.len()==5)
+    }).collect();
+    captures.sort_by_key(|uci| {
+        let from=crate::live::position::parse_square(&uci[0..2]).unwrap_or(-1);
+        let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
+        if from<0 || to<0 {0} else {
+            fallback_piece_value(position.board[to as usize])*10-fallback_piece_value(position.board[from as usize])
+        }
+    });
+    captures.reverse();
+    for uci in captures {
+        let Some(next)=position.apply_uci(&uci) else{continue;};
+        let score=-fallback_quiesce(&next,-beta,-alpha,q_depth-1,deadline);
+        if score>=beta {return beta;}
+        if score>alpha {alpha=score;}
+        if std::time::Instant::now()>=deadline {break;}
+    }
+    alpha
+}
+fn fallback_negamax(position:&crate::live::position::Position,depth:i32,alpha0:i32,beta:i32,deadline:std::time::Instant)->i32 {
+    if std::time::Instant::now()>=deadline {return fallback_evaluate(position);}
+    if depth<=0 {return fallback_quiesce(position,alpha0,beta,3,deadline);}
+    let mut moves=position.legal_uci();
+    if moves.is_empty() {
+        let king=if position.white_to_move {b'K'} else {b'k'};
+        let checked=position.board.iter().position(|p|*p==king).map_or(false,|sq|
+            crate::attack_map(&position.board,!position.white_to_move)&(1u64<<sq)!=0);
+        return if checked {-95_000-depth} else {0};
+    }
+    moves.sort_by_key(|uci|fallback_move_order_score(position,uci));moves.reverse();
+    let mut alpha=alpha0;let mut best=-100_000;
+    for uci in moves {
+        let Some(next)=position.apply_uci(&uci) else{continue;};
+        let score=-fallback_negamax(&next,depth-1,-beta,-alpha,deadline);
+        best=best.max(score);alpha=alpha.max(score);
+        if alpha>=beta || std::time::Instant::now()>=deadline {break;}
+    }
+    best
+}
+fn fallback_tactical_search_json(fen:&str,movetime_ms:i32,multipv:i32)->Option<String> {
+    let position=crate::live::position::Position::parse(fen)?;
+    let mut legal=position.legal_uci();
+    if legal.is_empty() {
+        return Some(serde_json::json!({"depth":0,"lines":[]}).to_string());
+    }
+    let deadline=std::time::Instant::now()+std::time::Duration::from_millis(movetime_ms.clamp(100,1200) as u64);
+    let depth=if movetime_ms>=600 {4} else {3};
+    legal.sort_by_key(|uci|fallback_move_order_score(&position,uci));legal.reverse();
+    let mut scored:Vec<(String,i32,String)>=Vec::new();
+    for uci in legal {
+        if std::time::Instant::now()>=deadline && !scored.is_empty() {break;}
+        let Some(next)=position.apply_uci(&uci) else{continue;};
+        let score=-fallback_negamax(&next,depth-1,-100_000,100_000,deadline);
+        let san=san_for_uci(&position,&uci)?;
+        scored.push((uci,score,san));
+    }
+    scored.sort_by(|a,b|b.1.cmp(&a.1));
+    let sign=if position.white_to_move {1} else {-1};
+    let lines:Vec<serde_json::Value>=scored.iter().take(multipv.clamp(1,6) as usize).enumerate().map(|(index,(uci,score,san))| {
+        let white_cp=*score*sign;
+        let (score_type,score_value)=if white_cp.abs()>90_000 {
+            ("MATE",if white_cp>0 {1} else {-1})
+        } else {("CP",white_cp)};
+        serde_json::json!({"rank":index+1,"move":uci,"san":san,"score_type":score_type,
+            "score_value":score_value,"depth":depth,"pv":[uci]})
+    }).collect();
+    Some(serde_json::json!({"depth":depth,"lines":lines}).to_string())
+}
+
 fn san_for_uci(position:&crate::live::position::Position,uci:&str)->Option<String> {
     if uci.len()!=4 && uci.len()!=5 || !uci.is_ascii() {return None;}
     let from=crate::live::position::parse_square(&uci[0..2])? as usize;
@@ -11626,6 +11750,16 @@ mod opening_lookup_tests {
     }
 }
 
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFallbackTacticalSearch(
+    mut env:JNIEnv<'_>,_class:JClass,fen:JString,movetime_ms:jint,multipv:jint
+)->jstring {
+    let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    if fen.len()>160 {return std::ptr::null_mut();}
+    let Some(result)=fallback_tactical_search_json(&fen,movetime_ms,multipv) else{return std::ptr::null_mut();};
+    env.new_string(result).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSanForMove(
