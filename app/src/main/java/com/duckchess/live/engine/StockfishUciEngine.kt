@@ -355,6 +355,28 @@ class StockfishUciEngine(private val context: Context) {
         if (wasmSearchActive) wasmEngine.sendCommand("stop")
     }
 
+    /**
+     * Start the selected native Full process before the first accepted board arrives.
+     * This removes executable extraction, process spawn and UCI handshake from the
+     * first-move critical path. Actual searching still begins only for a trusted FEN.
+     */
+    fun warmUpNativeAsync() {
+        val settings = SettingsStore.get(context).settings
+        if (NativeEngineSelectionPolicy.selectedMode(settings.engineMode) != "full") return
+        try {
+            executor.execute {
+                if (nativeProcessHandle != null || nativeFailed) return@execute
+                if (ensureNativeStartedOnce(settings.nativeEngineVersion)) {
+                    activeBackendStatus = "Stockfish 19 Native · Ready"
+                    Log.i("DuckChessEngine", "native_warmup_ready version=${settings.nativeEngineVersion}")
+                } else {
+                    recordNativeFailure("native Full warm-up failed", null)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
     internal fun analyzeAsync(
         pos: ChessPosition,
         movetimeMs: Int,
