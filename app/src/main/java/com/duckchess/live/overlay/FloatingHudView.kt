@@ -450,7 +450,13 @@ class FloatingHudView(
             !snapshot.hasProjection && !snapshot.inAppModeActive -> "Starting"
             snapshot.boardNormRect == null && !snapshot.inAppModeActive -> "Scanning for board"
             snapshot.whiteToMove != playingWhite -> "Waiting for your turn"
-            snapshot.analysis == null -> "Analyzing"
+            snapshot.analysis == null -> when {
+                statusSource.contains("recovering") -> "Stockfish recovering"
+                statusSource.contains("unavailable") || statusSource.contains("failed") -> "Stockfish unavailable"
+                statusSource.contains("idle") -> "Stockfish idle"
+                statusSource.contains("starting") -> "Stockfish starting"
+                else -> "Stockfish · ${snapshot.engineStatus.take(28)}"
+            }
             else -> "Playing"
         }
         // The prominent top line is the activity state, not the old "… · -" placeholder.
