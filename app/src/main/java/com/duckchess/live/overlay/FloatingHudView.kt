@@ -447,8 +447,11 @@ class FloatingHudView(
             append("Playing as ").append(sideLabel).append(" (").append(sideMode).append(") · ")
             append(snapshot.engineStatus)
             append("\n").append(snapshot.statusMessage)
-            if (snapshot.captureDiagnostics.isNotBlank()) {
-                append("\n").append(snapshot.captureDiagnostics)
+            // Keep the live HUD readable. Full frame/cache diagnostics remain in the
+            // diagnostics state/logs; only actionable failures belong in the banner.
+            if (snapshot.captureDiagnostics.startsWith("ERROR:") ||
+                snapshot.captureDiagnostics.startsWith("WARN:")) {
+                append("\n").append(snapshot.captureDiagnostics.take(120))
             }
         }
 
