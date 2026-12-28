@@ -804,7 +804,7 @@ object RustChessCore {
     }
 
     fun parseFen(fen: String): LongArray? {
-        if (!available || fen.length > 256) return null
+        if (!available || fen.length > 160) return null
         return try {
             nativeParseFen(fen).takeIf { it.size == 69 }
         } catch (_: NullPointerException) { null }
