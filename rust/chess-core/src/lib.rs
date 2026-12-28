@@ -11348,14 +11348,13 @@ fn fallback_quiesce(position:&crate::live::position::Position,alpha0:i32,beta:i3
         let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
         to>=0 && (position.board[to as usize]!=b'.' || uci.len()==5)
     }).collect();
-    captures.sort_by_key(|uci| {
+    captures.sort_by_key(|uci| std::cmp::Reverse({
         let from=crate::live::position::parse_square(&uci[0..2]).unwrap_or(-1);
         let to=crate::live::position::parse_square(&uci[2..4]).unwrap_or(-1);
         if from<0 || to<0 {0} else {
             fallback_piece_value(position.board[to as usize])*10-fallback_piece_value(position.board[from as usize])
         }
-    });
-    captures.reverse();
+    }));
     for uci in captures {
         let Some(next)=position.apply_uci(&uci) else{continue;};
         let score=-fallback_quiesce(&next,-beta,-alpha,q_depth-1,deadline);
@@ -11375,7 +11374,7 @@ fn fallback_negamax(position:&crate::live::position::Position,depth:i32,alpha0:i
             crate::attack_map(&position.board,!position.white_to_move)&(1u64<<sq)!=0);
         return if checked {-95_000-depth} else {0};
     }
-    moves.sort_by_key(|uci|fallback_move_order_score(position,uci));moves.reverse();
+    moves.sort_by_key(|uci|std::cmp::Reverse(fallback_move_order_score(position,uci)));
     let mut alpha=alpha0;let mut best=-100_000;
     for uci in moves {
         let Some(next)=position.apply_uci(&uci) else{continue;};
@@ -11393,7 +11392,7 @@ fn fallback_tactical_search_json(fen:&str,movetime_ms:i32,multipv:i32)->Option<S
     }
     let deadline=std::time::Instant::now()+std::time::Duration::from_millis(movetime_ms.clamp(100,1200) as u64);
     let depth=if movetime_ms>=600 {4} else {3};
-    legal.sort_by_key(|uci|fallback_move_order_score(&position,uci));legal.reverse();
+    legal.sort_by_key(|uci|std::cmp::Reverse(fallback_move_order_score(&position,uci)));
     let mut scored:Vec<(String,i32,String)>=Vec::new();
     for uci in legal {
         if std::time::Instant::now()>=deadline && !scored.is_empty() {break;}
@@ -11721,6 +11720,22 @@ mod opening_lookup_tests {
         let mut fool=position;
         for uci in ["f2f3","e7e5","g2g4"] {fool=fool.apply_uci(uci).unwrap();}
         assert_eq!(san_for_uci(&fool,"d8h4").as_deref(),Some("Qh4#"));
+    }
+
+    #[test]
+    fn rust_tactical_fallback_returns_legal_ranked_lines() {
+        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let raw=fallback_tactical_search_json(start,100,2).unwrap();
+        let result:serde_json::Value=serde_json::from_str(&raw).unwrap();
+        let lines=result["lines"].as_array().unwrap();
+        assert!(!lines.is_empty());
+        assert!(lines.len()<=2);
+        let position=crate::live::position::Position::parse(start).unwrap();
+        for line in lines {
+            let movement=line["move"].as_str().unwrap();
+            assert!(position.apply_uci(movement).is_some());
+            assert!(!line["san"].as_str().unwrap().is_empty());
+        }
     }
 
     fn rust_catalogue_preserves_every_white_and_black_opening_line_as_legal() {
