@@ -1600,14 +1600,15 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             pendingManualSync = false
             pendingScrollRelocate = false
             needsFollowUpCheck = false
-            // Queue the engine dispatch before posting board/HUD rendering work.
-            runEngineForCurrentPosition()
+            // Commit the accepted FEN/cleared stale analysis first, then queue Stockfish.
+            // UI drawing remains posted asynchronously and cannot overwrite a fast result.
             publishPositionUpdate(
                 norm ?: NormalizedRect(0f, 0f, 1f, 1f),
                 result.statusMessage,
                 result.boardChanged,
                 userMadeMove
             )
+            runEngineForCurrentPosition()
             return
         }
 
@@ -1662,6 +1663,24 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         userMadeMove: Boolean
     ) {
         val position = currentPosition
+        LiveStateRepository.update {
+            it.copy(
+                inAppModeActive = true,
+                isProtectedBlackFrame = false,
+                isModalOccluded = false,
+                fen = position.toFen(),
+                boardFen = position.boardFen(),
+                orientation = currentOrientation,
+                whiteToMove = position.whiteToMove,
+                fullmoveNumber = position.fullmoveNumber,
+                lastMoveUci = lastMoveUci,
+                checkSquare = null,
+                analysis = if (boardChanged) null else it.analysis,
+                moveQualityFeedback = if (userMadeMove) null else it.moveQualityFeedback,
+                statusMessage = statusMsg,
+                boardNormRect = norm
+            )
+        }
         mainHandler.post {
             boardOverlayView.setBoardNormRect(norm)
             boardOverlayView.setArrowsSuppressed(false)
@@ -1689,24 +1708,6 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 nativeCoordinates = coordinates
             )
             floatingHudView.avoidBoardOverlap(norm, workspaceContainer.height)
-            LiveStateRepository.update {
-                it.copy(
-                    inAppModeActive = true,
-                    isProtectedBlackFrame = false,
-                    isModalOccluded = false,
-                    fen = position.toFen(),
-                    boardFen = position.boardFen(),
-                    orientation = currentOrientation,
-                    whiteToMove = position.whiteToMove,
-                    fullmoveNumber = position.fullmoveNumber,
-                    lastMoveUci = lastMoveUci,
-                    checkSquare = null,
-                    analysis = if (boardChanged) null else it.analysis,
-                    moveQualityFeedback = if (userMadeMove) null else it.moveQualityFeedback,
-                    statusMessage = statusMsg,
-                    boardNormRect = norm
-                )
-            }
             val latest = LiveStateRepository.current
             boardOverlayView.setMoveQualityFeedback(latest.moveQualityFeedback, settingsStore.settings.showMoveQualityFeedback)
             floatingHudView.render(latest)
