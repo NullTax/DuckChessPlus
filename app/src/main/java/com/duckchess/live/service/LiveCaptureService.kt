@@ -35,6 +35,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.duckchess.live.R
 import com.duckchess.live.chess.ChessPosition
+import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.config.SettingsListener
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.engine.StockfishUciEngine
@@ -52,7 +53,6 @@ import com.duckchess.live.ui.LiveMainActivity
 import com.duckchess.live.storage.ChessPlusStorage
 import org.json.JSONArray
 import org.json.JSONObject
-import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -119,9 +119,6 @@ class LiveCaptureService : Service(), SettingsListener {
     private var screenDpi = 420
     private var captureWidth = 720
     private var captureHeight = 1280
-    // Capture-thread-only conversion scratch; worker receives an immutable swapped snapshot.
-    private var reusableCapturePixels = IntArray(0)
-    private var reusableCaptureRowBytes = ByteArray(0)
     private var activeAutoPlaySignature: String? = null
 
     private data class PendingMoveQuality(
