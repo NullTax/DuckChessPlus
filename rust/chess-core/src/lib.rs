@@ -10976,7 +10976,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePackArg
 fn duck_idler_transition(previous_idle: bool, mode: &str, board_detected: bool) -> Option<[i32; 6]> {
     let idle = match mode {
         "ACTIVE" => false,
-        "IDLE" | "CHECKMATE_IDLE" => true,
+        "BOARD_ABSENT_IDLE" | "CHECKMATE_IDLE" => true,
         _ => return None,
     };
     let entering_idle = idle && !previous_idle;
@@ -11002,7 +11002,7 @@ mod duck_idler_transition_policy_tests {
 
     #[test]
     fn repeated_idle_without_board_clears_board_rectangle_without_reentering() {
-        assert_eq!(duck_idler_transition(true, "IDLE", false), Some([1, 0, 0, 1, 1, 0]));
+        assert_eq!(duck_idler_transition(true, "BOARD_ABSENT_IDLE", false), Some([1, 0, 0, 1, 1, 0]));
     }
 
     #[test]
