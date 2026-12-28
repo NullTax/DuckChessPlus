@@ -9052,7 +9052,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCompute
     available_cores: jint, low_memory: jboolean, power_save: jboolean, thermal_status: jint,
     thinking_level: JString<'_>, requested_hash_mb: jint,
 ) -> jintArray {
-    let level = read_java_string(&mut env, &thinking_level).unwrap_or_default();
+    let level = env.get_string(&thinking_level).map(|value| value.into()).unwrap_or_default();
     let (threads, mut hash_mb) = compute_native_engine_resource_profile(
         total_ram_mb, available_ram_mb, available_cores, low_memory == JNI_TRUE,
         power_save == JNI_TRUE, thermal_status,
