@@ -684,8 +684,18 @@ mod uci_option_cache_tests {
 
 #[cfg(test)]
 mod uci_info_parser_tests {
-    use super::parse_uci_info_json;
+    use super::{parse_uci_info_json, uci_line_reports_mate_zero};
     const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    #[test]
+    fn mate_zero_detection_is_owned_by_rust_and_requires_a_mate_zero_score() {
+        assert!(uci_line_reports_mate_zero("info depth 0 score mate 0"));
+        assert!(uci_line_reports_mate_zero("info depth 12 score mate 0 pv e2e4"));
+        assert!(!uci_line_reports_mate_zero("info depth 12 score mate 1 pv e2e4"));
+        assert!(!uci_line_reports_mate_zero("info depth 12 score cp 0 pv e2e4"));
+        assert!(!uci_line_reports_mate_zero("bestmove (none)"));
+        assert!(!uci_line_reports_mate_zero("info depth 0 score mate nope"));
+    }
 
     #[test]
     fn parses_engine_metrics_and_legal_principal_variation() {
