@@ -53,10 +53,10 @@ class ProjectionRequestActivity : Activity() {
                 finish()
                 return
             }
-            val svc = Intent(this, LiveAnalyzerService::class.java).apply {
-                action = LiveAnalyzerService.ACTION_START_PROJECTION
-                putExtra(LiveAnalyzerService.EXTRA_RESULT_CODE, resultCode)
-                putExtra(LiveAnalyzerService.EXTRA_RESULT_DATA, data)
+            val svc = Intent(this, LiveCaptureService::class.java).apply {
+                action = LiveCaptureService.ACTION_START_PROJECTION
+                putExtra(LiveCaptureService.EXTRA_RESULT_CODE, resultCode)
+                putExtra(LiveCaptureService.EXTRA_RESULT_DATA, data)
             }
             ContextCompat.startForegroundService(this, svc)
         }
