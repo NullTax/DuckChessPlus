@@ -2109,13 +2109,18 @@ pub mod live {
                 if transitioned {
                     super::move_quality_worker::worker().invalidate_session(session_id);
                 }
+                let idle_confirmed = mode == DuckIdlerMode::BoardAbsent.as_wire();
                 return json_string(&mut env, json!({
-                    "status":"DUCKIDLER_IDLE",
+                    "status":if idle_confirmed { "DUCKIDLER_IDLE" } else { "NO_BOARD_TRANSIENT" },
                     "accepted":false,
                     "stale":false,
                     "boardChanged":false,
                     "engineInvalidated":transitioned,
-                    "statusMessage":"DuckIdler · idle · board not detected",
+                    "statusMessage":if idle_confirmed {
+                        "DuckIdler · idle · board not detected"
+                    } else {
+                        "Vision · temporary board miss · keeping current position"
+                    },
                     "duckIdlerMode":mode,
                     "duckIdlerTransition":transitioned,
                     "generation":generation,
@@ -2135,6 +2140,13 @@ pub mod live {
                     "requestNudge":false,
                     "diagnostics":format!("DuckIdler skipped ChessTal/APR/DuckFusion work · frame={}", frame_sequence)
                 }));
+            }
+            if observation.is_some() {
+                if let Ok(mut pipeline) = s.lock() {
+                    if !pipeline.state.reject_stale(ticket) {
+                        pipeline.duck_idler.note_board_seen();
+                    }
+                }
             }
             let idler_state_before_scan = {
                 let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
@@ -5814,17 +5826,28 @@ pub mod live {
         }
     }
 
+    const DUCKIDLER_ABSENT_CONFIRM_FRAMES: u8 = 4;
+
     #[derive(Clone, Debug, Default)]
     pub struct DuckIdler {
         mode: DuckIdlerMode,
         checkmate_board: Option<[u8; 64]>,
+        consecutive_absent_frames: u8,
     }
 
     impl DuckIdler {
         pub fn mode(&self) -> DuckIdlerMode { self.mode }
 
+        pub fn note_board_seen(&mut self) {
+            self.consecutive_absent_frames = 0;
+        }
+
         pub fn note_board_absent(&mut self) -> bool {
             if self.mode == DuckIdlerMode::Checkmate || self.mode == DuckIdlerMode::BoardAbsent {
+                return false;
+            }
+            self.consecutive_absent_frames = self.consecutive_absent_frames.saturating_add(1);
+            if self.consecutive_absent_frames < DUCKIDLER_ABSENT_CONFIRM_FRAMES {
                 return false;
             }
             self.mode = DuckIdlerMode::BoardAbsent;
@@ -5876,6 +5899,10 @@ pub mod live {
         #[test]
         fn absent_board_idles_until_existing_recognition_returns_it() {
             let mut idler = DuckIdler::default();
+            for _ in 0..(DUCKIDLER_ABSENT_CONFIRM_FRAMES - 1) {
+                assert!(!idler.note_board_absent());
+                assert_eq!(idler.mode(), DuckIdlerMode::Active);
+            }
             assert!(idler.note_board_absent());
             assert_eq!(idler.mode(), DuckIdlerMode::BoardAbsent);
             assert!(!idler.note_board_absent());
