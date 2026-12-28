@@ -1,19 +1,74 @@
 package com.duckchess.live.engine
 
 import com.duckchess.live.chess.ChessPosition
+import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.model.AnalysisSnapshot
 import com.duckchess.live.model.EngineLine
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.EvalType
 import com.duckchess.live.model.MoveSuggestion
 import com.duckchess.live.service.NativeLivePipeline
+import org.json.JSONObject
 
 /**
  * Pure-Kotlin tactical alpha-beta fallback (used ONLY on x86_64 emulators or devices
  * where ARM native libstockfish.so cannot execute).
  */
 class FallbackTacticalEngine {
+    private fun analyzeWithRust(pos: ChessPosition, movetimeMs: Int, multipv: Int): AnalysisSnapshot? {
+        val raw = RustChessCore.fallbackTacticalSearch(pos.toFen(), movetimeMs, multipv) ?: return null
+        return try {
+            val root = JSONObject(raw)
+            val array = root.optJSONArray("lines") ?: return null
+            val depth = root.optInt("depth", 0).coerceAtLeast(0)
+            if (array.length() == 0) {
+                val eval = if (pos.isInCheck()) {
+                    EvalScore(EvalType.MATE, if (pos.whiteToMove) -1 else 1)
+                } else {
+                    EvalScore(EvalType.CP, 0)
+                }
+                return AnalysisSnapshot(pos.toFen(), null, null, eval, 0, emptyList())
+            }
+            val lines = ArrayList<EngineLine>(array.length())
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: return null
+                val evaluation = when (item.optString("score_type")) {
+                    "MATE" -> EvalScore(EvalType.MATE, item.optInt("score_value"))
+                    "CP" -> EvalScore(EvalType.CP, item.optInt("score_value"))
+                    else -> null
+                }
+                val pvJson = item.optJSONArray("pv") ?: return null
+                val pv = List(pvJson.length()) { pvJson.optString(it) }
+                lines.add(
+                    EngineLine(
+                        rank = item.optInt("rank", index + 1),
+                        move = item.optString("move"),
+                        san = item.optString("san"),
+                        evaluation = evaluation,
+                        depth = item.optInt("depth", depth),
+                        pv = pv
+                    )
+                )
+            }
+            val suggestions = NativeLivePipeline.classifyEngineLines(
+                pos.toFen(), lines, multipv.coerceIn(1, 6)
+            ).orEmpty()
+            val best = lines.firstOrNull()
+            AnalysisSnapshot(
+                fen = pos.toFen(),
+                bestMove = best?.move,
+                bestSan = best?.san,
+                evaluation = best?.evaluation,
+                depth = depth,
+                suggestions = suggestions
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun analyze(pos: ChessPosition, movetimeMs: Int, multipv: Int): AnalysisSnapshot {
+        analyzeWithRust(pos, movetimeMs, multipv)?.let { return it }
         val legal = pos.legalMoves()
         if (legal.isEmpty()) {
             val eval = if (pos.isInCheck()) {
