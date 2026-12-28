@@ -545,6 +545,10 @@ pub mod live {
                 };
 
                 for movement in accepted_moves {
+                    if (movement.len() != 4 && movement.len() != 5) || !movement.is_ascii() {
+                        self.reset(current_fen);
+                        return;
+                    }
                     let Some(from) = super::position::parse_square(&movement[0..2]) else {
                         self.reset(current_fen);
                         return;
