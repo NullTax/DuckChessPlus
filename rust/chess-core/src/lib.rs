@@ -9902,10 +9902,8 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetEn
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEngineSelectionPolicy(
     mut env:JNIEnv<'_>,_class:JClass,configured_mode:JString,thinking_level:JString,requested_hash:jint
 )->jstring {
-    let (mode,level):(String,String)=match (env.get_string(&configured_mode),env.get_string(&thinking_level)) {
-        (Ok(m),Ok(l))=>(m.into(),l.into()),
-        _=>return std::ptr::null_mut()
-    };
+    let mode:String=match env.get_string(&configured_mode){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let level:String=match env.get_string(&thinking_level){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
     let (selected,history,label,ceiling)=native_engine_selection_policy(&mode,&level,requested_hash);
     env.new_string(format!("{}\n{}\n{}\n{}",selected,if history {"1"} else {"0"},label,ceiling))
         .map_or(std::ptr::null_mut(),|value|value.into_raw())
@@ -11861,10 +11859,8 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFallbac
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSanForMove(
     mut env:JNIEnv<'_>,_class:JClass,fen:JString,uci:JString
 )->jstring {
-    let (fen,uci):(String,String)=match (env.get_string(&fen),env.get_string(&uci)) {
-        (Ok(f),Ok(u))=>(f.into(),u.into()),
-        _=>return std::ptr::null_mut()
-    };
+    let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let uci:String=match env.get_string(&uci){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
     if fen.len()>160 || uci.len()>5 || !uci.is_ascii() {return std::ptr::null_mut();}
     let Some(position)=crate::live::position::Position::parse(&fen) else{return std::ptr::null_mut();};
     let Some(san)=san_for_uci(&position,&uci) else{return std::ptr::null_mut();};
@@ -11875,12 +11871,9 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSanForM
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyOpeningGuidance(
     mut env:JNIEnv<'_>,_class:JClass,fen:JString,uci:JString,opening_key:JString
 )->jstring {
-    let (fen,uci,key):(String,String,String)=match (
-        env.get_string(&fen),env.get_string(&uci),env.get_string(&opening_key)
-    ) {
-        (Ok(f),Ok(u),Ok(k))=>(f.into(),u.into(),k.into()),
-        _=>return std::ptr::null_mut()
-    };
+    let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let uci:String=match env.get_string(&uci){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let key:String=match env.get_string(&opening_key){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
     if fen.len()>160 || !uci.is_ascii() || (uci.len()!=4 && uci.len()!=5) || key.len()>64 {return std::ptr::null_mut();}
     let Some(position)=crate::live::position::Position::parse(&fen) else{return std::ptr::null_mut();};
     let (brilliant,reason)=classify_opening_guidance(&position,&uci,&key);
