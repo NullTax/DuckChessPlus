@@ -102,6 +102,7 @@ object ChessPlusStorage {
                 ensureDirectory(tracking, "resource_history")
                 ensureDirectory(root, "Games")
                 ensureDirectory(root, "Diagnostics")
+                ensureDirectory(root, "Crash")
 
                 val settings = config.findFile(SETTINGS_FILE)
                     ?.let { readJson(app, it.uri) }
@@ -131,7 +132,21 @@ object ChessPlusStorage {
         recordEvent(context, "session_start", JSONObject()
             .put("app_version", appVersion(context))
             .put("android_api", Build.VERSION.SDK_INT))
+        ensureCrashDirectoryAsync(context)
         writeDeviceProfileAsync(context)
+    }
+
+    /** Creates the crash-log destination for existing SAF connections as well as new ones. */
+    private fun ensureCrashDirectoryAsync(context: Context) {
+        val app = context.applicationContext
+        enqueue(app) {
+            runCatching {
+                val root = chessRoot(app) ?: return@runCatching
+                ensureDirectory(root, "Crash")
+            }.onFailure { error ->
+                Log.w(TAG, "Could not prepare the SAF crash folder.", error)
+            }
+        }
     }
 
     fun recordEvent(context: Context, type: String, details: JSONObject) {
