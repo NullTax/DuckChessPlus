@@ -22,6 +22,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -136,13 +137,15 @@ class LiveCaptureService : Service(), SettingsListener {
     private val moveQualityPollLock = Any()
     private var moveQualityPollRunnable: Runnable? = null
 
+    private var stockfishWakeLock: PowerManager.WakeLock? = null
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    // Screen-off is not an engine-stop signal. Keep the current Stockfish
+                    // search alive; only cancel automated move execution for safety.
                     NativeLivePipeline.cancelAutoPlay(sessionId)
-                    NativeLivePipeline.invalidateEngine(sessionId)
-                    if (::stockfish.isInitialized) stockfish.stopCurrentSearch()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     if (mediaProjection != null) triggerCleanSync(0L, false)
@@ -294,6 +297,13 @@ class LiveCaptureService : Service(), SettingsListener {
     }
 
     private fun startAsForeground() {
+        if (stockfishWakeLock == null) {
+            val power = getSystemService(POWER_SERVICE) as? PowerManager
+            stockfishWakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DuckChessPlus:LiveStockfish")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
         val channelId = "duckchess_live_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(
@@ -1392,6 +1402,11 @@ class LiveCaptureService : Service(), SettingsListener {
         try { floatingHudView?.let { windowManager?.removeView(it) } } catch (_: Throwable) { }
         boardOverlayView = null
         floatingHudView = null
+        try {
+            stockfishWakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: RuntimeException) {
+        }
+        stockfishWakeLock = null
         if (instance === this) instance = null
         super.onDestroy()
     }
