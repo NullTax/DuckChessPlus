@@ -1724,7 +1724,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             }
             pendingEngineDispatch?.let(handler::removeCallbacks)
             lateinit var next: Runnable
-            next = Runnable {
+            next = Runnable task@ {
                 synchronized(engineDispatchLock) {
                     if (pendingEngineDispatch === next) {
                         pendingEngineDispatch = null
@@ -1733,13 +1733,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 }
             if (!activityResumed || duckIdlerIdle || modalOccludedActive || !hasValidBoardSync ||
                 currentBoardGeneration != boardGeneration || currentPosition.toFen() != expectedFen
-            ) return@post
+            ) return@task
 
             val cfg = settingsStore.settings
             val dispatch = NativeLivePipeline.scheduleEngine(
                 nativeSessionId, boardGeneration, expectedFen, cfg.thinkingLevel, cfg.playerSide,
                 currentOrientation, cfg.movetimeMs.toLong(), cfg.moveCount, cfg.elo ?: -1
-            ) ?: return@post
+            ) ?: return@task
 
             // A board may have advanced while Rust prepared the Ultra move-history command.
             // Never launch analysis for a superseded position.
@@ -1747,7 +1747,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 currentPosition.toFen() != expectedFen
             ) {
                 NativeLivePipeline.invalidateEngine(nativeSessionId)
-                return@post
+                return@task
             }
 
             stockfish.analyzeAsync(
