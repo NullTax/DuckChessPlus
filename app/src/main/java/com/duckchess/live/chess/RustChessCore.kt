@@ -803,6 +803,15 @@ object RustChessCore {
         }
     }
 
+    fun preferredOpeningMove(fen: String, lines: String): String? {
+        if (!available || fen.length > 160 || lines.length > 1_000_000) return null
+        return try {
+            nativePreferredOpeningMove(fen, lines).takeIf { it.length in 4..5 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun positionKey(board: CharArray, whiteToMove: Boolean): String? {
         if (!available || board.size != 64) return null
         return try {
@@ -1202,6 +1211,9 @@ object RustChessCore {
         board: String, whiteToMove: Boolean, castlingMask: Int, epSquare: Int,
         targetBoard: String, maxPlies: Int
     ): IntArray
+
+    @JvmStatic
+    private external fun nativePreferredOpeningMove(fen: String, lines: String): String
 
     @JvmStatic
     private external fun nativePositionKey(board: String, whiteToMove: Boolean): String
