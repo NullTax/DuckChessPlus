@@ -706,7 +706,7 @@ mod reader_queue_tests {
     #[test]
     fn drops_replaceable_info_when_the_bounded_queue_is_full() {
         let (sender, receiver) = mpsc::sync_channel(1);
-        sender.try_send(ReadEvent::Line("info depth 1 pv e2e4".to_owned())).unwrap();
+        assert!(sender.try_send(ReadEvent::Line("info depth 1 pv e2e4".to_owned())).is_ok());
         assert!(enqueue_reader_event(&sender, ReadEvent::Line("info depth 2 pv d2d4".to_owned())));
         assert!(matches!(receiver.try_recv(), Ok(ReadEvent::Line(line)) if line == "info depth 1 pv e2e4"));
         assert!(receiver.try_recv().is_err());
