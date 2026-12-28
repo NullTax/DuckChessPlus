@@ -498,6 +498,11 @@ object OpeningBook {
         uci: String,
         openingKey: String
     ): Pair<MoveCategory, String> {
+        if (RustChessCore.isNativeAvailable) {
+            RustChessCore.classifyOpeningGuidance(pos.toFen(), uci, openingKey)?.let {
+                return (if (it.brilliant) MoveCategory.BRILLIANT else MoveCategory.BEST) to it.reason
+            }
+        }
         if (openingKey == "alien_gambit") {
             val piece = pos.pieceAt(move.from)
             val isSac = uci in ALIEN_BRILLIANT_SAC_MOVES ||
