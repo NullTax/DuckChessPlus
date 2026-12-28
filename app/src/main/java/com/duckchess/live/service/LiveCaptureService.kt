@@ -69,6 +69,7 @@ class LiveCaptureService : Service(), SettingsListener {
     private val sessionId = System.nanoTime().coerceAtLeast(1L)
     private val frameSequence = AtomicLong(0L)
     private val processingFrame = AtomicBoolean(false)
+    private val pipelineTeardownScheduled = AtomicBoolean(false)
     private val pendingCaptureLock = Any()
     private var pendingCapturePixels = IntArray(0)
     private var workerCapturePixels = IntArray(0)
@@ -1335,6 +1336,25 @@ class LiveCaptureService : Service(), SettingsListener {
         manualSyncPending = false
     }
 
+    private fun scheduleAnalysisTeardown() {
+        if (!pipelineTeardownScheduled.compareAndSet(false, true)) return
+        val cleanup = Runnable {
+            try {
+                if (::stockfish.isInitialized) stockfish.shutdown()
+            } catch (error: Throwable) {
+                Log.w(TAG, "Stockfish shutdown failed during pipeline teardown", error)
+            }
+            NativeLivePipeline.destroy(sessionId)
+            analysisThread?.quitSafely()
+            analysisThread = null
+            analysisHandler = null
+        }
+        val posted = analysisHandler?.post(cleanup) == true
+        if (!posted) {
+            cleanup.run()
+        }
+    }
+
     private fun stopEngineDispatchWorker() {
         engineDispatchHandler?.removeCallbacksAndMessages(null)
         engineDispatchHandler = null
@@ -1347,8 +1367,7 @@ class LiveCaptureService : Service(), SettingsListener {
         alive = false
         stopEngineDispatchWorker()
         stopCaptureOnly()
-        if (::stockfish.isInitialized) stockfish.shutdown()
-        NativeLivePipeline.destroy(sessionId)
+        scheduleAnalysisTeardown()
         if (receiverRegistered) {
             try { unregisterReceiver(screenStateReceiver) } catch (_: Throwable) { }
             receiverRegistered = false
@@ -1373,18 +1392,13 @@ class LiveCaptureService : Service(), SettingsListener {
     }
 
     override fun onDestroy() {
-        analysisHandler?.removeCallbacksAndMessages(null)
-        analysisThread?.quitSafely()
-        analysisThread = null
-        analysisHandler = null
+        alive = false
+        cancelMoveQualityPolling()
         stopEngineDispatchWorker()
-        if (alive) {
-            alive = false
-            cancelMoveQualityPolling()
-            stopCaptureOnly()
-            if (::stockfish.isInitialized) stockfish.shutdown()
-            NativeLivePipeline.destroy(sessionId)
-        }
+        stopCaptureOnly()
+        // Queue teardown behind the active frame consumer. Rust session destruction must
+        // never race a JNI call already executing on the analysis thread.
+        scheduleAnalysisTeardown()
         if (receiverRegistered) {
             try { unregisterReceiver(screenStateReceiver) } catch (_: Throwable) { }
             receiverRegistered = false
