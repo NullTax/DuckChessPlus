@@ -1,9 +1,6 @@
 package com.duckchess.live.chess
 
-/**
- * Rust-backed move-geometry verifier. Kotlin retains a fallback for unsupported devices
- * and JVM unit tests where the Android native library is not loaded.
- */
+/** JNI bridge to the authoritative Rust chess, position, and live-board core. */
 internal data class RustPositionAnalysis(
     val whiteAttacks: Long, val blackAttacks: Long, val plausible: Boolean,
     val whiteBitboard: Long, val blackBitboard: Long, val occupiedBitboard: Long,
