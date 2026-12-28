@@ -87,7 +87,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     if handle <= 0 { return JNI_FALSE; }
     let Some(path) = read_java_string(&mut env, &path) else { return JNI_FALSE; };
     let Some((child, stdin, receiver)) = start_process(&path) else { return JNI_FALSE; };
-    let entry = Arc::new(Mutex::new(NativeProcess { child, stdin, receiver: Arc::new(Mutex::new(receiver)), pending_bestmoves: Arc::new(AtomicUsize::new(0)), stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)), search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)), go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)), configured_elo: None }));
+    let entry = Arc::new(Mutex::new(NativeProcess { child, stdin, receiver: Arc::new(Mutex::new(receiver)), pending_bestmoves: Arc::new(AtomicUsize::new(0)), stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)), search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)), go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)), configured_elo: Some(-1) }));
     let Ok(mut map) = processes().lock() else { return JNI_FALSE; };
     if let Some(old) = map.remove(&(handle as u64)) {
         if let Ok(mut old) = old.lock() {
