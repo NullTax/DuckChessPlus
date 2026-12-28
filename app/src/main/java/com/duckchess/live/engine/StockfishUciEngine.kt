@@ -1032,7 +1032,7 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
                 if (sentStop && !gotBestMove && stopRequestedAtMs > 0L &&
                     System.currentTimeMillis() - stopRequestedAtMs > WasmEngineStopPolicy.ACK_TIMEOUT_MS
                 ) {
-                    throw WasmEngineFatalException("WASM Stockfish did not acknowledge stop within ${NativeEngineStopPolicy.ACK_TIMEOUT_MS}ms")
+                    throw WasmEngineFatalException("WASM Stockfish did not acknowledge stop within ${WasmEngineStopPolicy.ACK_TIMEOUT_MS}ms")
                 }
                 if (ev == null) {
                     if (continuous && System.currentTimeMillis() - lastEngineActivityAt > CONTINUOUS_IDLE_TIMEOUT_MS) {
