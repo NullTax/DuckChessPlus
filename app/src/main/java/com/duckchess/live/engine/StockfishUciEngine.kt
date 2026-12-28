@@ -942,6 +942,40 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
+    private fun buildSnapshotFromPvMap(
+        pos: ChessPosition,
+        pvMap: Map<Int, EngineLine>,
+        bestMove: String?,
+        multipv: Int
+    ): AnalysisSnapshot {
+        val ordered = pvMap.entries.sortedBy { it.key }.map { it.value }
+        val suggestions = NativeLivePipeline.classifyEngineLines(
+            pos.toFen(), ordered, multipv.coerceIn(1, MAX_MULTIPV)
+        ).orEmpty()
+        val top = ordered.firstOrNull()
+        val validatedBestMoveObj = bestMove?.let { pos.parseUciMove(it) }
+            ?: top?.move?.let { pos.parseUciMove(it) }
+        val chosenBest = validatedBestMoveObj?.uci()
+        val chosenSan = validatedBestMoveObj?.let { pos.toSan(it) }
+        return AnalysisSnapshot(
+            fen = pos.toFen(),
+            bestMove = chosenBest,
+            bestSan = chosenSan,
+            evaluation = top?.evaluation,
+            depth = top?.depth ?: 0,
+            suggestions = suggestions,
+            telemetry = top?.telemetry
+        )
+    }
+
+    private fun uciLineReportsMateZero(line: String): Boolean {
+        if (!line.startsWith("info ") || line.length > MAX_UCI_LINE_LEN) return false
+        val tokens = line.trim().split(Regex("\\s+"))
+        val scoreIndex = tokens.indexOf("score")
+        return scoreIndex >= 0 && scoreIndex + 2 < tokens.size &&
+            tokens[scoreIndex + 1] == "mate" && tokens[scoreIndex + 2] == "0"
+    }
+
     private fun parseInfoLine(pos: ChessPosition, line: String, turnSign: Int): EngineLine? {
         if (line.length > MAX_UCI_LINE_LEN) return null
         // Rust owns UCI token interpretation and legal PV validation. Kotlin only
