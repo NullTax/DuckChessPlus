@@ -1981,7 +1981,7 @@ pub mod live {
                 if let Ok(mut pipeline) = s.lock() {
                     pipeline.scheduler.request_force_sync();
                     pipeline.state.invalidate_inflight_for_force_sync();
-                    pipeline.engine.invalidate();
+                    // Keep the running search: results are still checked against board generation and FEN.
                     pipeline.auto_play.cancel();
                 }
             }
