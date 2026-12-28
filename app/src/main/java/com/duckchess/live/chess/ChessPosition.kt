@@ -774,6 +774,17 @@ class ChessPosition private constructor(
         }
 
         fun fromFen(fen: String): ChessPosition? {
+            RustChessCore.parseFen(fen)?.let { state ->
+                val board = CharArray(64) { state[it].toInt().toChar() }
+                return ChessPosition(
+                    rawBoard = board,
+                    whiteToMove = state[64] != 0L,
+                    castlingMask = state[65].toInt(),
+                    epSquare = state[66].toInt(),
+                    halfmoveClock = state[67].toInt(),
+                    fullmoveNumber = state[68].toInt()
+                )
+            }
             if (fen.length > MAX_FEN_LENGTH) return null
             val trimmed = fen.trim()
             if (trimmed.isEmpty()) return null
