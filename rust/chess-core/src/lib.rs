@@ -1889,7 +1889,7 @@ pub mod live {
             if let Some(s) = session(session_id) {
                 if let Ok(mut pipeline) = s.lock() {
                     pipeline.scheduler.request_force_sync();
-                    pipeline.state.snapshot.sync_pending = true;
+                    pipeline.state.invalidate_inflight_for_force_sync();
                     pipeline.engine.invalidate();
                     pipeline.auto_play.cancel();
                 }
@@ -4007,6 +4007,14 @@ pub mod live {
                     force_sync
                 })
             }
+
+            /// Invalidate any recognition already in flight so a newly requested Force
+            /// Sync cannot be accidentally satisfied or cleared by an older capture.
+            pub fn invalidate_inflight_for_force_sync(&mut self) {
+                self.snapshot.capture_generation =
+                    self.snapshot.capture_generation.wrapping_add(1).max(1);
+                self.snapshot.sync_pending = true;
+            }
         
             pub fn reject_stale(&self, ticket: FrameTicket) -> bool {
                 ticket.session_epoch != self.snapshot.session_epoch ||
@@ -4282,6 +4290,15 @@ pub mod live {
                 let old = owner.begin_frame(1, 100, false).unwrap();
                 let _new = owner.begin_frame(2, 110, false).unwrap();
                 assert!(owner.reject_stale(old));
+            }
+
+            #[test]
+            fn force_sync_invalidates_recognition_already_in_flight() {
+                let mut owner = StateOwner::default();
+                let in_flight = owner.begin_frame(1, 100, false).unwrap();
+                owner.invalidate_inflight_for_force_sync();
+                assert!(owner.reject_stale(in_flight));
+                assert!(owner.snapshot.sync_pending);
             }
             #[test]
             fn repeated_disagreement_escalates_without_mutating_trusted_position() {
