@@ -2080,6 +2080,17 @@ pub mod live {
                 crate::live_intelligence::set_board_presence(false, timestamp_ms);
                 let (mode, transitioned, generation, fen, board_fen) = {
                     let Ok(mut pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                    if pipeline.state.reject_stale(ticket) {
+                        return json_string(&mut env, json!({
+                            "status":"STALE", "accepted":false, "stale":true,
+                            "boardChanged":false, "engineInvalidated":false,
+                            "statusMessage":"Discarded an obsolete capture",
+                            "duckIdlerMode":pipeline.duck_idler.mode().as_wire(),
+                            "generation":0, "frameSequence":frame_sequence,
+                            "requestSync":false, "requestNudge":false,
+                            "diagnostics":"stale no-board observation ignored"
+                        }));
+                    }
                     pipeline.scheduler.force_sync = false;
                     pipeline.state.snapshot.sync_pending = false;
                     let transitioned = pipeline.duck_idler.note_board_absent();
@@ -2132,6 +2143,17 @@ pub mod live {
             };
             let checkmate_resume_candidate = if idler_state_before_scan == DuckIdlerMode::Checkmate {
                 let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
+                if pipeline.state.reject_stale(ticket) {
+                    return json_string(&mut env, json!({
+                        "status":"STALE", "accepted":false, "stale":true,
+                        "boardChanged":false, "engineInvalidated":false,
+                        "statusMessage":"Discarded an obsolete capture",
+                        "duckIdlerMode":pipeline.duck_idler.mode().as_wire(),
+                        "generation":0, "frameSequence":frame_sequence,
+                        "requestSync":false, "requestNudge":false,
+                        "diagnostics":"stale checkmate-idle probe ignored"
+                    }));
+                }
                 observation.as_ref().is_some_and(|value| pipeline.duck_idler.is_new_game_candidate(value))
             } else { false };
             if idler_state_before_scan == DuckIdlerMode::Checkmate && !checkmate_resume_candidate {
@@ -2195,7 +2217,10 @@ pub mod live {
                 let previous_position = pipeline.state.snapshot.position.clone();
                 let previous_fen = previous_position.as_ref().map(Position::fen).unwrap_or_default();
                 let previous_generation = pipeline.state.snapshot.board_generation;
-                let correction = if resuming_from_idle { None } else {
+                // A frame may become obsolete while CNN inference runs. Do not let its
+                // observation advance DuckFusion's multi-frame agreement/rollback counters.
+                let ticket_is_current = !pipeline.state.reject_stale(ticket);
+                let correction = if resuming_from_idle || !ticket_is_current { None } else {
                     pipeline.duck_fusion.observe(
                         frame_sequence as u64, previous_generation, observation.as_ref()
                     )
@@ -2217,7 +2242,9 @@ pub mod live {
                     decision.diagnostics, vision_elapsed_us, vision_cache_diagnostics,
                     pipeline.duck_fusion.diagnostics()
                 );
-                pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
+                if decision.status != "STALE" {
+                    pipeline.scheduler.mark_processed(frame_sequence as u64, timestamp_ms as u64);
+                }
                 let accepted_position = matches!(
                     decision.status,
                     "ACCEPTED_SYNC" | "ACCEPTED_MOVE" | "ACCEPTED_FORCE_RECOVERY" |
@@ -3803,8 +3830,14 @@ pub mod live {
             }
         
             pub fn mark_processed(&mut self, sequence: u64, now_ms: u64) {
+                // Completion order can differ from capture order when recognition calls
+                // overlap. Never let an older completion rewind scheduler state or clear
+                // a Force Sync requested for a newer frame.
+                if sequence == 0 || sequence <= self.last_processed_sequence {
+                    return;
+                }
                 self.last_processed_sequence = sequence;
-                self.last_recognition_ms = now_ms;
+                self.last_recognition_ms = self.last_recognition_ms.max(now_ms);
                 self.force_sync = false;
             }
         
@@ -3870,6 +3903,17 @@ pub mod live {
                 let mut s = LiveScheduler::default();
                 s.request_force_sync();
                 assert!(s.should_process(1, 100, true, true, true, true, false));
+            }
+
+            #[test]
+            fn older_frame_completion_cannot_rewind_scheduler_or_clear_force_sync() {
+                let mut s = LiveScheduler::default();
+                s.mark_processed(5, 500);
+                s.request_force_sync();
+                s.mark_processed(4, 600);
+                assert_eq!(s.last_processed_sequence, 5);
+                assert_eq!(s.last_recognition_ms, 500);
+                assert!(s.force_sync);
             }
 
         }
