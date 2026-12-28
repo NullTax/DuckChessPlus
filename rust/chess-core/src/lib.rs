@@ -11234,6 +11234,25 @@ fn parse_fen_compatible_rust(fen: &str) -> Option<([u8;64],bool,i32,i32,i32,i32)
     Some((board,white,castle,ep,half,full))
 }
 
+fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
+    use crate::live::position::Position;
+    if lines.len()>1_000_000 { return None; }
+    let mut wanted=None;
+    let mut current=Position::parse(fen)?;
+    let target=format!("{} {}",current.placement(),if current.white_to_move {"w"} else {"b"});
+    for line in lines.lines().take(512) {
+        let mut pos=Position::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")?;
+        for movement in line.split_whitespace().take(128) {
+            if pos.placement()==current.placement() && pos.white_to_move==current.white_to_move && wanted.is_none() {
+                wanted=Some(movement.to_owned());
+            }
+            let Some(next)=pos.apply_uci(movement) else { break; };
+            pos=next;
+        }
+    }
+    wanted.filter(|movement| current.apply_uci(movement).is_some())
+}
+
 fn position_key_from_board(board:&str,white:bool)->Option<String> {
     if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p| b".PNBRQKpnbrqk".contains(&p)) { return None; }
     let bytes=board.as_bytes();
@@ -11254,6 +11273,16 @@ fn position_key_from_board(board:&str,white:bool)->Option<String> {
     placement.push(' ');
     placement.push(if white {'w'} else {'b'});
     Some(placement)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePreferredOpeningMove(
+    mut env:JNIEnv<'_>,_class:JClass,fen:JString,lines:JString
+)->jstring {
+    let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let lines:String=match env.get_string(&lines){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let Some(movement)=preferred_opening_move(&fen,&lines) else { return std::ptr::null_mut(); };
+    env.new_string(movement).map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[no_mangle]
