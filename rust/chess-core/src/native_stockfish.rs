@@ -24,6 +24,8 @@ struct NativeProcess {
     search_active: Arc<std::sync::atomic::AtomicBool>,
     go_sent: Arc<std::sync::atomic::AtomicBool>,
     configured_elo: Option<i32>,
+    configured_threads: i32,
+    configured_hash_mb: i32,
 }
 
 static PROCESSES: OnceLock<Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>>> = OnceLock::new();
@@ -93,24 +95,142 @@ fn start_process(path: &str) -> Option<(Child, ChildStdin, Receiver<ReadEvent>)>
     Some((child, stdin, receiver))
 }
 
+fn write_process(entry: &Arc<Mutex<NativeProcess>>, command: &str) -> Result<(), String> {
+    if command.is_empty() || command.len() > MAX_UCI_COMMAND_BYTES ||
+        !command.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+        return Err("Invalid UCI command".to_owned());
+    }
+    let mut process = entry.lock().map_err(|_| "Native process lock failed".to_owned())?;
+    if !matches!(process.child.try_wait(), Ok(None)) {
+        return Err("Native Stockfish process exited".to_owned());
+    }
+    process.stdin.write_all(command.as_bytes()).map_err(|error| error.to_string())?;
+    process.stdin.write_all(b"\n").map_err(|error| error.to_string())?;
+    process.stdin.flush().map_err(|error| error.to_string())
+}
+
+fn read_process_line(
+    receiver: &Arc<Mutex<Receiver<ReadEvent>>>, timeout: Duration
+) -> Result<Option<String>, String> {
+    let receiver = receiver.lock().map_err(|_| "Native UCI reader lock failed".to_owned())?;
+    match receiver.recv_timeout(timeout) {
+        Ok(ReadEvent::Line(line)) => Ok(Some(line)),
+        Ok(ReadEvent::Eof) => Err("Native Stockfish output closed".to_owned()),
+        Ok(ReadEvent::Error(error)) => Err(error),
+        Err(RecvTimeoutError::Timeout) => Ok(None),
+        Err(RecvTimeoutError::Disconnected) => Err("Native Stockfish output disconnected".to_owned()),
+    }
+}
+
+fn terminate_entry(entry: &Arc<Mutex<NativeProcess>>) {
+    if let Ok(mut process) = entry.lock() {
+        let _ = process.stdin.write_all(b"quit\n");
+        let _ = process.stdin.flush();
+        if !matches!(process.child.try_wait(), Ok(Some(_))) {
+            let _ = process.child.kill();
+        }
+        let _ = process.child.wait();
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeStart(
-    mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, path: JString<'_>
-) -> jboolean {
-    if handle <= 0 { return JNI_FALSE; }
-    let Some(path) = read_java_string(&mut env, &path) else { return JNI_FALSE; };
-    let Some((child, stdin, receiver)) = start_process(&path) else { return JNI_FALSE; };
-    let entry = Arc::new(Mutex::new(NativeProcess { child, stdin, receiver: Arc::new(Mutex::new(receiver)), pending_bestmoves: Arc::new(AtomicUsize::new(0)), stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)), search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)), go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)), configured_elo: Some(-1) }));
-    let Ok(mut map) = processes().lock() else { return JNI_FALSE; };
-    if let Some(old) = map.remove(&(handle as u64)) {
-        if let Ok(mut old) = old.lock() {
-            let _ = old.stdin.write_all(b"quit\n");
-            let _ = old.child.kill();
-            let _ = old.child.wait();
-        }
+    mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, path: JString<'_>,
+    threads: jint, hash_mb: jint
+) -> jstring {
+    if handle <= 0 || !(1..=16).contains(&threads) || !(32..=8192).contains(&hash_mb) {
+        return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish startup profile");
     }
+    let Some(path) = read_java_string(&mut env, &path) else {
+        return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish executable path");
+    };
+    let Some((child, stdin, receiver)) = start_process(&path) else {
+        return return_java_string(&mut env, "\0ERROR:Could not spawn native Stockfish executable");
+    };
+    let entry = Arc::new(Mutex::new(NativeProcess {
+        child, stdin, receiver: Arc::new(Mutex::new(receiver)),
+        pending_bestmoves: Arc::new(AtomicUsize::new(0)),
+        stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        configured_elo: Some(-1), configured_threads: 0, configured_hash_mb: 0
+    }));
+    let receiver = match entry.lock() {
+        Ok(process) => process.receiver.clone(),
+        Err(_) => {
+            terminate_entry(&entry);
+            return return_java_string(&mut env, "\0ERROR:Native process lock failed");
+        }
+    };
+    let startup = (|| -> Result<(String, String, String), String> {
+        write_process(&entry, "uci")?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut engine_name = String::new();
+        let mut eval_file = String::new();
+        let mut eval_file_small = String::new();
+        let mut uci_ok = false;
+        while std::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if let Some(line) = read_process_line(&receiver, remaining.min(Duration::from_millis(250)))? {
+                if let Some(value) = line.strip_prefix("id name ") { engine_name = value.trim().chars().take(100).collect(); }
+                if line.starts_with("option name EvalFile ") {
+                    eval_file = line.split(" default ").nth(1).unwrap_or("").trim().chars().take(160).collect();
+                }
+                if line.starts_with("option name EvalFileSmall ") {
+                    eval_file_small = line.split(" default ").nth(1).unwrap_or("").trim().chars().take(160).collect();
+                }
+                if line.trim() == "uciok" { uci_ok = true; break; }
+            }
+        }
+        if !uci_ok { return Err("Native Stockfish UCI handshake timed out".to_owned()); }
+        for command in [
+            format!("setoption name Threads value {threads}"),
+            format!("setoption name Hash value {hash_mb}"),
+            "setoption name Skill Level value 20".to_owned(),
+            "setoption name UCI_LimitStrength value false".to_owned(),
+            "setoption name MultiPV value 1".to_owned(),
+            "setoption name UCI_ShowWDL value true".to_owned(),
+            "setoption name Ponder value false".to_owned(),
+            "isready".to_owned(),
+        ] {
+            write_process(&entry, &command)?;
+        }
+        let ready_deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let mut ready = false;
+        while std::time::Instant::now() < ready_deadline {
+            let remaining = ready_deadline.saturating_duration_since(std::time::Instant::now());
+            if let Some(line) = read_process_line(&receiver, remaining.min(Duration::from_millis(500)))? {
+                if line.trim() == "readyok" { ready = true; break; }
+            }
+        }
+        if !ready { return Err("Native Stockfish resource allocation/isready handshake timed out".to_owned()); }
+        Ok((engine_name, eval_file, eval_file_small))
+    })();
+    let (engine_name, eval_file, eval_file_small) = match startup {
+        Ok(details) => details,
+        Err(error) => {
+            terminate_entry(&entry);
+            return return_java_string(&mut env, &format!("\0ERROR:{error}"));
+        }
+    };
+    if let Ok(mut process) = entry.lock() {
+        process.configured_threads = threads;
+        process.configured_hash_mb = hash_mb;
+    }
+    let Ok(mut map) = processes().lock() else {
+        terminate_entry(&entry);
+        return return_java_string(&mut env, "\0ERROR:Native process registry lock failed");
+    };
+    if let Some(old) = map.remove(&(handle as u64)) { terminate_entry(&old); }
     map.insert(handle as u64, entry);
-    JNI_TRUE
+    let result = serde_json::json!({
+        "engine_name": engine_name,
+        "eval_file": eval_file,
+        "eval_file_small": eval_file_small,
+        "threads": threads,
+        "hash_mb": hash_mb
+    }).to_string();
+    return_java_string(&mut env, &result)
 }
 
 #[no_mangle]
