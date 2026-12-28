@@ -43,6 +43,22 @@ const MAX_UCI_COMMAND_BYTES: usize = 8192;
 
 enum ReadEvent { Line(String), Eof, Error(String) }
 
+struct NativeSearchLease {
+    search_active: Arc<std::sync::atomic::AtomicBool>,
+    stop_requested: Arc<std::sync::atomic::AtomicBool>,
+    stop_sent: Arc<std::sync::atomic::AtomicBool>,
+    go_sent: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for NativeSearchLease {
+    fn drop(&mut self) {
+        self.search_active.store(false, Ordering::Release);
+        self.stop_requested.store(false, Ordering::Release);
+        self.stop_sent.store(false, Ordering::Release);
+        self.go_sent.store(false, Ordering::Release);
+    }
+}
+
 struct NativeProcess {
     child: Child,
     stdin: ChildStdin,
@@ -51,6 +67,8 @@ struct NativeProcess {
     stop_sent: Arc<std::sync::atomic::AtomicBool>,
     search_active: Arc<std::sync::atomic::AtomicBool>,
     go_sent: Arc<std::sync::atomic::AtomicBool>,
+    search_lock: Arc<Mutex<()>>,
+    closing: Arc<std::sync::atomic::AtomicBool>,
     configured_elo: Option<i32>,
     configured_multipv: i32,
 }
@@ -283,6 +301,25 @@ fn read_process_line(
     }
 }
 
+// Do not tear down a child while another JNI call is consuming its UCI stream.
+fn stop_and_terminate_entry(entry: &Arc<Mutex<NativeProcess>>) {
+    let search_lock = match entry.lock() {
+        Ok(process) => {
+            process.closing.store(true, Ordering::Release);
+            process.stop_requested.store(true, Ordering::Release);
+            if process.go_sent.load(Ordering::Acquire) &&
+                process.stdin.write_all(b"stop\n").is_ok() {
+                let _ = process.stdin.flush();
+                process.stop_sent.store(true, Ordering::Release);
+            }
+            process.search_lock.clone()
+        }
+        Err(_) => return,
+    };
+    let _search_guard = search_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    terminate_entry(entry);
+}
+
 fn terminate_entry(entry: &Arc<Mutex<NativeProcess>>) {
     if let Ok(mut process) = entry.lock() {
         let _ = process.stdin.write_all(b"quit\n");
@@ -335,6 +372,8 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         stop_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        search_lock: Arc::new(Mutex::new(())),
+        closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         configured_elo: Some(-1), configured_multipv: 1
     }));
     let receiver = match entry.lock() {
@@ -399,7 +438,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         terminate_entry(&entry);
         return return_java_string(&mut env, "\0ERROR:Native process registry lock failed");
     };
-    if let Some(old) = map.remove(&(handle as u64)) { terminate_entry(&old); }
+    if let Some(old) = map.remove(&(handle as u64)) { stop_and_terminate_entry(&old); }
     map.insert(handle as u64, entry);
     let result = serde_json::json!({
         "engine_name": engine_name,
@@ -433,7 +472,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return JNI_FALSE; };
     let Ok(mut process) = entry.lock() else { return JNI_FALSE; };
-    if !matches!(process.child.try_wait(), Ok(None)) { return JNI_FALSE; }
+    if process.closing.load(Ordering::Acquire) || !matches!(process.child.try_wait(), Ok(None)) { return JNI_FALSE; }
     if command == "stop" {
         if !process.search_active.load(Ordering::Acquire) { return JNI_FALSE; }
         if process.go_sent.load(Ordering::Acquire) {
@@ -460,12 +499,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     let entry = processes().lock().ok().and_then(|mut map| map.remove(&(handle as u64)));
     if let Some(entry) = entry {
         super::core_log(&format!("stockfish.destroy handle={}", handle));
-        if let Ok(mut process) = entry.lock() {
-            let _ = process.stdin.write_all(b"quit\n");
-            let _ = process.stdin.flush();
-            if !matches!(process.child.try_wait(), Ok(Some(_))) { let _ = process.child.kill(); }
-            let _ = process.child.wait();
-        }
+        stop_and_terminate_entry(&entry);
     }
 }
 
@@ -520,9 +554,34 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     }
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return return_java_string(&mut env, "\0ERROR:Native Stockfish process unavailable"); };
-    let (receiver, stop_requested, stop_sent, search_active, go_sent) = match entry.lock() {
-        Ok(process) => (process.receiver.clone(), process.stop_requested.clone(), process.stop_sent.clone(), process.search_active.clone(), process.go_sent.clone()),
+    // Serialize the complete UCI transaction in Rust, including position/go/read
+    // and stop acknowledgement. This is the authoritative process-level lease.
+    let search_lock = match entry.lock() {
+        Ok(process) => process.search_lock.clone(),
         Err(_) => return return_java_string(&mut env, "\0ERROR:Native Stockfish process lock failed"),
+    };
+    let _search_guard = match search_lock.lock() {
+        Ok(guard) => guard,
+        Err(_) => return return_java_string(&mut env, "\0ERROR:Native Stockfish search lock failed"),
+    };
+    let (receiver, stop_requested, stop_sent, search_active, go_sent) = match entry.lock() {
+        Ok(process) => {
+            if process.closing.load(Ordering::Acquire) {
+                return return_java_string(&mut env, "\0ERROR:Native Stockfish process is closing");
+            }
+            process.stop_requested.store(false, Ordering::Release);
+            process.stop_sent.store(false, Ordering::Release);
+            process.go_sent.store(false, Ordering::Release);
+            process.search_active.store(true, Ordering::Release);
+            (process.receiver.clone(), process.stop_requested.clone(), process.stop_sent.clone(), process.search_active.clone(), process.go_sent.clone())
+        },
+        Err(_) => return return_java_string(&mut env, "\0ERROR:Native Stockfish process lock failed"),
+    };
+    let _search_lease = NativeSearchLease {
+        search_active: search_active.clone(),
+        stop_requested: stop_requested.clone(),
+        stop_sent: stop_sent.clone(),
+        go_sent: go_sent.clone(),
     };
     let write = |command: &str| -> Result<(), String> {
         if command.is_empty() || command.len() > MAX_UCI_COMMAND_BYTES ||
@@ -733,6 +792,28 @@ mod uci_option_cache_tests {
     fn changed_elo_or_multipv_requires_readiness_synchronization() {
         assert!(uci_options_changed(Some(-1), 1, 1800, 1));
         assert!(uci_options_changed(Some(-1), 1, -1, 3));
+    }
+
+    #[test]
+    fn native_search_lease_clears_state_on_every_exit_path() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let active = Arc::new(AtomicBool::new(true));
+        let stop_requested = Arc::new(AtomicBool::new(true));
+        let stop_sent = Arc::new(AtomicBool::new(true));
+        let go_sent = Arc::new(AtomicBool::new(true));
+        {
+            let _lease = super::NativeSearchLease {
+                search_active: active.clone(),
+                stop_requested: stop_requested.clone(),
+                stop_sent: stop_sent.clone(),
+                go_sent: go_sent.clone(),
+            };
+        }
+        assert!(!active.load(Ordering::Acquire));
+        assert!(!stop_requested.load(Ordering::Acquire));
+        assert!(!stop_sent.load(Ordering::Acquire));
+        assert!(!go_sent.load(Ordering::Acquire));
     }
 }
 

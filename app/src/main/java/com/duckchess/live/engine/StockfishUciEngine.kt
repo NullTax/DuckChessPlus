@@ -892,18 +892,14 @@ class StockfishUciEngine(private val context: Context) {
             ?.takeIf { it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN }
             ?: "position fen ${pos.toFen()}"
         val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
-        if (!NativeStockfishTransport.beginSearch(handle)) {
-            throw IOException("Rust could not begin the native Stockfish search")
-        }
-
+        // Rust acquires the exclusive native-process search lease inside nativeSearch().
         val searchStartedAtMs = SystemClock.elapsedRealtime()
-        try {
-            // A newer board may supersede this request between executor dispatch and
-            // native search entry. End the native search lease without issuing stale go.
-            if (!isCurrentRequest(reqGen)) {
-                Log.i("DuckChessEngine", "native_search_skipped_superseded generation=${reqGen}")
-                return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
-            }
+        // A newer board may supersede this request between executor dispatch and
+        // native search entry. Do not issue a stale go command.
+        if (!isCurrentRequest(reqGen)) {
+            Log.i("DuckChessEngine", "native_search_skipped_superseded generation=${reqGen}")
+            return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+        }
 
             val pvMap = HashMap<Int, EngineLine>()
             var firstInfoLogged = false
@@ -958,13 +954,10 @@ class StockfishUciEngine(private val context: Context) {
             if (isCurrentRequest(reqGen) && snapshot.bestMove != null) {
                 putCachedAnalysis(cacheKey, snapshot)
             }
-            return snapshot
-        } finally {
-            NativeStockfishTransport.endSearch(handle)
-        }
+        return snapshot
     }
 
-private fun awaitWasmReady(timeoutMs: Long): Boolean {
+    private fun awaitWasmReady(timeoutMs: Long): Boolean {
         wasmEngine.sendCommand("isready")
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
