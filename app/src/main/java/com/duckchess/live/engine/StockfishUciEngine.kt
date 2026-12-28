@@ -1147,10 +1147,6 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
         private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 8_192
         private const val MAX_UCI_LINE_LEN = 4096
-        private const val MAX_DEPTH = 256
         private const val MAX_MULTIPV = 6
-        private const val MAX_MATE_SCORE = 1_000
-        private const val MAX_CP_SCORE = 100_000
-        private const val MAX_PV_MOVES = 16
     }
 }
