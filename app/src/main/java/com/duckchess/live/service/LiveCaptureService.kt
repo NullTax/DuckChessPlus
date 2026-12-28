@@ -1060,7 +1060,13 @@ class LiveCaptureService : Service(), SettingsListener {
                 publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
             },
             onResult = { snapshot ->
-                publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
+                try {
+                    publishEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
+                } finally {
+                    NativeLivePipeline.completeEngineRequest(
+                        sessionId, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen
+                    )
+                }
             }
         )
         Log.i(TAG, "engine_request_queued generation=${dispatch.requestGeneration} boardGeneration=${boardGeneration}")
