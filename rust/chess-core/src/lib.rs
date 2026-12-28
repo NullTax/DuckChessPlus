@@ -11130,8 +11130,14 @@ fn should_force_full_localization(call: u64) -> bool {
 /// the full multiscale detector before any geometry is returned.
 fn invalidate_tracked_board_rust() {
     if let Some(cache) = TRACKED_BOARD_GEOMETRY.get() {
-        let mut cached = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *cached = None;
+        // Invalidation is also opportunistic: never make board-state synchronization
+        // wait for V-Caching. A retained entry is still checked against the next
+        // frame before it can be reused, and periodic full localization remains active.
+        if let Ok(mut cached) = cache.try_lock() {
+            *cached = None;
+        } else {
+            vision_performance().board_cache_lock_bypasses.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
