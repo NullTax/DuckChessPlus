@@ -36,6 +36,12 @@ fn processes() -> &'static Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>> {
 }
 
 
+const STOP_ACK_TIMEOUT: Duration = Duration::from_millis(2_500);
+
+fn stop_ack_timed_out(elapsed: Duration) -> bool {
+    elapsed >= STOP_ACK_TIMEOUT
+}
+
 fn valid_uci_move_token(token: &str) -> bool {
     let bytes = token.as_bytes();
     if bytes.len() != 4 && bytes.len() != 5 { return false; }
@@ -580,7 +586,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         if stop_sent.swap(false, Ordering::AcqRel) && stop_sent_at.is_none() {
             stop_sent_at = Some(std::time::Instant::now());
         }
-        if stop_sent_at.is_some_and(|sent_at: std::time::Instant| sent_at.elapsed() >= Duration::from_millis(2_500)) {
+        if stop_sent_at.is_some_and(|sent_at: std::time::Instant| stop_ack_timed_out(sent_at.elapsed())) {
             search_active.store(false, Ordering::Release);
             go_sent.store(false, Ordering::Release);
             stop_requested.store(false, Ordering::Release);
@@ -711,5 +717,19 @@ mod reader_queue_tests {
         assert!(matches!(receiver.recv(), Ok(ReadEvent::Line(line)) if line.starts_with("info ")));
         assert!(join.join().unwrap());
         assert!(matches!(receiver.recv(), Ok(ReadEvent::Line(line)) if line == "bestmove e2e4"));
+    }
+}
+
+
+#[cfg(test)]
+mod stop_ack_timeout_tests {
+    use super::{stop_ack_timed_out, STOP_ACK_TIMEOUT};
+    use std::time::Duration;
+
+    #[test]
+    fn stop_ack_timeout_waits_the_full_grace_period() {
+        assert!(!stop_ack_timed_out(STOP_ACK_TIMEOUT - Duration::from_millis(1)));
+        assert!(stop_ack_timed_out(STOP_ACK_TIMEOUT));
+        assert!(stop_ack_timed_out(STOP_ACK_TIMEOUT + Duration::from_millis(1)));
     }
 }
