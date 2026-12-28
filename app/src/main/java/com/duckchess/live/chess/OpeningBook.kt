@@ -376,24 +376,30 @@ object OpeningBook {
         )
     )
 
+    private val fallbackWhiteBook: Map<String, Map<String, String>> by lazy { buildFallbackBooks(whiteLines) }
+    private val fallbackBlackBook: Map<String, Map<String, String>> by lazy { buildFallbackBooks(blackLines) }
+
+    private fun buildFallbackBooks(linesByOpening: Map<String, List<List<String>>>): Map<String, Map<String, String>> {
+        return linesByOpening.mapValues { (_, lines) ->
+            val positions = HashMap<String, String>()
+            for (line in lines) {
+                var current = ChessPosition.start()
+                for (uci in line) {
+                    val key = current.posKey()
+                    val move = current.parseUciMove(uci) ?: break
+                    if (!positions.containsKey(key)) positions[key] = uci
+                    current = current.applyMove(move)
+                }
+            }
+            positions
+        }
+    }
+
     private fun rustPreferredMove(pos: ChessPosition, openingKey: String): String? {
         val lines = (if (pos.whiteToMove) whiteLines else blackLines)[openingKey] ?: return null
         val encoded = lines.joinToString("\n") { it.joinToString(" ") }
         return RustChessCore.preferredOpeningMove(pos.toFen(), encoded)
-            ?: run {
-                // Compatibility fallback for JVM-only tests and devices without the native library.
-                val positions = HashMap<String, String>()
-                for (line in lines) {
-                    var current = ChessPosition.start()
-                    for (uci in line) {
-                        val key = current.posKey()
-                        val move = current.parseUciMove(uci) ?: break
-                        if (!positions.containsKey(key)) positions[key] = uci
-                        current = current.applyMove(move)
-                    }
-                }
-                positions[pos.posKey()]
-            }
+            ?: (if (pos.whiteToMove) fallbackWhiteBook else fallbackBlackBook)[openingKey]?.get(pos.posKey())
     }
 
     fun preferredOpeningMoves(pos: ChessPosition, openingKey: String): List<String> {
