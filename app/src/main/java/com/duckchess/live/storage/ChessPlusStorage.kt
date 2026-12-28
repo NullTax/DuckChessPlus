@@ -175,16 +175,16 @@ object ChessPlusStorage {
             else -> "other"
         }
         val report = StringBuilder()
-            .append("DuckChess+ previous process exit report\\n")
-            .append("timestamp_ms=").append(exit.timestamp).append('\\n')
-            .append("reason=").append(reason).append('\\n')
-            .append("process=").append(exit.processName.orEmpty()).append('\\n')
-            .append("status=").append(exit.status).append('\\n')
-            .append("importance=").append(exit.importance).append('\\n')
-            .append("description=").append(exit.description.orEmpty().take(2000)).append('\\n')
+            .append("DuckChess+ previous process exit report\n")
+            .append("timestamp_ms=").append(exit.timestamp).append('\n')
+            .append("reason=").append(reason).append('\n')
+            .append("process=").append(exit.processName.orEmpty()).append('\n')
+            .append("status=").append(exit.status).append('\n')
+            .append("importance=").append(exit.importance).append('\n')
+            .append("description=").append(exit.description.orEmpty().take(2000)).append('\n')
         val trace = exit.traceInputStream
         if (trace != null) {
-            report.append("\\nnative_or_system_trace:\\n")
+            report.append("\nnative_or_system_trace:\n")
             trace.use { input ->
                 val buffer = ByteArray(4096)
                 var total = 0
