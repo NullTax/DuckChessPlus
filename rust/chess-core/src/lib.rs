@@ -1603,6 +1603,41 @@ pub mod live {
             }
 
             #[test]
+            fn ultra_history_snapshot_can_be_replayed_without_holding_live_history_lock() {
+                let after_knight_cycle = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 4 3";
+                let mut live_history = ConfirmedMoveHistory::default();
+                live_history.accept("", START_FEN, "ACCEPTED_SYNC", true, &[]);
+                let moves = ["g1f3", "g8f6", "f3g1", "f6g8"];
+                let mut previous = START_FEN.to_owned();
+                let mut position = super::super::position::Position::parse(START_FEN).unwrap();
+                for movement in moves {
+                    let next = position.apply_uci(movement).unwrap();
+                    let current = next.fen();
+                    live_history.accept(&previous, &current, "ACCEPTED_MOVE", true, &[movement.to_owned()]);
+                    previous = current;
+                    position = next;
+                }
+
+                // The scheduler clones this compact history while holding the session
+                // lock, then performs UCI replay after releasing the lock. Later frame
+                // commits can mutate live_history without changing the prepared snapshot.
+                let history_snapshot = live_history.clone();
+                live_history.accept(
+                    after_knight_cycle,
+                    START_FEN,
+                    "ACCEPTED_DUCKFUSION_CORRECTION",
+                    true,
+                    &[],
+                );
+
+                assert_eq!(
+                    history_snapshot.position_command(after_knight_cycle),
+                    format!("position fen {START_FEN} moves g1f3 g8f6 f3g1 f6g8")
+                );
+                assert_eq!(live_history.position_command(START_FEN), format!("position fen {START_FEN}"));
+            }
+
+            #[test]
             fn confirmed_history_reanchors_after_duckfusion_correction_and_rejects_bad_replay() {
                 let mut history = ConfirmedMoveHistory::default();
                 history.accept("", START_FEN, "ACCEPTED_SYNC", true, &[]);
