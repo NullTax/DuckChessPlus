@@ -343,7 +343,10 @@ class ChessPosition private constructor(
     fun isInCheck(white: Boolean = whiteToMove): Boolean {
         val kSq = kingSquare(white)
         if (kSq < 0) return false
-        RustChessCore.attackMap(rawBoard, !white)?.let { return (it and (1L shl kSq)) != 0L }
+        rustPositionAnalysis?.let {
+            val attacks = if (white) it.blackAttacks else it.whiteAttacks
+            return (attacks and (1L shl kSq)) != 0L
+        }
         return isAttackedBy(kSq, !white)
     }
 
