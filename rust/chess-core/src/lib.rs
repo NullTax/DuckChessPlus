@@ -11242,7 +11242,8 @@ fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
     for line in lines.lines().take(512) {
         let mut pos=Position::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")?;
         for movement in line.split_whitespace().take(128) {
-            if pos.placement()==current.placement() && pos.white_to_move==current.white_to_move && wanted.is_none() {
+            if pos.placement()==current.placement() && pos.white_to_move==current.white_to_move &&
+                wanted.is_none() && pos.apply_uci(movement).is_some() {
                 wanted=Some(movement.to_owned());
             }
             let Some(next)=pos.apply_uci(movement) else { break; };
