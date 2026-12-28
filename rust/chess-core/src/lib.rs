@@ -11234,14 +11234,8 @@ fn parse_fen_compatible_rust(fen: &str) -> Option<([u8;64],bool,i32,i32,i32,i32)
     Some((board,white,castle,ep,half,full))
 }
 
-#[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositionKey(
-    mut env:JNIEnv<'_>,_class:JClass,board:JString,white:jboolean
-)->jstring {
-    let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
-    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p| b".PNBRQKpnbrqk".contains(&p)) {
-        return std::ptr::null_mut();
-    }
+fn position_key_from_board(board:&str,white:bool)->Option<String> {
+    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p| b".PNBRQKpnbrqk".contains(&p)) { return None; }
     let bytes=board.as_bytes();
     let mut placement=String::new();
     for rank in (0..8).rev() {
@@ -11258,8 +11252,20 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
         if empty>0 { placement.push(char::from(b'0'+empty as u8)); }
     }
     placement.push(' ');
-    placement.push(if white==JNI_TRUE {'w'} else {'b'});
-    env.new_string(placement).map_or(std::ptr::null_mut(),|value|value.into_raw())
+    placement.push(if white {'w'} else {'b'});
+    Some(placement)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositionKey(
+    mut env:JNIEnv<'_>,_class:JClass,board:JString,white:jboolean
+)->jstring {
+    let board:String=match env.get_string(&board){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p| b".PNBRQKpnbrqk".contains(&p)) {
+        return std::ptr::null_mut();
+    }
+    let Some(key)=position_key_from_board(&board,white==JNI_TRUE) else { return std::ptr::null_mut(); };
+    env.new_string(key).map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[cfg(test)]
@@ -11267,8 +11273,12 @@ mod position_key_tests {
     use super::*;
     #[test]
     fn position_key_uses_board_and_side_only() {
-        let board="rnbqkbnrpppppppp................................PPPPPPPPRNBQKBNR";
-        assert_eq!(board.len(),64);
+        let board="RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        assert_eq!(position_key_from_board(board,true).as_deref(),
+            Some("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w"));
+        assert_eq!(position_key_from_board(board,false).as_deref(),
+            Some("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b"));
+        assert!(position_key_from_board("invalid",true).is_none());
     }
 }
 
