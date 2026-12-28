@@ -34,9 +34,9 @@ internal data class RustMotionTrack(
     val confidence: Float
 )
 
-internal data class RustAlienGuidance(val uci: String, val brilliant: Boolean, val reason: String)
-internal data class RustGuidanceClassification(val brilliant: Boolean, val reason: String)
-internal data class RustEngineSelectionPolicy(
+data class RustAlienGuidance(val uci: String, val brilliant: Boolean, val reason: String)
+data class RustGuidanceClassification(val brilliant: Boolean, val reason: String)
+data class RustEngineSelectionPolicy(
     val selectedMode: String, val usesConfirmedMoveHistory: Boolean,
     val thinkingLevelLabel: String, val hashCeilingMb: Int?
 )
