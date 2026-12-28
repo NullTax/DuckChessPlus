@@ -102,7 +102,7 @@ class ChessPreviewView @JvmOverloads constructor(
         } else {
             canvas.drawRoundRect(RectF(0f, by, evalW, by + whiteH), dp(3f), dp(3f), paint)
         }
-        val evalLabel = evaluation?.formatText() ?: "0.0"
+        val evalLabel = evaluation?.formatText() ?: "…"
         textPaint.color = if (whiteFrac >= 0.5f) Color.parseColor("#262421") else Color.parseColor("#F0F2EC")
         textPaint.textAlign = Paint.Align.CENTER
         val ty = if ((whiteFrac >= 0.5f) == (orientation == "white")) by + side - dp(4f) else by + dp(11f)
