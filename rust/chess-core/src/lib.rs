@@ -11517,6 +11517,27 @@ mod opening_lookup_tests {
         assert_eq!(sacrifice.0,"g5f7");
         assert!(sacrifice.1);
     }
+
+    #[test]
+    fn rust_catalogue_preserves_every_white_and_black_opening_line_as_legal() {
+        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let white_keys=["italian","ruy_lopez","queens_gambit","london","english","vienna","scotch","kings_gambit","evans_gambit","four_knights","ponziani","alapin","smith_morra","grand_prix","catalan","jobava_london","trompowsky","reti","kia","nimzo_larsen","colle_system","alien_gambit","bongcloud","dog_gambit"];
+        let black_keys=["sicilian","french","caro_kann","kings_indian","queens_gambit_declined","scandinavian","pirc","sicilian_najdorf","sicilian_dragon","accelerated_dragon","petrov","philidor","stafford","alekhine","modern","slav","queens_gambit_accepted","nimzo_indian","grunfeld","dutch","budapest"];
+        assert_eq!(white_keys.len(),24);
+        assert_eq!(black_keys.len(),21);
+        for (white,keys) in [(true,white_keys.as_slice()),(false,black_keys.as_slice())] {
+            for key in keys {
+                let lines=opening_catalogue_lines(white,key).expect("catalogue key");
+                assert!(!lines.is_empty(),"empty catalogue for {key}");
+                for line in lines.lines() {
+                    let mut position=crate::live::position::Position::parse(start).unwrap();
+                    for uci in line.split_whitespace() {
+                        position=position.apply_uci(uci).unwrap_or_else(||panic!("illegal {uci} in {key}"));
+                    }
+                }
+            }
+        }
+    }
 }
 
 
