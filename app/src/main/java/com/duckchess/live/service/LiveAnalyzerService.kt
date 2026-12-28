@@ -925,6 +925,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             return
         }
         val settings = settingsStore.settings
+        val nativeScheduleStartedAtNs = SystemClock.elapsedRealtimeNanos()
         val dispatch = NativeLivePipeline.scheduleEngine(
             sessionId, boardGeneration, fen, settings.thinkingLevel, settings.playerSide,
             currentOrientation, settings.movetimeMs.toLong(), settings.moveCount, settings.elo ?: -1
@@ -933,9 +934,11 @@ class LiveAnalyzerService : Service(), SettingsListener {
             Log.w(TAG, "engine_dispatch_rejected generation=${boardGeneration} reason=native_schedule_unavailable")
             return
         }
+        val nativeScheduleElapsedUs =
+            (SystemClock.elapsedRealtimeNanos() - nativeScheduleStartedAtNs) / 1_000L
         Log.i(
             TAG,
-            "engine_dispatch generation=${boardGeneration} acceptedToDispatchMs=${if (boardAcceptedAtElapsedMs > 0L) SystemClock.elapsedRealtime() - boardAcceptedAtElapsedMs else -1L} playerTurn=${dispatch.isPlayerTurn} continuous=${dispatch.continuous}"
+            "engine_dispatch generation=${boardGeneration} acceptedToDispatchMs=${if (boardAcceptedAtElapsedMs > 0L) SystemClock.elapsedRealtime() - boardAcceptedAtElapsedMs else -1L} nativeScheduleUs=${nativeScheduleElapsedUs} sessionLockWaitUs=${dispatch.sessionLockWaitUs} historyPreparationUs=${dispatch.historyPreparationUs} playerTurn=${dispatch.isPlayerTurn} continuous=${dispatch.continuous}"
         )
         ChessPlusStorage.recordEventDeferred(this, "resource") {
             JSONObject()
