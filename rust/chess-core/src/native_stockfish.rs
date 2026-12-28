@@ -24,6 +24,7 @@ struct NativeProcess {
     search_active: Arc<std::sync::atomic::AtomicBool>,
     go_sent: Arc<std::sync::atomic::AtomicBool>,
     configured_elo: Option<i32>,
+    configured_multipv: i32,
     configured_threads: i32,
     configured_hash_mb: i32,
 }
@@ -153,7 +154,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        configured_elo: Some(-1), configured_threads: 0, configured_hash_mb: 0
+        configured_elo: Some(-1), configured_multipv: 1, configured_threads: 0, configured_hash_mb: 0
     }));
     let receiver = match entry.lock() {
         Ok(process) => process.receiver.clone(),
@@ -365,30 +366,18 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     let fail = |env: &mut JNIEnv<'_>, message: String| {
         return_java_string(env, &format!("\0ERROR:{message}"))
     };
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    if let Err(error) = write("isready") { return fail(&mut env, error); }
-    let mut ready = false;
-    while std::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        match read(remaining.min(Duration::from_millis(250))) {
-            Ok(Some(line)) if line.trim() == "readyok" => { ready = true; break; }
-            Ok(Some(line)) if line.starts_with("bestmove ") => {
-                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
-            }
-            Ok(Some(_)) => {}
-            Ok(None) => {}
-            Err(error) => return fail(&mut env, error),
-        }
-    }
-    if !ready { return fail(&mut env, "Native Stockfish isready timed out".to_owned()); }
-
+    // The previous search returns only after its bestmove has been consumed, so the
+    // engine is already idle. Avoid an isready round-trip on every position. A barrier
+    // is needed only when UCI options actually change.
     let pv = multipv.clamp(1, 6);
     let desired_elo = if elo < 0 { -1 } else { elo.clamp(1320, 3190) };
-    let configured_elo = match entry.lock() {
-        Ok(process) => process.configured_elo,
+    let (configured_elo, configured_multipv) = match entry.lock() {
+        Ok(process) => (process.configured_elo, process.configured_multipv),
         Err(_) => return fail(&mut env, "Native process lock failed".to_owned()),
     };
-    if configured_elo != Some(desired_elo) {
+    let elo_changed = configured_elo != Some(desired_elo);
+    let multipv_changed = configured_multipv != pv;
+    if elo_changed {
         let option_result = if desired_elo < 0 {
             write("setoption name UCI_LimitStrength value false")
                 .and_then(|_| write("setoption name Skill Level value 20"))
@@ -397,10 +386,35 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 .and_then(|_| write(&format!("setoption name UCI_Elo value {desired_elo}")))
         };
         if let Err(error) = option_result { return fail(&mut env, error); }
-        if let Ok(mut process) = entry.lock() { process.configured_elo = Some(desired_elo); }
     }
-    if let Err(error) = write(&format!("setoption name MultiPV value {pv}"))
-        .and_then(|_| write(&position_command)) {
+    if multipv_changed {
+        if let Err(error) = write(&format!("setoption name MultiPV value {pv}")) {
+            return fail(&mut env, error);
+        }
+    }
+    if elo_changed || multipv_changed {
+        if let Err(error) = write("isready") { return fail(&mut env, error); }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut ready = false;
+        while std::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match read(remaining.min(Duration::from_millis(250))) {
+                Ok(Some(line)) if line.trim() == "readyok" => { ready = true; break; }
+                Ok(Some(line)) if line.starts_with("bestmove ") => {
+                    pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+                }
+                Ok(Some(_)) | Ok(None) => {}
+                Err(error) => return fail(&mut env, error),
+            }
+        }
+        if !ready { return fail(&mut env, "Native Stockfish option synchronization timed out".to_owned()); }
+        if let Ok(mut process) = entry.lock() {
+            process.configured_elo = Some(desired_elo);
+            process.configured_multipv = pv;
+        }
+    }
+
+    if let Err(error) = write(&position_command) {
         return fail(&mut env, error);
     }
 
