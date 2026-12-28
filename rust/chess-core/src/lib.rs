@@ -11791,6 +11791,28 @@ fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
     current.apply_uci(&movement).map(|_|movement)
 }
 
+fn classify_user_move_ownership(previous_fen:&str,moves:&str,player_side:&str,orientation:&str,duckfusion_correction:bool)->Option<(bool,i32)> {
+    if moves.len()>2048 || !moves.is_ascii() {return None;}
+    let previous=crate::live::position::Position::parse(previous_fen)?;
+    let player_is_white=match player_side {
+        "white"=>true,
+        "black"=>false,
+        _=>orientation!="black"
+    };
+    let mut mover_is_white=previous.white_to_move;
+    let mut user_move_index=-1;
+    if !duckfusion_correction {
+        for (index,move_uci) in moves.split_whitespace().enumerate().take(128) {
+            if move_uci.len()!=4 && move_uci.len()!=5 {return None;}
+            if user_move_index<0 && mover_is_white==player_is_white {
+                user_move_index=index as i32;
+            }
+            mover_is_white=!mover_is_white;
+        }
+    }
+    Some((player_is_white,user_move_index))
+}
+
 fn is_valid_chess_position(board:&str,white_to_move:bool)->bool {
     if board.len()!=64 || !board.is_ascii() {return false;}
     let mut cells=[b'.';64];cells.copy_from_slice(board.as_bytes());
@@ -12021,6 +12043,23 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePreferr
     let lines:String=match env.get_string(&lines){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
     let Some(movement)=preferred_opening_move(&fen,&lines) else { return std::ptr::null_mut(); };
     env.new_string(movement).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeClassifyUserMoves(
+    mut env:JNIEnv<'_>,_class:JClass,previous_fen:JString,moves:JString,player_side:JString,
+    orientation:JString,duckfusion_correction:jboolean
+)->jstring {
+    let previous_fen:String=match env.get_string(&previous_fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let moves:String=match env.get_string(&moves){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let player_side:String=match env.get_string(&player_side){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let orientation:String=match env.get_string(&orientation){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    if previous_fen.len()>160 || player_side.len()>16 || orientation.len()>16 {return std::ptr::null_mut();}
+    let Some((player_white,index))=classify_user_move_ownership(
+        &previous_fen,&moves,&player_side,&orientation,duckfusion_correction==JNI_TRUE
+    ) else{return std::ptr::null_mut();};
+    env.new_string(format!("{}\n{}",if player_white {"1"} else {"0"},index))
+        .map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[no_mangle]
