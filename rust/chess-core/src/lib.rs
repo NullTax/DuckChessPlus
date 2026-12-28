@@ -1258,9 +1258,12 @@ pub mod live {
                 assert_eq!(is_current_stockfish_request(session,second),Some(true));
                 invalidate_stockfish_request(session).unwrap();
                 assert_eq!(is_current_stockfish_request(session,second),Some(false));
-                let third=begin_stockfish_request(session,"fen-three",second).unwrap();
-                assert!(third>second);
+                let third=begin_stockfish_request(session,"fen-three",second.max(500)).unwrap();
+                assert!(third>500);
+                assert_eq!(is_current_stockfish_request(session,second),Some(false));
                 assert_eq!(is_current_stockfish_request(session,third),Some(true));
+                clear_stockfish_request(session);
+                assert_eq!(is_current_stockfish_request(session,third),Some(false));
             }
         }
 
