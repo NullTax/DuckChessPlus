@@ -11391,6 +11391,57 @@ fn alien_guidance(position:&crate::live::position::Position)->Option<(String,boo
     None
 }
 
+fn opening_catalogue_lines(white:bool,key:&str)->Option<&'static str> {
+    match (white,key) {
+        (true, "italian") => Some("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 g8f6 e1g1\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d3 f8c5 c2c3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5\ne2e4 e7e5 g1f3 d7d6 f1c4 f8e7 d2d4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8e7 d2d4"),
+        (true, "ruy_lopez") => Some("e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1\ne2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 d7d6 c2c3\ne2e4 e7e5 g1f3 b8c6 f1b5 g8f6 e1g1 f6e4 d2d4\ne2e4 e7e5 g1f3 b8c6 f1b5 d7d6 d2d4\ne2e4 e7e5 g1f3 b8c6 f1b5 f8c5 c2c3"),
+        (true, "queens_gambit") => Some("d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3\nd2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c4d5 e6d5 c1g5\nd2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3\nd2d4 d7d5 c2c4 c7c6 b1c3 g8f6 g1f3\nd2d4 d7d5 c2c4 d5c4 g1f3 g8f6 e2e3\nd2d4 d7d5 c2c4 d5c4 e2e3 g8f6 f1c4\nd2d4 g8f6 c2c4 e7e6 b1c3\nd2d4 g8f6 c2c4 g7g6 b1c3"),
+        (true, "london") => Some("d2d4 d7d5 c1f4 g8f6 e2e3 e7e6 g1f3 f8d6 f4g3\nd2d4 d7d5 c1f4 c7c5 e2e3 b8c6 c2c3\nd2d4 d7d5 c1f4 c7c5 c2c3 b8c6 e2e3\nd2d4 g8f6 c1f4 g7g6 e2e3 f8g7 g1f3\nd2d4 g8f6 c1f4 e7e6 e2e3 d7d5 g1f3\nd2d4 g8f6 c1f4 d7d5 e2e3"),
+        (true, "english") => Some("c2c4 e7e5 b1c3 g8f6 g2g3 f8b4 f1g2\nc2c4 e7e5 b1c3 b8c6 g2g3 g7g6 f1g2\nc2c4 c7c5 b1c3 b8c6 g2g3 g7g6 f1g2\nc2c4 g8f6 b1c3 e7e6 g1f3\nc2c4 e7e6 b1c3 d7d5 d2d4"),
+        (true, "vienna") => Some("e2e4 e7e5 b1c3 g8f6 f1c4 f6e4 d1h5\ne2e4 e7e5 b1c3 g8f6 f2f4 d7d5 f4e5\ne2e4 e7e5 b1c3 b8c6 f1c4 f8c5 d1g4\ne2e4 e7e5 b1c3 f8c5 f1c4 g8f6 d2d3"),
+        (true, "scotch") => Some("e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 f8c5 c1e3\ne2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 f8c5 d4c6\ne2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6"),
+        (true, "kings_gambit") => Some("e2e4 e7e5 f2f4 e5f4 g1f3 g7g5\ne2e4 e7e5 f2f4 e5f4 f1c4 g8f6"),
+        (true, "evans_gambit") => Some("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4 c5b4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4 c5b6 d2d4"),
+        (true, "four_knights") => Some("e2e4 e7e5 g1f3 b8c6 b1c3 g8f6 f1b5 f8b4\ne2e4 e7e5 g1f3 b8c6 b1c3 g8f6 d2d4 e5d4"),
+        (true, "ponziani") => Some("e2e4 e7e5 g1f3 b8c6 c2c3 g8f6\ne2e4 e7e5 g1f3 b8c6 c2c3 f8c5"),
+        (true, "alapin") => Some("e2e4 c7c5 c2c3 g8f6 e4e5 f6d5\ne2e4 c7c5 c2c3 d7d5 e4d5 d8d5"),
+        (true, "smith_morra") => Some("e2e4 c7c5 d2d4 c5d4 c2c3 d4c3 b1c3 b8c6\ne2e4 c7c5 d2d4 c5d4 c2c3 d4c3 b1c3 d7d6"),
+        (true, "grand_prix") => Some("e2e4 c7c5 b1c3 d7d6 f2f4 g8f6\ne2e4 c7c5 b1c3 b8c6 f2f4 g7g6"),
+        (true, "catalan") => Some("d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 f8e7\nd2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 d5c4"),
+        (true, "jobava_london") => Some("d2d4 g8f6 b1c3 d7d5 c1f4 c7c6\nd2d4 g8f6 b1c3 e7e6 c1f4 d7d5"),
+        (true, "trompowsky") => Some("d2d4 g8f6 c1g5 d7d5 e2e3 c7c5\nd2d4 g8f6 c1g5 f6e4 g5h4 d7d5"),
+        (true, "reti") => Some("g1f3 d7d5 c2c4 d5d4 b2b4 g8f6\ng1f3 d7d5 c2c4 e7e6 g2g3 g8f6"),
+        (true, "kia") => Some("g1f3 d7d5 g2g3 g8f6 f1g2 e7e6\ng1f3 g8f6 g2g3 g7g6 f1g2 f8g7"),
+        (true, "nimzo_larsen") => Some("b2b3 d7d5 c1b2 g8f6 g1f3 e7e6\nb2b3 e7e5 c1b2 b8c6 g1f3 f8d6"),
+        (true, "colle_system") => Some("d2d4 d7d5 g1f3 g8f6 e2e3 e7e6 f1d3 c7c5 c2c3 b8c6 b1d2\nd2d4 g8f6 g1f3 d7d5 e2e3 c7c5 c2c3 b8c6 f1d3\nd2d4 d7d5 g1f3 c7c5 e2e3 b8c6 c2c3 g8f6 f1d3"),
+        (true, "alien_gambit") => Some("e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 e7e6 f1c4 c6c5 f3e5 f7g8 e1g1 b8c6 e5g6 c5d4 f1e1 f8d6 e1e6 c8e6 c4e6 g8h7 d1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 e7e6 f1c4 f8d6 e1g1 h8e8 f3e5 f7g8 f1e1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 e7e6 f1c4 b8d7 e1g1 f8d6 f1e1 h8e8 f3e5 f7g8 c1f4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8g4 f3e5 f7g8 e5g4 f6g4 d1g4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8g4 f3e5 f7e8 e5g4 f6g4 d1g4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8g4 f3e5 f7e6 f1c4 f6d5 d1g4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 e7e6 g2g4 f5e4 c4e6 g8h7 g4g5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 e7e6 g2g4 f5h7 c4e6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 g8h7 d1d3 d8c8 c4f7\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 f6d5 e1g1 e7e6 d1h5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7e8 f1c4 e7e6 g2g4 f5h7 c4e6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7e6 f1c4 f6d5 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 b8d7 f1d3 e7e6 e1g1 f8d6 f1e1 h8f8 f3e5 f7g8 c2c4 d6e5 d4e5 f6d5 d1h5 d8e8 c1h6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 b8d7 f1d3 e7e6 e1g1 f8d6 f1e1 h8e8 f3e5 f7g8 c2c4 d6e5 d4e5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f7g8 f1c4 e7e6 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f7g8 f1c4 f6d5 f3e5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f7e8 f3e5 b8d7 f1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 g7g6 f3e5 f7g7 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 d8d5 f3e5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c6c5 f1c4 e7e6 f3e5 f7g8 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8e6 f3e5 f7g8 f1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c8f5 g5f7 e8f7 g1f3 b8d7 f1c4 e7e6 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c8g4 g5f7 g4d1 f7d8 e8d8 e1d1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c8g4 g5f7 e8f7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 e7e6 g5f7 e8f7 g1f3 f8d6 f1d3 h8e8 f3e5 f7g8 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 b8d7 g5f7 e8f7 g1f3 e7e6 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 g7g6 g5f7 e8f7 f1c4 f7g7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c6c5 g5f7 e8f7 f1c4 e7e6 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 d8d5 g5f7 d5f7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 d8a5 c1d2 a5d5 g5f7 d5f7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 d8a5 c1d2 h7h6 g5f7 e8f7 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 h7h6 g5f7 e8f7 g1f3 b8d7 f1c4 e7e6 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 g8f6 g5f7 e8f7 g1f3 e7e6 f3e5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 e7e6 g5f7 e8f7 g1f3 g8f6 f3e5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 b8d7 g5f7 e8f7 f1c4 e7e6 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 f5g6 g5f7 g6f7 g1f3 g8f6 f1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 g8f6 g5f7 e8f7 g1f3 e7e6 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 h7h6 g5e6 f7e6 d1h5 g7g6 h5g6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 e7e6 g5f7 e8f7 g1f3 g8f6 f3g5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1d2 d5e4 d2e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3\ne2e4 e7e6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f8d6 f1d3\ne2e4 e7e6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 g8f6 g5f7 e8f7 g1f3\ne2e4 e7e6 d2d4 d7d5 b1c3 g8f6 e4e5 f6d7 g1f3 c7c5 f3g5 h7h6 g5f7 e8f7 f1d3\ne2e4 e7e6 d2d4 d7d5 b1c3 f8b4 g1f3 d5e4 f3g5 g8f6 g5f7 e8f7 f1c4\ne2e4 e7e6 d2d4 d7d5 b1c3 f8b4 g1f3 g8f6 f3g5 h7h6 g5f7 e8f7 f1d3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 f6d5 g5f7 e8f7 d1f3 f7e6 b1c3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 c6a5 g5f7 e8f7 c4b3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 f8c5 g5f7 c5f2 e1f2 f6e4 f2g1\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 h7h6 g5f7 d8e7 f7h8\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 g8f6 f3g5 e8g8 g5f7 f8f7 c4f7 g8f7\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 d7d6 f3g5 g8h6 g5f7 h6f7 c4f7 e8f7\ne2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f7 e8f7 f1c4 c8e6 c4e6 f7e6 d2d4\ne2e4 e7e5 g1f3 g8f6 f3e5 b8c6 e5f7 e8f7 f1c4\ne2e4 e7e5 g1f3 g8f6 f3e5 f6e4 e5f7 d8e7 f7h8\ne2e4 e7e5 g1f3 d7d6 d2d4 e5d4 f3g5 g8f6 g5f7 e8f7 f1c4\ne2e4 e7e5 g1f3 d7d6 d2d4 g8f6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3g5 h7h6 g5f7 e8f7 f1c4 e7e6 e1g1\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3g5 g8f6 g5f7 e8f7 f1c4 e7e6 e1g1\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3g5 e7e6 g5f7 e8f7 f1d3\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3g5 g8f6 g5f7 e8f7 f1c4 e7e6 e1g1\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3g5 h7h6 g5f7 e8f7 f1d3\ne2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3g5 g8f6 g5f7 e8f7 f1d3\ne2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c7c6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 d7d5 e4d5 d8d5 b1c3 d5d8 d2d4 g8f6 g1f3 c7c6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 d7d5 e4d5 g8f6 b1c3 f6d5 g1f3 c8f5 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 g7g6 d2d4 f8g7 g1f3 d7d6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 g8f6 b1c3 d7d5 e4d5 f6d5 g1f3 c8f5 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 b8c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3"),
+        (true, "bongcloud") => Some("e2e4 e7e5 e1e2\ne2e4 c7c5 e1e2\ne2e4 e7e6 e1e2\ne2e4 c7c6 e1e2\ne2e4 d7d5 e1e2\ne2e4 g8f6 e1e2\ne2e4 b8c6 e1e2\ne2e4 g7g6 e1e2\ne2e4 d7d6 e1e2"),
+        (true, "dog_gambit") => Some("c2c3 e7e5 b1a3\nc2c3 d7d5 b1a3\nc2c3 c7c5 b1a3\nc2c3 e7e6 b1a3\nc2c3 c7c6 b1a3\nc2c3 g8f6 b1a3\nc2c3 g7g6 b1a3\nc2c3 d7d6 b1a3\nc2c3 b8c6 b1a3"),
+        (false, "sicilian") => Some("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6\ne2e4 c7c5 b1c3 b8c6 g2g3 g7g6"),
+        (false, "french") => Some("e2e4 e7e6 d2d4 d7d5 b1c3 g8f6\ne2e4 e7e6 d2d4 d7d5 e4e5 c7c5\ne2e4 e7e6 d2d4 d7d5 e4d5 e6d5"),
+        (false, "caro_kann") => Some("e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5\ne2e4 c7c6 d2d4 d7d5 e4e5 c8f5\ne2e4 c7c6 d2d4 d7d5 e4d5 c6d5"),
+        (false, "kings_indian") => Some("d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8\nc2c4 g8f6 b1c3 g7g6 d2d4 f8g7"),
+        (false, "queens_gambit_declined") => Some("d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8\nd2d4 d7d5 g1f3 g8f6 c2c4 e7e6"),
+        (false, "scandinavian") => Some("e2e4 d7d5 e4d5 d8d5 b1c3 d5a5\ne2e4 d7d5 e4d5 g8f6"),
+        (false, "pirc") => Some("e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7"),
+        (false, "sicilian_najdorf") => Some("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 e7e5"),
+        (false, "sicilian_dragon") => Some("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 c1e3 f8g7\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 f1e2 f8g7"),
+        (false, "accelerated_dragon") => Some("e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g7g6 b1c3 f8g7\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g7g6 c2c4 f8g7"),
+        (false, "petrov") => Some("e2e4 e7e5 g1f3 g8f6 f3e5 d7d6\ne2e4 e7e5 g1f3 g8f6 f3e5 d8e7"),
+        (false, "philidor") => Some("e2e4 e7e5 g1f3 d7d6 d2d4 e5d4\ne2e4 e7e5 g1f3 d7d6 f1c4 c7c6"),
+        (false, "stafford") => Some("e2e4 e7e5 g1f3 g8f6 f3e5 b8c6 e5c6 d7c6\ne2e4 e7e5 g1f3 g8f6 f3e5 b8c6 d2d4 d7d6"),
+        (false, "alekhine") => Some("e2e4 g8f6 e4e5 f6d5 d2d4 d7d6\ne2e4 g8f6 e4e5 f6d5 g1f3 d7d6"),
+        (false, "modern") => Some("e2e4 g7g6 d2d4 f8g7 b1c3 d7d6\ne2e4 g7g6 d2d4 f8g7 g1f3 d7d6"),
+        (false, "slav") => Some("d2d4 d7d5 c2c4 c7c6 g1f3 g8f6\nd2d4 d7d5 c2c4 c7c6 b1c3 g8f6"),
+        (false, "queens_gambit_accepted") => Some("d2d4 d7d5 c2c4 d5c4 e2e3 g8f6\nd2d4 d7d5 c2c4 d5c4 g1f3 g8f6"),
+        (false, "nimzo_indian") => Some("d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8\nd2d4 g8f6 c2c4 e7e6 b1c3 f8b4 a2a3 b4c3"),
+        (false, "grunfeld") => Some("d2d4 g8f6 c2c4 g7g6 b1c3 d7d5 c4d5 f6d5\nd2d4 g8f6 c2c4 g7g6 b1c3 d7d5 e2e4 d5e4"),
+        (false, "dutch") => Some("d2d4 f7f5 c2c4 g8f6 b1c3 e7e6\nd2d4 f7f5 g1f3 g8f6 g2g3 e7e6"),
+        (false, "budapest") => Some("d2d4 g8f6 c2c4 e7e5 d4e5 f6g4\nd2d4 g8f6 c2c4 e7e5 d4e5 f6e4"),
+        _ => None,
+    }
+}
+
 static OPENING_BOOK_CACHE: OnceLock<Mutex<HashMap<String, HashMap<String, String>>>> = OnceLock::new();
 
 fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
@@ -11479,6 +11530,15 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAlienGa
     let Some((uci,brilliant,reason))=alien_guidance(&position) else{return std::ptr::null_mut();};
     let encoded=format!("{}\\n{}\\n{}",uci,if brilliant {"BRILLIANT"} else {"BEST"},reason);
     env.new_string(encoded).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpeningLines(
+    mut env:JNIEnv<'_>,_class:JClass,white:jboolean,key:JString
+)->jstring {
+    let key:String=match env.get_string(&key){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
+    let Some(lines)=opening_catalogue_lines(white==JNI_TRUE,&key) else{return std::ptr::null_mut();};
+    env.new_string(lines).map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
 #[no_mangle]
