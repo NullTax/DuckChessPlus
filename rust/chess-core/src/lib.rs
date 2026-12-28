@@ -444,7 +444,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     if handle <= 0 { return JNI_FALSE; }
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return JNI_FALSE; };
-    let Ok(process) = entry.lock() else { return JNI_FALSE; };
+    let Ok(mut process) = entry.lock() else { return JNI_FALSE; };
     if !matches!(process.child.try_wait(), Ok(None)) { return JNI_FALSE; }
     process.stop_requested.store(false, Ordering::Release);
     process.stop_sent.store(false, Ordering::Release);
@@ -10025,7 +10025,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCompute
     available_cores: jint, low_memory: jboolean, power_save: jboolean, thermal_status: jint,
     thinking_level: JString<'_>, requested_hash_mb: jint,
 ) -> jintArray {
-    let level = env.get_string(&thinking_level).map(|value| value.into()).unwrap_or_default();
+    let level: String = env.get_string(&thinking_level).map(|value| value.into()).unwrap_or_default();
     let (threads, mut hash_mb) = compute_native_engine_resource_profile(
         total_ram_mb, available_ram_mb, available_cores, low_memory == JNI_TRUE,
         power_save == JNI_TRUE, thermal_status,
