@@ -443,12 +443,20 @@ class FloatingHudView(
         }
         val sideLabel = if (playingWhite) "White" else "Black"
         val sideMode = if (sideSettings.playerSide == "auto") "Auto" else "Manual"
+        val statusSource = (snapshot.statusMessage + " " + snapshot.engineStatus).lowercase()
+        val activityLabel = when {
+            statusSource.contains("checkmate") -> "Idling · Checkmate"
+            statusSource.contains("duckidler") && statusSource.contains("idle") -> "Idling"
+            statusSource.contains("board not detected") -> "Idling"
+            snapshot.boardNormRect == null && !snapshot.inAppModeActive -> "Idling"
+            snapshot.whiteToMove != playingWhite -> "Waiting for your turn"
+            else -> "Playing"
+        }
         statusText.text = buildString {
             append("Playing as ").append(sideLabel).append(" (").append(sideMode).append(") · ")
-            append(snapshot.engineStatus)
-            append("\n").append(snapshot.statusMessage)
-            // Keep the live HUD readable. Full frame/cache diagnostics remain in the
-            // diagnostics state/logs; only actionable failures belong in the banner.
+            append(activityLabel)
+            // Show only actionable capture failures here. Routine frame/cache diagnostics
+            // stay out of the compact HUD so the activity state remains immediately clear.
             if (snapshot.captureDiagnostics.startsWith("ERROR:") ||
                 snapshot.captureDiagnostics.startsWith("WARN:")) {
                 append("\n").append(snapshot.captureDiagnostics.take(120))
