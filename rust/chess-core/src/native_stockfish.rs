@@ -444,27 +444,43 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
             return fail(&mut env, error);
         }
     }
+    // Poll in short intervals so a stop request is observed promptly even when
+    // Stockfish temporarily emits no info lines. A single quiet interval is not an
+    // engine failure; only a genuinely stalled continuous search reaches the watchdog.
+    const READ_POLL_INTERVAL: Duration = Duration::from_millis(40);
     let idle_timeout = Duration::from_secs(120);
+    let mut last_output_at = std::time::Instant::now();
     let search_deadline = std::time::Instant::now() + Duration::from_millis(clamped_movetime as u64 + 2_500);
     loop {
         if stop_requested.swap(false, Ordering::AcqRel) {
             if let Err(error) = write("stop") {
                 pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+                search_active.store(false, Ordering::Release);
+                go_sent.store(false, Ordering::Release);
                 return fail(&mut env, error);
             }
         }
         let wait = if continuous == JNI_TRUE {
-            idle_timeout
+            if last_output_at.elapsed() >= idle_timeout {
+                pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+                search_active.store(false, Ordering::Release);
+                go_sent.store(false, Ordering::Release);
+                return fail(&mut env, "Native Stockfish continuous search stalled".to_owned());
+            }
+            READ_POLL_INTERVAL
         } else {
             let remaining = search_deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
                 pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+                search_active.store(false, Ordering::Release);
+                go_sent.store(false, Ordering::Release);
                 return fail(&mut env, "Native Stockfish search timed out".to_owned());
             }
-            remaining
+            remaining.min(READ_POLL_INTERVAL)
         };
         match read(wait) {
             Ok(Some(line)) if line.starts_with("info ") => {
+                last_output_at = std::time::Instant::now();
                 if let Ok(java_line) = env.new_string(&line) {
                     let object = JObject::from(java_line);
                     let _ = env.call_method(
@@ -483,15 +499,12 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 stop_requested.store(false, Ordering::Release);
                 return return_java_string(&mut env, &line);
             }
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                if continuous == JNI_TRUE {
-                    pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
-                    return fail(&mut env, "Native Stockfish continuous search became idle".to_owned());
-                }
-            }
+            Ok(Some(_)) => { last_output_at = std::time::Instant::now(); }
+            Ok(None) => {}
             Err(error) => {
                 pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| Some(value.saturating_sub(1))).ok();
+                search_active.store(false, Ordering::Release);
+                go_sent.store(false, Ordering::Release);
                 return fail(&mut env, error);
             }
         }
