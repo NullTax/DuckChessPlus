@@ -909,175 +909,109 @@ class StockfishUciEngine(private val context: Context) {
         positionCommand: String? = null
     ): AnalysisSnapshot {
         val legalCount = pos.legalMoves().size
-
         val handle = synchronized(processLock) {
             nativeProcessHandle ?: throw IOException("Native Stockfish process unavailable")
         }
-        val preparationStartedAtMs = SystemClock.elapsedRealtime()
-
-        if (pendingNativeBestMoves > 0) {
-            val drainStartedAtMs = SystemClock.elapsedRealtime()
-            val drainDeadline = System.currentTimeMillis() + 1500L
-            withNativeWatchdog(handle, drainDeadline) {
-                while (pendingNativeBestMoves > 0 && System.currentTimeMillis() < drainDeadline) {
-                    val line = readBoundedNativeLine(handle, drainDeadline)
-                        ?: throw IOException("Native Stockfish stream closed during drain")
-                    if (line.startsWith("bestmove ")) {
-                        pendingNativeBestMoves = (pendingNativeBestMoves - 1).coerceAtLeast(0)
-                        if (stopRequestedForGeneration >= 0L) {
-                            Log.i("DuckChessEngine", "native_stop_acknowledged generation=${stopRequestedForGeneration} stopWaitMs=${SystemClock.elapsedRealtime() - nativeStopRequestedAtElapsedMs}")
-                            stopRequestedForGeneration = -1L
-                            nativeStopRequestedAtElapsedMs = 0L
-                        }
-                    }
-                }
-            }
-            Log.i("DuckChessEngine", "native_stop_drain_complete drainMs=${SystemClock.elapsedRealtime() - drainStartedAtMs} pendingBestmoves=${pendingNativeBestMoves}")
-            if (pendingNativeBestMoves > 0) {
-                throw IOException("Native Stockfish failed to drain pending bestmove")
-            }
-        }
-
-        if (!awaitNativeReady(handle, 5_000L)) {
-            throw IOException("Native Stockfish failed isready sync")
-        }
-
-        // Threads and Hash remain stable for this process lifetime. Re-sizing Hash during
-        // live position updates can stall UCI and discard useful transposition data.
         val profile = configuredNativeThreads to configuredNativeHashMb
         if (profile.first !in 1..16 || profile.second < 32) {
             throw IOException("Native Stockfish resource profile was not initialized")
         }
         activeBackendStatus = nativeBackendLabel(profile)
-
-        if (elo != configuredElo) {
-            if (elo == null) {
-                sendCommandChecked("setoption name UCI_LimitStrength value false")
-                sendCommandChecked("setoption name Skill Level value 20")
-            } else {
-                val clamped = elo.coerceIn(1320, 3190)
-                sendCommandChecked("setoption name UCI_LimitStrength value true")
-                sendCommandChecked("setoption name UCI_Elo value $clamped")
-            }
-            configuredElo = elo
-        }
-
         val fullStrengthLevel = SettingsStore.get(context).settings.thinkingLevel == "maximum" ||
             SettingsStore.get(context).settings.thinkingLevel == "ultra"
-        val searchPv = if (fullStrengthLevel) 1 else multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
-        sendCommandChecked("setoption name MultiPV value $searchPv")
+        val searchPv = if (fullStrengthLevel) 1 else
+            multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
         val safePositionCommand = positionCommand
             ?.takeIf { it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN }
             ?: "position fen ${pos.toFen()}"
-        sendCommandChecked(safePositionCommand)
         val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
+        if (!NativeStockfishTransport.beginSearch(handle)) {
+            throw IOException("Rust could not begin the native Stockfish search")
+        }
+
         activeNativeSearchGeneration = reqGen
         nativeSearchActive = true
+        nativeGoCommandGeneration = reqGen
+        pendingNativeBestMoves++
         var sentStop = false
+        val searchStartedAtMs = SystemClock.elapsedRealtime()
         try {
-            pendingNativeBestMoves++
-            val goSentAtMs = SystemClock.elapsedRealtime()
-            sendCommandChecked(if (continuous) "go infinite" else "go movetime $clampedMovetime")
-            nativeGoCommandGeneration = reqGen
-            Log.i("DuckChessEngine", "native_go_sent generation=${reqGen} preparationMs=${goSentAtMs - preparationStartedAtMs} continuous=${continuous} movetimeMs=${clampedMovetime}")
-            // Close the stop-before-go race without sending a second stop if the caller
-            // already stopped this exact search while its replacement was being queued.
+            // If a newer board won the race while Rust was preparing this request, its
+            // cancellation flag is consumed by the Rust controller immediately after go.
             if (reqGen != generation.get()) {
-                if (stopRequestedForGeneration != reqGen) {
-                    stopRequestedForGeneration = reqGen
-                    nativeStopRequestedAtElapsedMs = SystemClock.elapsedRealtime()
-                    val sent = sendCommand("stop")
-                    Log.i("DuckChessEngine", "native_stop_requested generation=${reqGen} sent=${sent} phase=go_race")
-                    armNativeStopAcknowledgementWatchdog(handle, reqGen)
-                }
-                sentStop = true
+                stopRequestedForGeneration = reqGen
+                nativeStopRequestedAtElapsedMs = SystemClock.elapsedRealtime()
+                sentStop = sendCommand("stop")
+                Log.i("DuckChessEngine", "native_stop_requested generation=${reqGen} sent=${sentStop} phase=rust_dispatch")
+                armNativeStopAcknowledgementWatchdog(handle, reqGen)
             }
 
             val pvMap = HashMap<Int, EngineLine>()
             var firstInfoLogged = false
-            val turnSign = if (pos.whiteToMove) 1 else -1
-            var bestMove: String? = null
-            var gotBestMove = false
-            var noLegalBestMove = false
             var sawMateZero = false
-            // Continuous searches have no time ceiling: they end only when a newer position,
-            // settings change or explicit stop advances the request generation. The idle watchdog
-            // remains a recovery guard for a genuinely stalled native process.
-            val timeoutAt = if (continuous) Long.MAX_VALUE else System.currentTimeMillis() + clampedMovetime + 2500L
-
             var lastUpdateAt = 0L
-            var idleGuard = if (continuous) {
-                armNativeWatchdog(handle, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
-            } else null
-            val fixedTimeoutGuard = if (continuous) null else armNativeWatchdog(handle, timeoutAt)
-            try {
-                    while (continuous || System.currentTimeMillis() < timeoutAt) {
-                        if (!sentStop && reqGen != generation.get()) {
-                            if (stopRequestedForGeneration != reqGen) {
-                                stopRequestedForGeneration = reqGen
-                                nativeStopRequestedAtElapsedMs = SystemClock.elapsedRealtime()
-                                val sent = sendCommand("stop")
-                                Log.i("DuckChessEngine", "native_stop_requested generation=${reqGen} sent=${sent} phase=search_loop")
-                                armNativeStopAcknowledgementWatchdog(handle, reqGen)
+            val infoCallback = java.util.function.Consumer<String> { line ->
+                if (line.startsWith("info ")) {
+                    if (uciLineReportsMateZero(line)) sawMateZero = true
+                    if (line.contains(" pv ")) {
+                        val parsed = parseInfoLine(pos, line, if (pos.whiteToMove) 1 else -1)
+                        if (parsed != null) {
+                            pvMap[parsed.rank] = parsed
+                            if (!firstInfoLogged) {
+                                firstInfoLogged = true
+                                Log.i(
+                                    "DuckChessEngine",
+                                    "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - searchStartedAtMs} depth=${parsed.depth}"
+                                )
                             }
-                            sentStop = true
-                        }
-                        val line = readBoundedNativeLine(handle, timeoutAt) ?: break
-                        if (continuous) {
-                            idleGuard?.cancel(false)
-                            idleGuard = armNativeWatchdog(handle, System.currentTimeMillis() + CONTINUOUS_IDLE_TIMEOUT_MS)
-                        }
-                        if (line.startsWith("info ")) {
-                            if (uciLineReportsMateZero(line)) sawMateZero = true
-                            if (line.contains(" pv ")) {
-                                val parsed = parseInfoLine(pos, line, turnSign)
-                                if (parsed != null) {
-                                    pvMap[parsed.rank] = parsed
-                                    if (!firstInfoLogged) {
-                                        firstInfoLogged = true
-                                        Log.i("DuckChessEngine", "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - goSentAtMs} depth=${parsed.depth}")
-                                    }
-                                    val now = System.currentTimeMillis()
-                                    if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && reqGen == generation.get()) {
-                                        lastUpdateAt = now
-                                        onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
-                                    }
-                                }
+                            val now = System.currentTimeMillis()
+                            if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS &&
+                                reqGen == generation.get()) {
+                                lastUpdateAt = now
+                                onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
                             }
-                        } else if (line.startsWith("bestmove ")) {
-                            pendingNativeBestMoves = (pendingNativeBestMoves - 1).coerceAtLeast(0)
-                            if (stopRequestedForGeneration == reqGen) {
-                                Log.i("DuckChessEngine", "native_stop_acknowledged generation=${reqGen} stopWaitMs=${SystemClock.elapsedRealtime() - nativeStopRequestedAtElapsedMs}")
-                                stopRequestedForGeneration = -1L
-                                nativeStopRequestedAtElapsedMs = 0L
-                            }
-                            gotBestMove = true
-                            val parts = line.split(Regex("\\s+"))
-                            noLegalBestMove = parts.getOrNull(1) == "(none)"
-                            if (parts.size >= 2 && parts[1] != "(none)") {
-                                bestMove = pos.parseUciMove(parts[1])?.uci()
-                            }
-                            break
                         }
                     }
-            } finally {
-                idleGuard?.cancel(false)
-                fixedTimeoutGuard?.cancel(false)
+                }
             }
-
-            if (!gotBestMove && (pvMap.isEmpty() || continuous)) {
-                throw IOException("Native Stockfish ended continuous search before a clean bestmove")
+            val bestLine = NativeStockfishTransport.search(
+                handle = handle,
+                positionCommand = safePositionCommand,
+                movetimeMs = clampedMovetime.toLong(),
+                multipv = searchPv,
+                elo = elo,
+                continuous = continuous,
+                onInfo = infoCallback
+            )
+            val parts = bestLine.trim().split(Regex("\\s+"))
+            if (parts.firstOrNull() != "bestmove") {
+                throw IOException("Rust Stockfish controller returned an invalid bestmove response")
+            }
+            val noLegalBestMove = parts.getOrNull(1) == "(none)"
+            val bestMove = parts.getOrNull(1)
+                ?.takeIf { it != "(none)" }
+                ?.let { pos.parseUciMove(it)?.uci() }
+            val gotBestMove = true
+            if (stopRequestedForGeneration == reqGen) {
+                Log.i(
+                    "DuckChessEngine",
+                    "native_stop_acknowledged generation=${reqGen} stopWaitMs=${SystemClock.elapsedRealtime() - nativeStopRequestedAtElapsedMs}"
+                )
+                stopRequestedForGeneration = -1L
+                nativeStopRequestedAtElapsedMs = 0L
             }
 
             val baseSnapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
             val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
                 baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
             } else baseSnapshot
-            if (!sentStop && gotBestMove && reqGen == generation.get() && snapshot.bestMove != null) {
+            if (!sentStop && reqGen == generation.get() && snapshot.bestMove != null) {
                 putCachedAnalysis(cacheKey, snapshot)
             }
             return snapshot
         } finally {
+            pendingNativeBestMoves = (pendingNativeBestMoves - 1).coerceAtLeast(0)
+            NativeStockfishTransport.endSearch(handle)
             nativeStopAcknowledgementFuture?.cancel(false)
             nativeStopAcknowledgementFuture = null
             if (stopRequestedForGeneration == reqGen) {
