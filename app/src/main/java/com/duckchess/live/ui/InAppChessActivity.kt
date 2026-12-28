@@ -1723,54 +1723,59 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 return
             }
             pendingEngineDispatch?.let(handler::removeCallbacks)
-            lateinit var next: Runnable
-            next = Runnable task@ {
-                synchronized(engineDispatchLock) {
-                    if (pendingEngineDispatch === next) {
-                        pendingEngineDispatch = null
-                        pendingEngineDispatchKey = null
+            val next = object : Runnable {
+                override fun run() {
+                    synchronized(engineDispatchLock) {
+                        if (pendingEngineDispatch === this) {
+                            pendingEngineDispatch = null
+                            pendingEngineDispatchKey = null
+                        }
                     }
-                }
-            if (!activityResumed || duckIdlerIdle || modalOccludedActive || !hasValidBoardSync ||
-                currentBoardGeneration != boardGeneration || currentPosition.toFen() != expectedFen
-            ) return@task
+                    if (!activityResumed || duckIdlerIdle || modalOccludedActive || !hasValidBoardSync ||
+                        currentBoardGeneration != boardGeneration || currentPosition.toFen() != expectedFen
+                    ) return
 
-            val cfg = settingsStore.settings
-            val dispatch = NativeLivePipeline.scheduleEngine(
-                nativeSessionId, boardGeneration, expectedFen, cfg.thinkingLevel, cfg.playerSide,
-                currentOrientation, cfg.movetimeMs.toLong(), cfg.moveCount, cfg.elo ?: -1
-            ) ?: return@task
+                    val cfg = settingsStore.settings
+                    val dispatch = NativeLivePipeline.scheduleEngine(
+                        nativeSessionId, boardGeneration, expectedFen, cfg.thinkingLevel, cfg.playerSide,
+                        currentOrientation, cfg.movetimeMs.toLong(), cfg.moveCount, cfg.elo ?: -1
+                    ) ?: return
 
-            // A board may have advanced while Rust prepared the Ultra move-history command.
-            // Never launch analysis for a superseded position.
-            if (!activityResumed || duckIdlerIdle || currentBoardGeneration != boardGeneration ||
-                currentPosition.toFen() != expectedFen
-            ) {
-                NativeLivePipeline.invalidateEngine(nativeSessionId)
-                return@task
-            }
-
-            stockfish.analyzeAsync(
-                pos = position,
-                movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
-                multipv = dispatch.multipv,
-                elo = dispatch.elo,
-                hashMb = dispatch.hashMb,
-                continuous = dispatch.continuous,
-                positionCommand = dispatch.positionCommand,
-                onUpdate = { snapshot ->
-                    publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
-                },
-                onResult = { snapshot ->
-                    try {
-                        publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
-                    } finally {
-                        NativeLivePipeline.completeEngineRequest(
-                            nativeSessionId, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen
-                        )
+                    // A board may have advanced while Rust prepared the Ultra move-history command.
+                    // Never launch analysis for a superseded position.
+                    if (!activityResumed || duckIdlerIdle || currentBoardGeneration != boardGeneration ||
+                        currentPosition.toFen() != expectedFen
+                    ) {
+                        NativeLivePipeline.invalidateEngine(nativeSessionId)
+                        return
                     }
+
+                    stockfish.analyzeAsync(
+                        pos = position,
+                        movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
+                        multipv = dispatch.multipv,
+                        elo = dispatch.elo,
+                        hashMb = dispatch.hashMb,
+                        continuous = dispatch.continuous,
+                        positionCommand = dispatch.positionCommand,
+                        onUpdate = { snapshot ->
+                            publishNativeEngineSnapshot(
+                                snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false
+                            )
+                        },
+                        onResult = { snapshot ->
+                            try {
+                                publishNativeEngineSnapshot(
+                                    snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true
+                                )
+                            } finally {
+                                NativeLivePipeline.completeEngineRequest(
+                                    nativeSessionId, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen
+                                )
+                            }
+                        }
+                    )
                 }
-            )
             }
             pendingEngineDispatch = next
             pendingEngineDispatchKey = dispatchKey
