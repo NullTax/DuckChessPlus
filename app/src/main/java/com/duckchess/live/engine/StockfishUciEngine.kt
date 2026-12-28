@@ -1156,6 +1156,7 @@ private fun awaitWasmReady(timeoutMs: Long): Boolean {
         destroyProcess()
         wasmEngine.destroy()
         RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
+        RustChessCore.clearEngineRequest(nativeRecoverySessionId)
         executor.shutdownNow()
         watchdog.shutdownNow()
     }
