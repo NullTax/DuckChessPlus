@@ -2183,6 +2183,13 @@ pub mod live {
             };
             let (observation, scan_failure) = match scan_result {
                 Ok(observation) => (Some(observation), None),
+                // Geometry/crop failures mean the board was not found. Feed these
+                // through DuckIdler's bounded absence counter instead of leaving it
+                // ACTIVE forever on a non-board frame.
+                Err(reason) if matches!(reason,
+                    "board_not_detected" | "missing_horizontal_grid" |
+                    "missing_vertical_grid" | "board_slicing_failed"
+                ) => (None, Some("board_not_detected")),
                 Err(reason) => (None, Some(reason)),
             };
             let vision_elapsed_us = vision_started.elapsed().as_micros() as u64;
@@ -5573,7 +5580,12 @@ pub mod live {
             workspace.scan_sequence = workspace.scan_sequence.wrapping_add(1).max(1);
             let scan_sequence = workspace.scan_sequence;
             let locate_started = Instant::now();
-            let located = crate::locate_board_tracked_rust(argb, width, height);
+            let located = crate::locate_board_tracked_rust(argb, width, height)
+                .filter(|(left, top, side, _)| {
+                    *side >= 120 &&
+                    left.checked_add(*side).is_some_and(|right| right <= width) &&
+                    top.checked_add(*side).is_some_and(|bottom| bottom <= height)
+                });
             vision_performance().last_locate_us.store(locate_started.elapsed().as_micros() as u64, Ordering::Relaxed);
 
             let scratch = &mut workspace.scratch;
@@ -5591,14 +5603,25 @@ pub mod live {
                     fill_rgb_frame(&mut frame, argb, width, height);
                     slice_board(&frame)
                 };
-                // Reuse the existing crop/grid confidence to stop before CNN/APR when no board is present.
-                if sliced.level != Level::SceneSearch && sliced.score < crate::slicer::TRUST_SCORE {
+                // SceneSearch may score below TRUST_SCORE, but its crop must still
+                // describe a complete, in-bounds 9x9 grid with strictly increasing lines.
+                let horizontal = &sliced.grid.0;
+                let vertical = &sliced.grid.1;
+                let valid_lines = |lines: &[usize], bound: usize| {
+                    lines.len() == 9 &&
+                    lines.first().is_some_and(|first| *first < bound) &&
+                    lines.windows(2).all(|pair| pair[0] < pair[1]) &&
+                    lines.last().is_some_and(|last| *last <= bound)
+                };
+                if (sliced.level != Level::SceneSearch && sliced.score < crate::slicer::TRUST_SCORE) ||
+                    !valid_lines(horizontal, sliced.image.height) ||
+                    !valid_lines(vertical, sliced.image.width) {
                     return Err("board_not_detected");
                 }
-                let top = *sliced.grid.0.first().ok_or("missing_horizontal_grid")? as i32;
-                let bottom = *sliced.grid.0.last().ok_or("missing_horizontal_grid")? as i32;
-                let left = *sliced.grid.1.first().ok_or("missing_vertical_grid")? as i32;
-                let right = *sliced.grid.1.last().ok_or("missing_vertical_grid")? as i32;
+                let top = *horizontal.first().ok_or("missing_horizontal_grid")? as i32;
+                let bottom = *horizontal.last().ok_or("missing_horizontal_grid")? as i32;
+                let left = *vertical.first().ok_or("missing_vertical_grid")? as i32;
+                let right = *vertical.last().ok_or("missing_vertical_grid")? as i32;
                 copy_squares_reusing_buffers(&mut scratch.squares, &sliced.squares);
                 (sliced.score as f64, left, top, right, bottom)
             };
