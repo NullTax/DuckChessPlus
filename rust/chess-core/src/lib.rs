@@ -11896,7 +11896,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAlienGa
     if fen.len()>160 {return std::ptr::null_mut();}
     let Some(position)=crate::live::position::Position::parse(&fen) else{return std::ptr::null_mut();};
     let Some((uci,brilliant,reason))=alien_guidance(&position) else{return std::ptr::null_mut();};
-    let encoded=format!("{}\\n{}\\n{}",uci,if brilliant {"BRILLIANT"} else {"BEST"},reason);
+    let encoded=format!("{}\n{}\n{}",uci,if brilliant {"BRILLIANT"} else {"BEST"},reason);
     env.new_string(encoded).map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
