@@ -72,6 +72,7 @@ import com.duckchess.live.overlay.FloatingHudView
 import com.duckchess.live.security.UrlSecurityValidator
 import com.duckchess.live.security.WebSessionCleaner
 import com.duckchess.live.service.LiveCaptureService
+import com.duckchess.live.service.EngineKeepAliveService
 import com.duckchess.live.service.NativeLivePipeline
 import java.io.ByteArrayInputStream
 import java.util.Locale
@@ -236,6 +237,15 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             })
         }
 
+        // Start while the Activity is visible. The foreground service anchors the
+        // process and holds a partial wake lock while Stockfish searches in background.
+        val keepAliveIntent = Intent(this, EngineKeepAliveService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(keepAliveIntent)
+        } else {
+            startService(keepAliveIntent)
+        }
+
         stockfish = StockfishUciEngine(this)
         NativeLivePipeline.reset(nativeSessionId)
         val thread = HandlerThread("duckchess-inapp-rust-pipeline").apply { start() }
@@ -337,6 +347,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         NativeLivePipeline.invalidateEngine(nativeSessionId)
         stockfish.shutdown()
         NativeLivePipeline.destroy(nativeSessionId)
+        stopService(Intent(this, EngineKeepAliveService::class.java))
         if (!webViewDestroyed) {
             webViewDestroyed = true
             try {
