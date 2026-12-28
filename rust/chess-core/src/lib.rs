@@ -836,6 +836,9 @@ struct VisionPerformance {
     square_cache_geometry_invalidations: AtomicU64,
     board_cache_lock_bypasses: AtomicU64,
     piece_cache_lock_bypasses: AtomicU64,
+    overlay_mask_lock_bypasses: AtomicU64,
+    workspace_lock_bypasses: AtomicU64,
+    frame_buffer_lock_bypasses: AtomicU64,
     last_cache_lookup_us: AtomicU64,
     last_cnn_us: AtomicU64,
     full_recognition_scans: AtomicU64,
@@ -5318,7 +5321,7 @@ pub mod live {
         pub(super) fn cache_diagnostics() -> String {
             let perf = vision_performance();
             format!(
-                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} boardCacheBypass={} pieceCacheBypass={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
+                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} boardCacheBypass={} pieceCacheBypass={} overlayMaskBypass={} workspaceBypass={} frameBufferBypass={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
                 perf.board_track_hits.load(Ordering::Relaxed),
                 perf.board_track_full_searches.load(Ordering::Relaxed),
                 perf.square_cache_hits.load(Ordering::Relaxed),
@@ -5328,6 +5331,9 @@ pub mod live {
                 perf.square_cache_geometry_invalidations.load(Ordering::Relaxed),
                 perf.board_cache_lock_bypasses.load(Ordering::Relaxed),
                 perf.piece_cache_lock_bypasses.load(Ordering::Relaxed),
+                perf.overlay_mask_lock_bypasses.load(Ordering::Relaxed),
+                perf.workspace_lock_bypasses.load(Ordering::Relaxed),
+                perf.frame_buffer_lock_bypasses.load(Ordering::Relaxed),
                 perf.last_cache_lookup_us.load(Ordering::Relaxed),
                 perf.last_cnn_us.load(Ordering::Relaxed),
                 perf.square_cache_evictions.load(Ordering::Relaxed),
@@ -5443,6 +5449,7 @@ pub mod live {
                 return;
             }
             // Cache contention must not skip overlay removal or delay recognition.
+            vision_performance().overlay_mask_lock_bypasses.fetch_add(1, Ordering::Relaxed);
             if let Some(mask) = build_overlay_mask(arrows, orientation_black) {
                 apply_overlay_mask_to_squares(squares, &mask, original);
             }
@@ -5464,6 +5471,7 @@ pub mod live {
             } else {
                 // A busy reusable workspace is an optimization miss, not a reason to
                 // stall the live recognition path. Use an isolated one-shot workspace.
+                vision_performance().workspace_lock_bypasses.fetch_add(1, Ordering::Relaxed);
                 let mut fallback = VisionWorkspace::default();
                 scan_frame_with_workspace(
                     argb, width, height, overlay_arrows, overlay_orientation_black, &mut fallback
@@ -11239,6 +11247,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeLocateB
             locate_board_tracked_rust(&raw[..expected], w, h)
         } else {
             // Bypass the reusable frame buffer immediately when it is busy.
+            vision_performance().frame_buffer_lock_bypasses.fetch_add(1, Ordering::Relaxed);
             let mut raw = vec![0i32; expected];
             if env.get_int_array_region(&pixels, 0, &mut raw).is_err() {
                 return std::ptr::null_mut();
