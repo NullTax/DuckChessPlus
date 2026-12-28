@@ -22,6 +22,7 @@ struct NativeProcess {
     pending_bestmoves: Arc<AtomicUsize>,
     stop_requested: Arc<std::sync::atomic::AtomicBool>,
     search_active: Arc<std::sync::atomic::AtomicBool>,
+    configured_elo: Option<i32>,
 }
 
 static PROCESSES: OnceLock<Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>>> = OnceLock::new();
@@ -85,7 +86,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     if handle <= 0 { return JNI_FALSE; }
     let Some(path) = read_java_string(&mut env, &path) else { return JNI_FALSE; };
     let Some((child, stdin, receiver)) = start_process(&path) else { return JNI_FALSE; };
-    let entry = Arc::new(Mutex::new(NativeProcess { child, stdin, receiver: Arc::new(Mutex::new(receiver)), pending_bestmoves: Arc::new(AtomicUsize::new(0)), stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)), search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)) }));
+    let entry = Arc::new(Mutex::new(NativeProcess { child, stdin, receiver: Arc::new(Mutex::new(receiver)), pending_bestmoves: Arc::new(AtomicUsize::new(0)), stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)), search_active: Arc::new(std::sync::atomic::AtomicBool::new(false)), configured_elo: None }));
     let Ok(mut map) = processes().lock() else { return JNI_FALSE; };
     if let Some(old) = map.remove(&(handle as u64)) {
         if let Ok(mut old) = old.lock() {
@@ -266,16 +267,26 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     if !ready { return fail(&mut env, "Native Stockfish isready timed out".to_owned()); }
 
     let pv = multipv.clamp(1, 6);
-    let option_result = if elo < 0 {
-        write("setoption name UCI_LimitStrength value false")
-            .and_then(|_| write("setoption name Skill Level value 20"))
-    } else {
-        let target = elo.clamp(1320, 3190);
-        write("setoption name UCI_LimitStrength value true")
-            .and_then(|_| write(&format!("setoption name UCI_Elo value {target}")))
-    }.and_then(|_| write(&format!("setoption name MultiPV value {pv}")))
-      .and_then(|_| write(&position_command));
-    if let Err(error) = option_result { return fail(&mut env, error); }
+    let desired_elo = if elo < 0 { -1 } else { elo.clamp(1320, 3190) };
+    let configured_elo = match entry.lock() {
+        Ok(process) => process.configured_elo,
+        Err(_) => return fail(&mut env, "Native process lock failed".to_owned()),
+    };
+    if configured_elo != Some(desired_elo) {
+        let option_result = if desired_elo < 0 {
+            write("setoption name UCI_LimitStrength value false")
+                .and_then(|_| write("setoption name Skill Level value 20"))
+        } else {
+            write("setoption name UCI_LimitStrength value true")
+                .and_then(|_| write(&format!("setoption name UCI_Elo value {desired_elo}")))
+        };
+        if let Err(error) = option_result { return fail(&mut env, error); }
+        if let Ok(mut process) = entry.lock() { process.configured_elo = Some(desired_elo); }
+    }
+    if let Err(error) = write(&format!("setoption name MultiPV value {pv}"))
+        .and_then(|_| write(&position_command)) {
+        return fail(&mut env, error);
+    }
 
     let clamped_movetime = movetime_ms.clamp(50, 120_000);
     pending.fetch_add(1, Ordering::AcqRel);
