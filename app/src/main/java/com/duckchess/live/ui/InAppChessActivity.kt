@@ -113,6 +113,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
 
     private var analysisThread: HandlerThread? = null
     private var analysisHandler: Handler? = null
+    // Engine scheduling/history preparation must never run on the board-recognition worker.
+    private var engineDispatchThread: HandlerThread? = null
+    private var engineDispatchHandler: Handler? = null
     private val analysisBusy = AtomicBoolean(false)
     private val captureScrubGen = AtomicLong(0L)
     private var lastAppliedSettings: LiveSettings? = null
@@ -228,6 +231,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val thread = HandlerThread("duckchess-inapp-rust-pipeline").apply { start() }
         analysisThread = thread
         analysisHandler = Handler(thread.looper)
+        val engineThread = HandlerThread("duckchess-inapp-engine-dispatch").apply { start() }
+        engineDispatchThread = engineThread
+        engineDispatchHandler = Handler(engineThread.looper)
 
         LiveStateRepository.addThemeClearListener(themeClearListener)
         setContentView(buildRootLayout())
@@ -314,6 +320,11 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         analysisThread?.quitSafely()
         analysisThread = null
         analysisHandler = null
+        engineDispatchHandler?.removeCallbacksAndMessages(null)
+        engineDispatchThread?.quitSafely()
+        engineDispatchThread = null
+        engineDispatchHandler = null
+        NativeLivePipeline.invalidateEngine(nativeSessionId)
         stockfish.shutdown()
         NativeLivePipeline.destroy(nativeSessionId)
         if (!webViewDestroyed) {
@@ -1570,27 +1581,47 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         val expectedFen = position.toFen()
         val boardGeneration = currentBoardGeneration
         if (boardGeneration <= 0L) return
-        val cfg = settingsStore.settings
-        val dispatch = NativeLivePipeline.scheduleEngine(
-            nativeSessionId, boardGeneration, expectedFen, cfg.thinkingLevel, cfg.playerSide,
-            currentOrientation, cfg.movetimeMs.toLong(), cfg.moveCount, cfg.elo ?: -1
-        ) ?: return
 
-        stockfish.analyzeAsync(
-            pos = position,
-            movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
-            multipv = dispatch.multipv,
-            elo = dispatch.elo,
-            hashMb = dispatch.hashMb,
-            continuous = dispatch.continuous,
-            positionCommand = dispatch.positionCommand,
-            onUpdate = { snapshot ->
-                publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
-            },
-            onResult = { snapshot ->
-                publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
+        // Coalesce pending dispatches on a dedicated worker. Ultra's confirmed-history
+        // replay and native scheduling are intentionally outside the vision/frame worker.
+        val handler = engineDispatchHandler ?: return
+        handler.removeCallbacksAndMessages(null)
+        handler.post {
+            if (!activityResumed || duckIdlerIdle || modalOccludedActive || !hasValidBoardSync ||
+                currentBoardGeneration != boardGeneration || currentPosition.toFen() != expectedFen
+            ) return@post
+
+            val cfg = settingsStore.settings
+            val dispatch = NativeLivePipeline.scheduleEngine(
+                nativeSessionId, boardGeneration, expectedFen, cfg.thinkingLevel, cfg.playerSide,
+                currentOrientation, cfg.movetimeMs.toLong(), cfg.moveCount, cfg.elo ?: -1
+            ) ?: return@post
+
+            // A board may have advanced while Rust prepared the Ultra move-history command.
+            // Never launch analysis for a superseded position.
+            if (!activityResumed || duckIdlerIdle || currentBoardGeneration != boardGeneration ||
+                currentPosition.toFen() != expectedFen
+            ) {
+                NativeLivePipeline.invalidateEngine(nativeSessionId)
+                return@post
             }
-        )
+
+            stockfish.analyzeAsync(
+                pos = position,
+                movetimeMs = dispatch.movetimeMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
+                multipv = dispatch.multipv,
+                elo = dispatch.elo,
+                hashMb = dispatch.hashMb,
+                continuous = dispatch.continuous,
+                positionCommand = dispatch.positionCommand,
+                onUpdate = { snapshot ->
+                    publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, false)
+                },
+                onResult = { snapshot ->
+                    publishNativeEngineSnapshot(snapshot, dispatch.requestGeneration, dispatch.boardGeneration, dispatch.fen, true)
+                }
+            )
+        }
     }
 
     private fun publishNativeEngineSnapshot(
