@@ -11813,6 +11813,19 @@ fn classify_user_move_ownership(previous_fen:&str,moves:&str,player_side:&str,or
     Some((player_is_white,user_move_index))
 }
 
+#[cfg(test)]
+mod live_user_move_ownership_tests {
+    use super::*;
+    #[test]
+    fn rust_classifies_player_moves_for_manual_and_auto_sides() {
+        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","white","white",false),Some((true,0)));
+        assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","black","white",false),Some((false,1)));
+        assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","auto","black",false),Some((false,1)));
+        assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","white","white",true),Some((true,-1)));
+    }
+}
+
 fn is_valid_chess_position(board:&str,white_to_move:bool)->bool {
     if board.len()!=64 || !board.is_ascii() {return false;}
     let mut cells=[b'.';64];cells.copy_from_slice(board.as_bytes());
