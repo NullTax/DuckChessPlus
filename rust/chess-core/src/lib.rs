@@ -2750,6 +2750,19 @@ pub mod live {
             }
         }
 
+        // Screen-off policy belongs to the Rust pipeline: stop automated taps,
+        // but deliberately leave the Stockfish search and engine generation intact.
+        #[no_mangle]
+        pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeHandleScreenOff(
+            _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong
+        ) {
+            if let Some(s) = session(session_id) {
+                if let Ok(mut pipeline) = s.lock() {
+                    pipeline.auto_play.cancel();
+                }
+            }
+        }
+
         #[no_mangle]
         pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeValidateTap(
             mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
