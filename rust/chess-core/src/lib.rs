@@ -11442,6 +11442,29 @@ fn alien_safe_setup(before:&crate::live::position::Position,uci:&str)->bool {
 fn fallback_piece_value(piece:u8)->i32 {
     match piece.to_ascii_lowercase() {b'p'=>100,b'n'=>320,b'b'=>330,b'r'=>500,b'q'=>900,_=>0}
 }
+
+fn fallback_insufficient_material(position:&crate::live::position::Position)->bool {
+    let mut minors=Vec::new();
+    for (square,piece) in position.board.iter().copied().enumerate() {
+        match piece.to_ascii_lowercase() {
+            b'.'|b'k'=>{},
+            b'b'|b'n'=>minors.push((piece.to_ascii_lowercase(),square)),
+            _=>return false,
+        }
+    }
+    if minors.len()<=1 {return true;}
+    minors.iter().all(|(piece,_)|*piece==b'b') &&
+        minors.iter().all(|(_,square)|((square/8)+(square%8))%2==
+            ((minors[0].1/8)+(minors[0].1%8))%2)
+}
+
+fn fallback_is_rule_draw(position:&crate::live::position::Position)->bool {
+    if fallback_insufficient_material(position) {return true;}
+    if position.halfmove<100 {return false;}
+    // Checkmate takes precedence over the fifty-move claim condition.
+    if position.legal_uci().is_empty() && fallback_position_in_check(position) {return false;}
+    true
+}
 fn fallback_pst_bonus(kind:u8,sq:usize)->i32 {
     const PAWN:[i32;64]=[
         0,0,0,0,0,0,0,0, 5,10,10,-20,-20,10,10,5, 5,-5,-10,0,0,-10,-5,5,
@@ -11530,6 +11553,7 @@ fn fallback_quiesce(position:&crate::live::position::Position,alpha0:i32,beta:i3
     if in_check {best} else {alpha}
 }
 fn fallback_negamax(position:&crate::live::position::Position,depth:i32,alpha0:i32,beta:i32,deadline:std::time::Instant)->i32 {
+    if fallback_is_rule_draw(position) {return 0;}
     if std::time::Instant::now()>=deadline {return fallback_evaluate(position);}
     if depth<=0 {return fallback_quiesce(position,alpha0,beta,3,deadline);}
     let mut moves=position.legal_uci();
@@ -11552,7 +11576,7 @@ fn fallback_negamax(position:&crate::live::position::Position,depth:i32,alpha0:i
 fn fallback_tactical_search_json(fen:&str,movetime_ms:i32,multipv:i32)->Option<String> {
     let position=crate::live::position::Position::parse(fen)?;
     let mut legal=position.legal_uci();
-    if legal.is_empty() {
+    if legal.is_empty() || fallback_is_rule_draw(&position) {
         return Some(serde_json::json!({"depth":0,"lines":[]}).to_string());
     }
     let deadline=std::time::Instant::now()+std::time::Duration::from_millis(movetime_ms.clamp(100,1200) as u64);
@@ -12027,6 +12051,32 @@ mod opening_lookup_tests {
         let mut fool=position;
         for uci in ["f2f3","e7e5","g2g4"] {fool=fool.apply_uci(uci).unwrap();}
         assert_eq!(san_for_uci(&fool,"d8h4").as_deref(),Some("Qh4#"));
+    }
+
+    #[test]
+    fn rust_tactical_fallback_recognizes_rule_draw_positions() {
+        let bare_kings=crate::live::position::Position::parse(
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
+        ).unwrap();
+        assert!(fallback_insufficient_material(&bare_kings));
+        let bishop_same_colour=crate::live::position::Position::parse(
+            "4k3/8/8/8/8/8/2B5/4K3 w - - 0 1"
+        ).unwrap();
+        assert!(fallback_insufficient_material(&bishop_same_colour));
+        let two_knights=crate::live::position::Position::parse(
+            "4k3/8/8/8/8/8/2N1N3/4K3 w - - 0 1"
+        ).unwrap();
+        assert!(!fallback_insufficient_material(&two_knights));
+        let fifty_move=crate::live::position::Position::parse(
+            "4k3/8/8/8/8/8/8/4K3 w - - 100 51"
+        ).unwrap();
+        assert!(fallback_is_rule_draw(&fifty_move));
+        let checkmate=crate::live::position::Position::parse(
+            "7k/6Q1/6K1/8/8/8/8/8 b - - 100 51"
+        ).unwrap();
+        assert!(fallback_position_in_check(&checkmate));
+        assert!(checkmate.legal_uci().is_empty());
+        assert!(!fallback_is_rule_draw(&checkmate));
     }
 
     #[test]
