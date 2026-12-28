@@ -13802,6 +13802,36 @@ mod tests {
     }
 
     #[test]
+    fn rust_initial_perft_three_matches_reference() {
+        let start=b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
+        let mut board=[b'.';64];board.copy_from_slice(start);
+        assert_eq!(perft_rust(&board,true,15,-1,3),8902);
+    }
+
+    #[test]
+    fn rust_castling_perft_matches_kiwipete_reference() {
+        let position=crate::live::position::Position::parse(
+            "r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPQBBPPP/R3K2R w KQkq - 0 1"
+        ).unwrap();
+        assert_eq!(position.legal_uci().len(),48);
+        assert_eq!(perft_rust(&position.board,position.white_to_move,position.castling,position.ep_square,2),2039);
+    }
+
+    #[test]
+    fn rust_en_passant_and_promotion_moves_are_generated_legally() {
+        let ep=crate::live::position::Position::parse(
+            "rnbqkbnr/1pp1pppp/p7/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3"
+        ).unwrap();
+        assert!(ep.legal_uci().iter().any(|m|m=="e5d6"));
+        let promotion=crate::live::position::Position::parse(
+            "4k3/P7/8/8/8/8/8/4K3 w - - 0 1"
+        ).unwrap();
+        for suffix in ["q","r","b","n"] {
+            assert!(promotion.legal_uci().iter().any(|m|m==&format!("a7a8{}",suffix)));
+        }
+    }
+
+    #[test]
     fn rust_cached_region_validation_accepts_real_checkerboard() {
         let (pixels,w,h,left,top,size)=synthetic_checkerboard(false);
         assert!(verify_cached_region_rust(&pixels,w,h,left,top,size));
