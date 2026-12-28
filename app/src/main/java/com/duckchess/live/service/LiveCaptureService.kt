@@ -405,6 +405,12 @@ class LiveCaptureService : Service(), SettingsListener {
     }
 
     private fun updateOverlayVisibility(inApp: Boolean) {
+        // DuckChess+'s native board has its own Rust/Stockfish pipeline. The external
+        // MediaProjection service must not capture or analyze that board in parallel.
+        if (LiveStateRepository.current.inAppModeActive) {
+            stopFullService("DuckChess+ in-app board active · external overlay analysis disabled")
+            return
+        }
         boardOverlayView?.visibility = if (inApp) android.view.View.GONE else android.view.View.VISIBLE
         floatingHudView?.visibility = android.view.View.VISIBLE
         if (!inApp) {
