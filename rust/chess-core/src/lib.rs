@@ -11200,7 +11200,7 @@ fn apply_position_move(
     Some((next,!white,next_castle,next_ep,next_half,next_full))
 }
 fn parse_fen_compatible_rust(fen: &str) -> Option<([u8;64],bool,i32,i32,i32,i32)> {
-    if fen.len() > 256 { return None; }
+    if fen.len() > 160 { return None; }
     let trimmed=fen.trim();
     if trimmed.is_empty() { return None; }
     let parts:Vec<&str>=trimmed.split_whitespace().collect();
