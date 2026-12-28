@@ -161,6 +161,8 @@ class LiveCaptureService : Service(), SettingsListener {
         settingsStore = SettingsStore.get(this)
         previousSettings = settingsStore.settings
         stockfish = StockfishUciEngine(this)
+        analysisThread = HandlerThread("duckchess-rust-live-analysis").apply { start() }
+        analysisHandler = Handler(analysisThread!!.looper)
         engineDispatchThread = HandlerThread("duckchess-engine-dispatch").apply { start() }
         engineDispatchHandler = Handler(engineDispatchThread!!.looper)
         windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
@@ -460,9 +462,6 @@ class LiveCaptureService : Service(), SettingsListener {
         val thread = HandlerThread("duckchess-rust-live-capture").apply { start() }
         captureThread = thread
         captureHandler = Handler(thread.looper)
-        val analysis = HandlerThread("duckchess-rust-live-analysis").apply { start() }
-        analysisThread = analysis
-        analysisHandler = Handler(analysis.looper)
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
                 if (mediaProjection !== projection) return
@@ -648,6 +647,8 @@ class LiveCaptureService : Service(), SettingsListener {
             } catch (error: Throwable) {
                 Log.e(TAG, "Live frame processing failed", error)
                 publishCaptureDiagnostic("Capture error · " + error.javaClass.simpleName)
+            } finally {
+                frame.pixels.fill(0)
             }
         }
     }
@@ -1317,16 +1318,12 @@ class LiveCaptureService : Service(), SettingsListener {
         captureThread?.quitSafely()
         captureThread = null
         captureHandler = null
-        analysisHandler?.removeCallbacksAndMessages(null)
-        analysisThread?.quitSafely()
-        analysisThread = null
-        analysisHandler = null
+        // Keep the single analysis consumer alive across projection restarts. If a
+        // frame is currently in JNI/Rust, it finishes before any new pending frame runs.
         synchronized(pendingCaptureLock) {
             pendingCaptureAvailable = false
             pendingCapturePixels.fill(0)
-            workerCapturePixels.fill(0)
         }
-        processingFrame.set(false)
     }
 
     private fun stopCaptureOnly() {
@@ -1376,6 +1373,10 @@ class LiveCaptureService : Service(), SettingsListener {
     }
 
     override fun onDestroy() {
+        analysisHandler?.removeCallbacksAndMessages(null)
+        analysisThread?.quitSafely()
+        analysisThread = null
+        analysisHandler = null
         stopEngineDispatchWorker()
         if (alive) {
             alive = false
