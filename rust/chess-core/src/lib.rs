@@ -306,11 +306,13 @@ fn stop_and_terminate_entry(entry: &Arc<Mutex<NativeProcess>>) {
     let search_lock = match entry.lock() {
         Ok(process) => {
             process.closing.store(true, Ordering::Release);
-            process.stop_requested.store(true, Ordering::Release);
-            if process.go_sent.load(Ordering::Acquire) &&
-                process.stdin.write_all(b"stop\n").is_ok() {
-                let _ = process.stdin.flush();
-                process.stop_sent.store(true, Ordering::Release);
+            if process.go_sent.load(Ordering::Acquire) {
+                if process.stdin.write_all(b"stop\n").is_ok() {
+                    let _ = process.stdin.flush();
+                    process.stop_sent.store(true, Ordering::Release);
+                }
+            } else {
+                process.stop_requested.store(true, Ordering::Release);
             }
             process.search_lock.clone()
         }
