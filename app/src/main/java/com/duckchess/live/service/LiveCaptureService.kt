@@ -670,18 +670,25 @@ class LiveCaptureService : Service(), SettingsListener {
             val previousSnapshot = LiveStateRepository.current
             val qualitySettings = settingsStore.settings
             val isDuckFusionCorrection = result.status == "ACCEPTED_DUCKFUSION_CORRECTION"
-            val playerIsWhite = when (qualitySettings.playerSide) {
+            val moveOwnership = NativeLivePipeline.classifyUserMoves(
+                previousSnapshot.fen, result.moves, qualitySettings.playerSide,
+                result.orientation, isDuckFusionCorrection
+            )
+            val playerIsWhite = moveOwnership?.playerIsWhite ?: when (qualitySettings.playerSide) {
                 "white" -> true
                 "black" -> false
                 else -> result.orientation != "black"
             }
-            var moverIsWhite = previousSnapshot.whiteToMove
-            var userMoveIndex = -1
-            if (result.boardChanged && !isDuckFusionCorrection) {
-                result.moves.forEachIndexed { index, _ ->
-                    if (moverIsWhite == playerIsWhite) userMoveIndex = index
-                    moverIsWhite = !moverIsWhite
+            val userMoveIndex = moveOwnership?.userMoveIndex ?: run {
+                var moverIsWhite = previousSnapshot.whiteToMove
+                var index = -1
+                if (result.boardChanged && !isDuckFusionCorrection) {
+                    result.moves.forEachIndexed { moveIndex, _ ->
+                        if (moverIsWhite == playerIsWhite && index < 0) index = moveIndex
+                        moverIsWhite = !moverIsWhite
+                    }
                 }
+                index
             }
             val userMadeMove = userMoveIndex >= 0
             val newPendingQuality = if (
