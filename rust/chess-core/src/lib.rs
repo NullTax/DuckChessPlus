@@ -786,9 +786,9 @@ pub mod live {
                 assert_eq!(profile("fast", false, 400, 6, Some(1600)).multipv, 1);
             }
 
-            #[test] fn maximum_and_ultra_keep_the_full_native_hash_budget() {
+            #[test] fn maximum_and_ultra_keep_the_requested_878_mb_hash_budget() {
                 assert_eq!(profile("maximum", true, 400, 6, Some(1600)).hash_mb, 878);
-                assert_eq!(profile("ultra", true, 400, 6, Some(1600)).hash_mb, 1_024);
+                assert_eq!(profile("ultra", true, 400, 6, Some(1600)).hash_mb, 878);
                 assert!(profile("ultra", true, 400, 6, Some(1600)).continuous);
                 assert_eq!(profile("ultra", true, 400, 6, Some(1600)).target_elo, None);
             }
