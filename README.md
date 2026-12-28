@@ -4,12 +4,12 @@
 
 # DuckChess+ — Android Live Analyzer
 
-**Android chessboard recognition and live Stockfish analysis.**
+**Rust Core–driven Android chessboard recognition and live Stockfish analysis.**
 
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
-![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Rust-7F52FF?style=flat-square)
+![Architecture](https://img.shields.io/badge/Architecture-Rust%20Core%20%2B%20Android%20Kotlin-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v4.8-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v4.9-blue?style=flat-square)
 
 </div>
 
@@ -17,32 +17,54 @@
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
 
-## v4.8
+## v4.9
+
+This release brings together the complete current Android app feature set, the persistent Chess+ storage and analysis-tracking capabilities, and the subsequent native/Rust architecture work. The release keeps the existing Android capture, UI, and overlay experience while moving the chess-state, live-analysis decisions, recognition coordination, and native engine control into the Rust Core.
 
 ### New
-- **Persistent Chess+ storage:** added a user-selected Android Storage Access Framework (SAF) folder containing `Chess+/Config`, `Chess+/Tracking/search_sessions`, `Chess+/Tracking/position_history`, `Chess+/Tracking/resource_history`, `Chess+/Diagnostics`, and a reserved `Chess+/Games` directory. The app requests only read/write access to the chosen directory tree; it does not request broad all-files access.
-- **Settings backup and restore:** writes a schema-versioned `Config/settings.json` containing supported app settings, plus a device profile with Android API level, supported ABIs, and total RAM. When the user connects a folder containing a supported settings backup, recognized values are validated and restored into the app's normal private settings store.
-- **Persistent performance records:** writes newline-delimited JSON records for accepted positions, confirmed move history, engine search telemetry, selected engine mode, requested resource ceilings, applied native/WASM resource settings, engine UCI identity, and the reported NNUE evaluation-file identity. Engine start/failure events are recorded in diagnostics. Tracking is best-effort and does not capture screenshots or unrelated phone files.
+
+- **Rust Core as the central chess and live-analysis layer:** consolidated the main native implementation in `rust/chess-core/src/lib.rs`. It now owns the trusted live position, chess-position operations, legal-move and attack logic, opening lookup and guidance, tactical fallback search, engine-request state, native Stockfish transport, live scheduling, recognition decisions, and move-quality policy. Kotlin calls the native APIs through JNI and remains responsible for Android platform integration and presentation.
+- **Rust-owned native Stockfish transport:** moved native Full process startup, process I/O, UCI command transport, startup/configuration handshake, search lifecycle, stop coordination, and UCI information parsing into the Rust library. The Kotlin transport class is now a narrow JNI adapter for the native backend.
+- **Rust chess-position and rules operations:** added native FEN parsing and serialization, position-key generation, position validity checks, SAN generation, check detection, attack-map reuse, legal-move generation, and special-move handling. Regression coverage includes castling, en passant, promotion, legal move counts, and perft fixtures.
+- **Rust-backed tactical fallback:** added a bounded native search path using legal move generation, move ordering, evaluation, negamax, and quiescence. It handles check evasions, checkmate scores, insufficient material, and rule-draw positions. This is a fallback analysis path; Stockfish remains the primary engine.
+- **Rust-owned opening intelligence:** moved opening catalogue storage and position indexing into Rust, with validated line replay and legal-candidate filtering. Opening guidance classification and Alien Gambit guidance decisions are also routed through Rust. The catalogues retain complete supported lines, including the Bongcloud and Dog Gambit data.
+- **Persistent Chess+ storage:** added an optional, user-selected Android Storage Access Framework folder with `Chess+/Config`, `Chess+/Tracking/search_sessions`, `Chess+/Tracking/position_history`, `Chess+/Tracking/resource_history`, `Chess+/Diagnostics`, and a reserved `Chess+/Games` directory. Access is limited to the folder tree the user selects; the app does not request broad all-files access.
+- **Settings backup and restore:** exports supported settings to schema-versioned `Config/settings.json` and includes a device profile containing Android API level, supported ABIs, and total RAM. Restored settings are validated before being applied to the app's private settings store. Unsupported backup versions are preserved instead of being overwritten.
+- **Persistent search and resource records:** records accepted positions, confirmed move history, search telemetry, selected engine mode, requested resource ceilings, configured native/WASM Threads and Hash, engine UCI identity, and the reported NNUE evaluation-file identity. Engine start/failure information is also written to diagnostics. Records are best-effort and do not include screenshots or unrelated phone files.
 
 ### Changes
-- **Lite and Full selection is respected in every thinking level:** Maximum and Ultra no longer silently replace a user's Lite selection with Full. Both modes retain continuous live search, full-strength settings, and Elo-handicap removal while using the selected backend.
-- **Shared backend improvements:** Lite and Full use the same generation-safe confirmed move-history handoff for Ultra and the same telemetry interpretation wherever their UCI backend reports the relevant metrics. Lite remains a single-threaded WASM backend with a 128 MB Hash ceiling; Full uses the existing native ARM64 engine and adaptive device-resource profile.
-- **Complete confirmed move context:** Ultra sends Stockfish an anchor FEN followed by Rust-accepted UCI moves when the chain replays exactly to the current trusted FEN. Maximum retains its original FEN-only position handoff. DuckFusion corrections, forced/initial resynchronization, uncertain transitions, mismatched histories, and histories beyond the bounded 384-half-move window re-anchor safely at the current FEN. A mid-game anchor cannot recover repetition history from before that anchor.
-- **Adaptive native resource ceilings:** Maximum is capped at 878 MB Hash and Ultra at 1,024 MB. These are upper limits, not forced allocations: available RAM, low-memory state, power saving, and thermal status can lower the actual profile. Resource changes are re-evaluated at safe engine process boundaries; Hash and Threads are not resized in the middle of a live search. Resource records distinguish pre-dispatch requested ceilings from post-start configured Threads/Hash and the contemporaneous RAM, power-save, and thermal conditions.
-- **Search telemetry:** parses depth, selective depth, nodes, nodes per second, hash occupancy, tablebase hits, and elapsed search time when reported by the engine. Search samples are persisted at a throttled interval and at final results rather than on every UI update.
-- **Bounded log retention:** tracking files rotate at approximately 1 MB and retain up to 12 recent files per event type, preventing an indefinitely growing diagnostic log set.
+
+- **Rust-owned board publication and synchronization:** Rust StateOwner is the authoritative owner of the trusted board, FEN, orientation, and board generation. Capture/session tickets and frame sequence information are checked before a recognition result can change that state. Accepted position updates invalidate obsolete engine requests and overlay publications.
+- **Generation-safe engine requests:** Rust now coordinates request generations and verifies engine results against the active request, board generation, and exact FEN. Kotlin fallback request tokens are kept in sync with Rust generation floors so fallback transitions cannot make a newer request appear older.
+- **Ultra confirmed move history:** moved the confirmed move-history model and validation into Rust. Ultra receives an anchor FEN plus the confirmed UCI move sequence only when replay reproduces the current trusted position. History preparation uses isolated snapshots outside the live-state lock and vision worker. The chain is bounded to 384 half-moves and safely re-anchors at the current FEN after uncertain transitions, corrections, resynchronization, mismatches, or an incomplete history. A mid-game anchor cannot recover repetition information from before that anchor. Maximum continues to use its FEN-only position handoff.
+- **Engine choice across thinking levels:** Fast, Balanced, Maximum, and Ultra use the selected Lite or Full backend according to the Rust engine-selection policy. Maximum and Ultra do not silently replace a selected Lite engine with Full. Lite remains a single-threaded WASM engine with a 128 MB Hash ceiling; Full uses the native ARM64 engine when available and retains the WASM compatibility path where required.
+- **Adaptive engine resource ceilings:** Maximum has an upper Hash ceiling of 878 MB and Ultra has an upper ceiling of 1,024 MB. These are limits rather than guaranteed allocations. Device RAM availability, low-memory conditions, battery saver, and thermal state can reduce the applied profile. Resource settings are applied at safe process boundaries rather than resized in the middle of an active search.
+- **Latest-frame capture and analysis handoff:** in-app and external capture paths now keep only the newest pending frame while a Rust analysis frame is running. Capture does not build an unbounded backlog or discard every incoming frame merely because analysis is busy; a newer frame replaces an obsolete pending one. A dedicated analysis worker processes the current snapshot independently of the Android capture callback.
+- **Live scheduling and status policy:** Rust selects accepted-position HUD status, visible suggestion count, live player-move ownership, move-quality tracking decisions, engine mode/resource policy, and the next capture/idle cadence. Kotlin renders the resulting state rather than maintaining competing copies of these decisions.
+- **Bounded diagnostics and telemetry:** UCI information is parsed for depth, selective depth, nodes, nodes per second, hash occupancy, tablebase hits, elapsed search time, and WDL-related values where the backend reports them. Samples are throttled and final results are retained rather than writing on every UI update. Tracking files rotate at approximately 1 MB and retain up to 12 recent files per event type.
+- **Storage remains optional:** normal chess analysis and private settings continue to work when the external folder is skipped, unavailable, removed, or its permission is revoked. The folder's files may remain after uninstall, but Android removes the app's persisted folder permission; the same folder must be selected again after reinstall.
 
 ### Fix
-- Prevented Maximum and Ultra from overriding the selected Lite backend.
-- Prevented a scheduled Hash ceiling from bypassing device-aware memory and thermal limits.
-- Included Ultra's confirmed move-history identity in the analysis cache key so the same FEN with different repetition context cannot reuse an incompatible cached result.
-- Preserved Ultra's move history when a newer request retries native Full after a transient failure.
+
+- **Stale-frame side effects:** older or superseded frames can no longer roll back scheduler progress, clear a newer Force Sync request, change board-presence state, alter DuckIdler resume state, or advance live correction counters. These checks are applied before publication and after long-running recognition work.
+- **Force Sync invalidation:** requesting Force Sync advances the capture generation and marks synchronization pending, invalidating recognition already in flight instead of allowing an older frame to commit afterward.
+- **Stale engine output:** superseded native and WASM requests are rejected before search dispatch where possible, and returned results are checked against the Rust request state and exact active board. Request state is cleared during shutdown.
+- **Native stop reliability:** Rust owns native search stop coordination and its acknowledgement watchdog. Stop requests wake active UCI searches; a native process that fails to acknowledge stop within the bounded timeout is discarded and reset rather than being allowed to block later searches. UCI information backlogs are bounded without dropping important control events or blocking fresh output.
+- **Live capture lifecycle:** the analysis consumer remains available across capture restarts. Active-frame work completes before Rust session destruction and Stockfish shutdown are run on the analysis worker. Capture shutdown is not redundantly performed during service destruction.
+- **Frame-state cleanup:** pending and active frame snapshots are scrubbed when capture/session state changes, and obsolete pending frames are discarded during teardown.
+- **Tactical and position edge cases:** corrected Rust tactical handling for check evasions, checkmate at the quiescence horizon, insufficient-material and rule-draw positions, and bishop-colour draw detection. Corrected FEN compatibility, legal-position validation fixtures, opening-guidance JNI result delimiters, and Alien Gambit forced-check detection.
+- **Engine adapter integration:** aligned the native and WASM stop-policy interfaces, exposed the Rust result types required by the JNI boundary, fixed JNI mutability/string handling, and corrected the Kotlin position-key fallback syntax.
 
 ### Improvements
-- Added regression tests for respecting Lite/Full selection and for replaying confirmed move histories, unchanged frames, DuckFusion correction re-anchoring, and mismatched move-chain fallback.
-- Added storage and tracking without making the chess analyzer depend on external-folder availability. If folder access is skipped, removed, or revoked, private app settings and chess functionality continue working.
-- The folder contents can remain after uninstall, but Android removes the app's persisted SAF permission. After reinstall, the user must select the same folder again before DuckChess+ can read the settings backup or continue tracking there.
-- Tracking preserves performance evidence for later comparison; it does not train Stockfish's NNUE network or autonomously change engine weights. The verified Stockfish 19 Lite and Full binaries remain the selected engines; no unverified development executable is substituted.
+
+- **Multi-variant V-Caching:** each visual square can retain up to four exact crop variants under an 8 MiB cache budget. Per-square LRU eviction allows a previously seen visual state to be reused when a square returns to an earlier appearance, without allowing the cache to grow without bound.
+- **Cache concurrency:** expensive piece-signature classification runs outside the shared cache mutex. Only touched entries are merged back afterward, preserving variants learned by concurrent scans instead of overwriting the shared cache with an older snapshot.
+- **Recognition cache validation:** cache reuse continues to require matching model and preprocessing versions, compatible crop dimensions, visual fingerprint checks, and exact pixel verification. Fingerprints are an early rejection step, not a substitute for pixel equality.
+- **Recognition and correction remain separate:** APR continues to enhance only uncertain secondary-recognizer crops within its existing per-scan bound. DuckFusion remains an independent evidence-correction layer across thinking levels; it does not become a substitute board owner or delay normal accepted moves. Rust StateOwner validates any proposed correction against the current generation and trusted position.
+- **DuckIdler integration:** the Rust workload coordinator reduces expensive recognition and engine activity when the board is absent or a validated checkmate-idle state is active. It uses the existing low-frequency detection probe and resumes only after the Rust board state accepts a plausible new position.
+- **Move-history safety:** Ultra history tests cover replay and re-anchoring cases including captures, castling rights, en passant, promotion, unchanged frames, correction events, and mismatched move chains. The same FEN with a different confirmed repetition context cannot reuse an incompatible analysis-cache result.
+- **Rust regression coverage:** added coverage for chess-position validity, move geometry, SAN/FEN conversion, perft and special moves, opening-line replay, opening-guidance decisions, tactical search, engine selection and resource policy, request-generation races, stale frame rejection, Force Sync invalidation, cache variants, LRU eviction, and concurrent cache merges.
+- **Tracking is observational:** saved search/resource records provide evidence for later review. They do not train Stockfish's NNUE network, alter its weights, or autonomously tune the engine. The selected official Stockfish 19 Lite and Full engine packages remain the actual Stockfish backends.
 
 ## v4.7
 
@@ -874,9 +896,88 @@ The **3200** slider endpoint is a UI strength setting, not a claim that the engi
 - The app reads the engine's UCI `id name` line and displays the actual native build identity in the overlay.
 - This upstream build is a prerelease and may contain bugs. Non-ARM64 Full WASM fallback remains on Stockfish 19.
 - Ultra uses up to 16 reported logical processors and physical-RAM-aware hash sizing, capped at 1,024 MB and reduced when Android reports memory pressure, battery saver, or thermal pressure.
-## Rust hybrid core
+## Rust Core
 
-The Rust library is in `rust/chess-core` and is accessed from Kotlin through JNI. It handles selected position-validation, movement-geometry, fused White/Black attack-map generation, batched sRGB-to-CIE-LAB image conversion, and constrained material-repair work used by board recognition. Kotlin fallback remains available when the native library cannot load. This is an incremental hybrid component, not a complete legal-move implementation or chess search engine; Stockfish remains responsible for search and move selection.
+The **Rust Core** is DuckChess+'s native computation, chess-state, recognition-decision, and live-engine coordination layer. Its implementation is centered in `rust/chess-core/src/lib.rs`, is compiled as `libduckchess_core.so`, and is exposed to the Android app through JNI. It is not merely a collection of optional helper functions: Rust is the authoritative owner of the trusted live chess position and the main decision policies that decide which observations, engine results, move classifications, and overlay updates are current.
+
+The Android application still uses Kotlin where Android platform APIs and presentation require it. Kotlin owns the Android service lifecycle, MediaProjection and ImageReader capture APIs, the UI and HUD, overlay-window drawing, settings screens, Storage Access Framework folder selection, and the WebView-based WASM compatibility adapter. Those components pass captured frames, commands, and display-ready results across the JNI boundary. Chess-state decisions and native analysis coordination are handled by the Rust Core.
+
+### 1. Authoritative board state and synchronization
+
+- **StateOwner:** stores the current trusted chess position, its FEN representation, orientation, and board generation. It is the single authoritative board owner used by the live pipeline.
+- **Capture tickets and generations:** each frame is associated with session/capture generation and ordering information. Rust checks that ticket before accepting a position update. A recognition result that has become stale while inference was running cannot overwrite a newer board.
+- **Rust Immediate Board Synchronization (RIBS):** accepted board observations publish into the trusted state immediately when they pass the current validation gates. A changed trusted position invalidates analysis requests and overlay results belonging to the previous generation.
+- **Force Sync:** an explicit synchronization request advances the capture generation and marks synchronization pending. Frames already being processed under the old generation are therefore prevented from committing afterward.
+- **DuckFusion separation:** DuckFusion remains an independent evidence-correction layer that works across thinking levels. It can propose a correction from fresh, agreeing recognition evidence, while StateOwner verifies that the proposal still matches the current session, generation, and expected trusted position. DuckFusion does not replace StateOwner or serialize ordinary moves behind a correction pass.
+
+### 2. Live board recognition and visual processing
+
+Rust provides the main recognition computation used by the live pipeline, including board localization and tracked-geometry validation, square extraction and classification support, color/visual feature processing, piece-motion evidence, highlighted-square detection, legal visual-position selection, board-repair constraints, and orientation evidence.
+
+The recognition path includes:
+
+- **Reusable per-session workspaces:** vision scratch data and cache state are scoped to the active session to reduce unnecessary cross-session contention.
+- **Tracked board geometry:** a previously located board region can be verified and reused where its dimensions and sampled visual structure remain compatible. Periodic full localization preserves a route back to a fresh board search.
+- **V-Caching:** exact square-image data can be reused only when cache metadata matches. Model and preprocessing versions, crop dimensions, sampled fingerprints, and exact pixel bytes protect against reusing a classification for visually different input.
+- **Multi-variant square cache:** up to four remembered crop variants per visual square are retained with bounded LRU eviction under the global 8 MiB budget. Returning to a previously observed square appearance can reuse its classification without making the cache unbounded.
+- **Adaptive Piece Rendering (APR):** a bounded secondary-recognizer enhancement path processes uncertain square crops. It transforms temporary crop data; it does not draw synthetic pieces onto or alter the captured source frame.
+- **DuckFusion evidence:** the correction layer consumes ordinary fresh Live Vision observations, with generation and position validation before a proposed correction is committed.
+- **Overlay recognition masks:** Rust calculates arrow geometry and masks for overlay elements so suggestion arrows and move-quality symbols are less likely to be interpreted as chessboard pixels. Kotlin remains responsible for rendering the overlay window.
+
+### 3. Chess positions, legal moves, and rule-aware utilities
+
+The Rust Core provides the position operations needed to keep recognition, move interpretation, opening lookup, and engine input consistent:
+
+- FEN parsing and serialization, including side to move, castling availability, en-passant state, and move counters.
+- Position-key construction and validation for trusted board states and cached opening lookups.
+- Chess-position plausibility and validity checks, including king counts, material/pawn constraints, pawn-rank restrictions, promotion feasibility, and king adjacency rules.
+- Legal-move generation and movement geometry for pawns, knights, bishops, rooks, queens, and kings, including sliding-piece obstruction.
+- Check detection and reusable bitboard attack maps.
+- SAN generation and UCI move application, including promotion and special-move state.
+- Perft and special-move regression coverage for validating move-generation behavior.
+
+These utilities support position correctness and data consistency. They do not mean that the Rust Core replaces Stockfish's primary search engine.
+
+### 4. Opening catalogue and opening guidance
+
+Opening data and lookup policy are owned by Rust. The Core stores the opening catalogue, builds reusable position indexes, replays candidate lines from their starting positions, and checks that a suggested book move is legal in the current position. Opening classification and opening-specific guidance—including the Alien Gambit guidance path—are also evaluated natively. Kotlin receives the resolved result for display instead of maintaining a competing opening-decision implementation.
+
+### 5. Engine request coordination and native Stockfish control
+
+Rust owns the decision state around live engine work:
+
+- Starts and invalidates engine-request generations and rejects results that do not match the active request, board generation, and exact position.
+- Selects the engine backend and computes the native resource profile for the current thinking level and device constraints.
+- Determines the requested search profile, visible candidate count, accepted-position status, and live player-move ownership.
+- Coordinates native Full Stockfish process startup, UCI command transport, option configuration, search state, stop requests, stop acknowledgement, and process teardown.
+- Parses native UCI information, including evaluation, principal-variation data, search depth, nodes, NPS, hash occupancy, tablebase hits, elapsed time, and reported WDL metrics. Parsed candidate lines are validated against the current position before publication.
+- Uses a bounded stop-acknowledgement watchdog so a native process that does not stop can be reset instead of leaving a superseded search in control of later work.
+
+The external Stockfish executable remains Stockfish. Rust manages the native process and communication with it; it does not rewrite or replace Stockfish's engine code. The WebView/WASM path remains an Android compatibility adapter, while Rust continues to own the shared request and result-validity rules.
+
+### 6. Tactical fallback and move-quality policy
+
+When the tactical fallback is needed, Rust can run its own bounded legal-move search using evaluation, move ordering, negamax, and quiescence. It handles check evasions and terminal/drawn positions and returns candidates in the same general data flow used by the app. This fallback is separate from, and does not claim to match, Stockfish's strength.
+
+Rust also owns candidate classification and played-move quality logic, including the decisions about whether a pending grade should start, survive an opponent reply, be replaced by a newer move, or be discarded after a position correction. Kotlin presents the resulting category and symbols; it does not maintain a second authoritative chess-quality state.
+
+### 7. Scheduling, workers, and bounded data flow
+
+The Core contains the live scheduler and workload state used by the recognition and engine pipeline. DuckIdler can reduce expensive work when no board is present or when a validated checkmate-idle state is active. Search requests, move-quality work, and frame results use bounded or latest-only handoffs where appropriate so old work does not accumulate ahead of current board state.
+
+On the Android side, MediaProjection and ImageReader callbacks copy the newest available frame into a replaceable pending slot. A dedicated analysis worker consumes a stable frame snapshot and invokes the Rust pipeline. If another frame arrives while analysis is running, the pending slot is replaced with the newer frame instead of creating an unbounded queue. Capture can restart without destroying the long-lived analysis consumer. During shutdown, pipeline and Stockfish cleanup is serialized behind active frame processing to avoid tearing down native state while it is still in use.
+
+### 8. JNI boundary and platform responsibilities
+
+JNI is the narrow boundary between the Android application and the Rust Core. Kotlin validates basic Android-facing arguments, passes frame buffers and commands, and converts native results into objects for UI display. It does not own the authoritative live board generation or duplicate the native decision policies.
+
+Android-specific work stays in Kotlin because it depends on Android framework services and UI facilities: screen-capture consent and lifecycle, ImageReader access, foreground-service behavior, overlay permissions and drawing, app settings, user-selected storage permissions, WebView execution, and user-facing messages. This division keeps platform integration in the Android layer while keeping chess rules, trusted state, recognition decisions, and native engine coordination centralized in Rust.
+
+### What the Rust Core is—and is not
+
+The Rust Core is DuckChess+'s central native chess and live-analysis system: it owns trusted board state, validates live observations, provides rule-aware position operations, processes recognition evidence, manages caches, selects and coordinates engine work, controls the native Stockfish process, and rejects stale outputs.
+
+It is **not** a replacement Stockfish engine, an Android UI framework, or a claim that every Android-specific operation is written in Rust. Stockfish remains the primary engine for full-strength chess analysis; Rust supplies the native application logic around it plus a separate tactical fallback. Kotlin remains the Android platform and presentation layer, connected to the Core through JNI.
 
 ## Inherited project functionality
 
