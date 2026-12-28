@@ -880,7 +880,7 @@ object RustChessCore {
         return try {
             nativeFormatFen(
                 board.concatToString(), whiteToMove, castlingMask, epSquare, halfmoveClock, fullmoveNumber
-            ).takeIf { it.length in 60..160 }
+            ).takeIf { it.length in 20..160 }
         } catch (_: NullPointerException) { null }
           catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
