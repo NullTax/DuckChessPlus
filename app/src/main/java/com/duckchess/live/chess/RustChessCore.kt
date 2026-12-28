@@ -831,6 +831,16 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun fallbackTacticalSearch(fen: String, movetimeMs: Int, multipv: Int): String? {
+        if (!available || fen.length > 160 || multipv !in 1..6) return null
+        return try {
+            nativeFallbackTacticalSearch(fen, movetimeMs.coerceIn(100, 1200), multipv)
+                .takeIf { it.isNotBlank() && it.length <= 65_536 }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
     fun sanForMove(fen: String, uci: String): String? {
         if (!available || fen.length > 160 || uci.length !in 4..5) return null
         return try {
@@ -1263,6 +1273,9 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeAlienGambitGuidance(fen: String): String
+
+    @JvmStatic
+    private external fun nativeFallbackTacticalSearch(fen: String, movetimeMs: Int, multipv: Int): String
 
     @JvmStatic
     private external fun nativeSanForMove(fen: String, uci: String): String
