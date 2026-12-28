@@ -11234,23 +11234,30 @@ fn parse_fen_compatible_rust(fen: &str) -> Option<([u8;64],bool,i32,i32,i32,i32)
     Some((board,white,castle,ep,half,full))
 }
 
+static OPENING_BOOK_CACHE: OnceLock<Mutex<HashMap<String, HashMap<String, String>>>> = OnceLock::new();
+
 fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
     use crate::live::position::Position;
     if lines.len()>1_000_000 { return None; }
-    let mut wanted=None;
-    let mut current=Position::parse(fen)?;
-    for line in lines.lines().take(512) {
-        let mut pos=Position::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")?;
-        for movement in line.split_whitespace().take(128) {
-            if pos.placement()==current.placement() && pos.white_to_move==current.white_to_move &&
-                wanted.is_none() && pos.apply_uci(movement).is_some() {
-                wanted=Some(movement.to_owned());
+    let current=Position::parse(fen)?;
+    let target=format!("{} {}",current.placement(),if current.white_to_move {"w"} else {"b"});
+    let cache=OPENING_BOOK_CACHE.get_or_init(||Mutex::new(HashMap::new()));
+    let mut books=cache.lock().ok()?;
+    if !books.contains_key(lines) {
+        let mut book=HashMap::new();
+        for line in lines.lines().take(512) {
+            let mut pos=Position::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")?;
+            for movement in line.split_whitespace().take(128) {
+                let key=format!("{} {}",pos.placement(),if pos.white_to_move {"w"} else {"b"});
+                let Some(next)=pos.apply_uci(movement) else { break; };
+                book.entry(key).or_insert_with(||movement.to_owned());
+                pos=next;
             }
-            let Some(next)=pos.apply_uci(movement) else { break; };
-            pos=next;
         }
+        books.insert(lines.to_owned(),book);
     }
-    wanted.filter(|movement| current.apply_uci(movement).is_some())
+    let movement=books.get(lines)?.get(&target)?.clone();
+    current.apply_uci(&movement).map(|_|movement)
 }
 
 fn position_key_from_board(board:&str,white:bool)->Option<String> {
