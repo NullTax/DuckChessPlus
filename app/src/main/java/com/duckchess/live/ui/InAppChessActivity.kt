@@ -63,9 +63,12 @@ import com.duckchess.live.config.SettingsListener
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.engine.StockfishUciEngine
 import com.duckchess.live.model.AnalysisSnapshot
+import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.LiveSettings
 import com.duckchess.live.model.LiveStateRepository
+import com.duckchess.live.model.MoveCategory
 import com.duckchess.live.model.MoveSuggestion
+import com.duckchess.live.model.MoveQualityFeedback
 import com.duckchess.live.model.NormalizedRect
 import com.duckchess.live.overlay.BoardOverlayView
 import com.duckchess.live.overlay.FloatingHudView
@@ -100,6 +103,16 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     @Volatile private var duckIdlerIdle = false
     @Volatile private var lastDuckIdlerProbeAtMs = 0L
     @Volatile private var lastMoveUci: String? = null
+
+    private data class PendingMoveQuality(
+        val beforeFen: String, val move: String, val afterFen: String,
+        val beforeEvaluation: EvalScore, val brilliantHint: Boolean,
+        val generation: Long, val createdAtElapsedMs: Long
+    )
+    @Volatile private var pendingMoveQuality: PendingMoveQuality? = null
+    @Volatile private var submittedMoveQualityGeneration: Long = -1L
+    private val moveQualityPollLock = Any()
+    private var moveQualityPollRunnable: Runnable? = null
 
     private lateinit var workspaceContainer: FrameLayout
     private lateinit var chessWebView: WebView
@@ -242,6 +255,8 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         }
 
         stockfish = StockfishUciEngine(this)
+        // Prepare native Full while the in-app workspace loads, not on the first move.
+        stockfish.warmUpNativeAsync()
         NativeLivePipeline.reset(nativeSessionId)
         val thread = HandlerThread("duckchess-inapp-rust-pipeline").apply { start() }
         analysisThread = thread
@@ -337,6 +352,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     override fun onDestroy() {
         activityResumed = false
         mainHandler.removeCallbacksAndMessages(null)
+        cancelMoveQualityPolling()
+        pendingMoveQuality = null
+        submittedMoveQualityGeneration = -1L
         LiveStateRepository.removeThemeClearListener(themeClearListener)
         settingsStore.removeListener(this)
         scrubInAppCaptureMemory(releaseBitmap = true)
@@ -403,6 +421,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 arrowOpacityPercent = settings.arrowOpacityPercent,
                 nativeCoordinates = nativeCoordinates
             )
+            boardOverlayView.setMoveQualityFeedback(snap.moveQualityFeedback, settings.showMoveQualityFeedback)
             floatingHudView.render(snap)
             val activeUrl = if (this::chessWebView.isInitialized && !webViewDestroyed) {
                 chessWebView.url?.takeIf { it.isNotBlank() && it != "about:blank" }
@@ -1509,6 +1528,45 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 return
             }
 
+            val previousSnapshot = LiveStateRepository.current
+            val qualitySettings = settingsStore.settings
+            val isDuckFusionCorrection = result.status == "ACCEPTED_DUCKFUSION_CORRECTION"
+            val moveOwnership = NativeLivePipeline.classifyUserMoves(
+                previousSnapshot.fen, result.moves, qualitySettings.playerSide,
+                result.orientation, isDuckFusionCorrection
+            )
+            val userMoveIndex = if (!result.boardChanged) -1 else moveOwnership?.userMoveIndex ?: -1
+            val userMadeMove = userMoveIndex >= 0
+            val analysisMatchesPosition = previousSnapshot.analysis?.fen == previousSnapshot.fen
+            val hasEvaluation = previousSnapshot.analysis?.evaluation != null
+            val pendingAfterMatches = pendingMoveQuality?.afterFen == previousSnapshot.fen
+            val submittedGenerationMatches = submittedMoveQualityGeneration == pendingMoveQuality?.generation
+            val qualityDecision = NativeLivePipeline.moveQualityTrackingDecision(
+                userMoveIndex, result.moves.size, analysisMatchesPosition, hasEvaluation,
+                result.boardChanged, isDuckFusionCorrection, result.status,
+                pendingAfterMatches, submittedGenerationMatches
+            )
+            val newPendingQuality = if (qualityDecision?.shouldStart == true && result.moves.isNotEmpty()) {
+                val playedMove = result.moves[0]
+                val brilliant = previousSnapshot.analysis?.suggestions?.any {
+                    it.move == playedMove && it.category == MoveCategory.BRILLIANT
+                } == true
+                previousSnapshot.analysis?.evaluation?.let { beforeEvaluation ->
+                    PendingMoveQuality(previousSnapshot.fen, playedMove, result.fen, beforeEvaluation,
+                        brilliant, result.generation, SystemClock.elapsedRealtime())
+                }
+            } else null
+            val preservesPendingGradeForOpponentReply = qualityDecision?.preservePending == true
+            if (userMadeMove) {
+                cancelMoveQualityPolling()
+                pendingMoveQuality = newPendingQuality
+                submittedMoveQualityGeneration = -1L
+            } else if (!preservesPendingGradeForOpponentReply && pendingMoveQuality?.afterFen != result.fen) {
+                cancelMoveQualityPolling()
+                pendingMoveQuality = null
+                submittedMoveQualityGeneration = -1L
+            }
+
             // An accepted board position is authoritative evidence that the board
             // is present. Preserve checkmate-idle only while the accepted position has
             // not changed; a changed position means a new game/move and wakes analysis.
@@ -1540,14 +1598,13 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             pendingManualSync = false
             pendingScrollRelocate = false
             needsFollowUpCheck = false
+            // Queue the engine dispatch before posting board/HUD rendering work.
+            runEngineForCurrentPosition()
             publishPositionUpdate(
                 norm ?: NormalizedRect(0f, 0f, 1f, 1f),
                 result.statusMessage,
                 result.boardChanged
             )
-            // Rust deduplicates the unchanged board generation/FEN and only dispatches
-            // a new request after a real board or settings generation change.
-            runEngineForCurrentPosition()
             return
         }
 
@@ -1633,11 +1690,14 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     lastMoveUci = lastMoveUci,
                     checkSquare = null,
                     analysis = if (boardChanged) null else it.analysis,
+                    moveQualityFeedback = if (userMadeMove) null else it.moveQualityFeedback,
                     statusMessage = statusMsg,
                     boardNormRect = norm
                 )
             }
-            floatingHudView.render(LiveStateRepository.current)
+            val latest = LiveStateRepository.current
+            boardOverlayView.setMoveQualityFeedback(latest.moveQualityFeedback, settingsStore.settings.showMoveQualityFeedback)
+            floatingHudView.render(latest)
         }
     }
 
@@ -1668,6 +1728,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             } else {
                 "DuckIdler · idle · board not detected"
             }
+            cancelMoveQualityPolling()
+            pendingMoveQuality = null
+            submittedMoveQualityGeneration = -1L
             if (!checkmateIdle) detectedNormRect = null
             currentSuggestions = emptyList()
             NativeLivePipeline.invalidateEngine(nativeSessionId)
@@ -1680,6 +1743,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             LiveStateRepository.update {
                 it.copy(
                     analysis = null,
+                    moveQualityFeedback = null,
                     engineStatus = if (::stockfish.isInitialized) stockfish.engineStatus else it.engineStatus,
                     statusMessage = status,
                     captureDiagnostics = status,
@@ -1698,6 +1762,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     arrowOpacityPercent = settings.arrowOpacityPercent,
                     nativeCoordinates = FloatArray(0)
                 )
+                boardOverlayView.setMoveQualityFeedback(null, settings.showMoveQualityFeedback)
                 floatingHudView.render(LiveStateRepository.current)
             }
         } else {
@@ -1808,11 +1873,33 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             previous.map { it.move }.toTypedArray()
         ) ?: return
         if (!publication.accepted) return
+        val pendingQuality = pendingMoveQuality?.takeIf { it.generation == boardGeneration && it.afterFen == fen }
+        if (pendingQuality != null && raw.evaluation != null &&
+            submittedMoveQualityGeneration != pendingQuality.generation &&
+            (raw.depth >= 4 || (finalResult && raw.depth >= 3))
+        ) {
+            if (NativeLivePipeline.submitPlayedMoveQuality(
+                    nativeSessionId, pendingQuality.beforeFen, pendingQuality.move, fen,
+                    pendingQuality.beforeEvaluation, raw.evaluation, pendingQuality.brilliantHint,
+                    boardGeneration
+                )) {
+                submittedMoveQualityGeneration = pendingQuality.generation
+                scheduleMoveQualityPolling()
+            }
+        }
         val available = (raw.suggestions + previous).associateBy { it.move }
         val suggestions = publication.selectedMoves.mapNotNull { available[it] }
+        val feedbackForMask = LiveStateRepository.current.moveQualityFeedback?.move?.takeIf { cfg.showMoveQualityFeedback }
         val coordinates = NativeLivePipeline.arrowCoordinates(
             nativeSessionId, boardGeneration, fen, currentOrientation == "black",
-            suggestions.map { it.move }.toTypedArray()
+            suggestions.map { it.move }.toTypedArray(),
+            IntArray(suggestions.size) { index -> when (suggestions[index].category) {
+                MoveCategory.BRILLIANT -> 0
+                MoveCategory.PREMOVE -> 3
+                else -> 1
+            } },
+            feedbackForMask,
+            replaceEmpty = suggestions.isEmpty() && feedbackForMask == null
         )
         val snapshot = raw.copy(
             bestMove = if (publication.isPlayerTurn) suggestions.firstOrNull()?.move ?: raw.bestMove
@@ -1840,6 +1927,58 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                 arrowOpacityPercent = cfg.arrowOpacityPercent,
                 nativeCoordinates = coordinates
             )
+            boardOverlayView.setMoveQualityFeedback(
+                LiveStateRepository.current.moveQualityFeedback, cfg.showMoveQualityFeedback
+            )
+            floatingHudView.render(LiveStateRepository.current)
+        }
+    }
+
+    private fun scheduleMoveQualityPolling(delayMs: Long = 24L) {
+        val poll = synchronized(moveQualityPollLock) {
+            if (moveQualityPollRunnable != null) return
+            Runnable {
+                synchronized(moveQualityPollLock) { moveQualityPollRunnable = null }
+                pollMoveQualityResult()
+                val pending = pendingMoveQuality
+                if (pending != null && submittedMoveQualityGeneration == pending.generation) scheduleMoveQualityPolling()
+            }.also { moveQualityPollRunnable = it }
+        }
+        mainHandler.postDelayed(poll, delayMs)
+    }
+
+    private fun cancelMoveQualityPolling() {
+        val poll = synchronized(moveQualityPollLock) { moveQualityPollRunnable.also { moveQualityPollRunnable = null } }
+        if (poll != null) mainHandler.removeCallbacks(poll)
+    }
+
+    private fun pollMoveQualityResult() {
+        val pending = pendingMoveQuality ?: return
+        val feedback = NativeLivePipeline.pollPlayedMoveQuality(nativeSessionId, pending.generation, pending.afterFen) ?: return
+        if (feedback.generation != pending.generation || feedback.move != pending.move || pendingMoveQuality != pending) return
+        cancelMoveQualityPolling()
+        pendingMoveQuality = null
+        submittedMoveQualityGeneration = -1L
+        LiveStateRepository.update { it.copy(moveQualityFeedback = feedback) }
+        val displayGeneration = currentBoardGeneration
+        val displayFen = currentPosition.toFen()
+        val latest = LiveStateRepository.current
+        val suggestions = latest.analysis?.takeIf { it.fen == displayFen }?.suggestions.orEmpty()
+        NativeLivePipeline.arrowCoordinates(
+            nativeSessionId, displayGeneration, displayFen, currentOrientation == "black",
+            suggestions.map { it.move }.toTypedArray(),
+            IntArray(suggestions.size) { index -> when (suggestions[index].category) {
+                MoveCategory.BRILLIANT -> 0
+                MoveCategory.PREMOVE -> 3
+                else -> 1
+            } },
+            feedback.move.takeIf { settingsStore.settings.showMoveQualityFeedback },
+            replaceEmpty = suggestions.isEmpty() && !settingsStore.settings.showMoveQualityFeedback
+        )
+        mainHandler.post {
+            if (currentBoardGeneration != displayGeneration || currentPosition.toFen() != displayFen ||
+                LiveStateRepository.current.moveQualityFeedback != feedback) return@post
+            boardOverlayView.setMoveQualityFeedback(feedback, settingsStore.settings.showMoveQualityFeedback)
             floatingHudView.render(LiveStateRepository.current)
         }
     }
