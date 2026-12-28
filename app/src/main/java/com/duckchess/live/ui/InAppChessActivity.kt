@@ -18,6 +18,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
+import android.util.Log
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
@@ -99,6 +100,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
     @Volatile private var currentPosition: ChessPosition = ChessPosition.start()
     @Volatile private var currentOrientation: String = "white"
     @Volatile private var currentBoardGeneration: Long = 0L
+    @Volatile private var boardAcceptedAtElapsedMs: Long = 0L
     @Volatile private var duckIdlerIdle = false
     @Volatile private var lastDuckIdlerProbeAtMs = 0L
     @Volatile private var lastMoveUci: String? = null
@@ -1590,6 +1592,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
             currentPosition = parsed
             currentOrientation = if (result.orientation == "black") "black" else "white"
             currentBoardGeneration = result.generation
+            boardAcceptedAtElapsedMs = SystemClock.elapsedRealtime()
             detectedNormRect = norm
             hasValidBoardSync = true
             modalOccludedActive = false
@@ -1810,10 +1813,19 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
                     ) return
 
                     val cfg = settingsStore.settings
+                    val scheduleStartedAtNs = SystemClock.elapsedRealtimeNanos()
                     val dispatch = NativeLivePipeline.scheduleEngine(
                         nativeSessionId, boardGeneration, expectedFen, cfg.thinkingLevel, cfg.playerSide,
                         currentOrientation, cfg.movetimeMs.toLong(), cfg.moveCount, cfg.elo ?: -1
-                    ) ?: return
+                    ) ?: run {
+                        Log.w("DuckChessInApp", "engine_dispatch_rejected generation=$boardGeneration reason=native_schedule_unavailable")
+                        return
+                    }
+                    val scheduleElapsedUs = (SystemClock.elapsedRealtimeNanos() - scheduleStartedAtNs) / 1_000L
+                    Log.i(
+                        "DuckChessInApp",
+                        "engine_dispatch generation=$boardGeneration acceptedToDispatchMs=${if (boardAcceptedAtElapsedMs > 0L) SystemClock.elapsedRealtime() - boardAcceptedAtElapsedMs else -1L} nativeScheduleUs=$scheduleElapsedUs playerTurn=${dispatch.isPlayerTurn} continuous=${dispatch.continuous} historyPreparationUs=${dispatch.historyPreparationUs}"
+                    )
 
                     // A board may have advanced while Rust prepared the Ultra move-history command.
                     // Never launch analysis for a superseded position.
