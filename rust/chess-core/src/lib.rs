@@ -14051,17 +14051,13 @@ mod tests {
 
     #[test]
     fn rust_castling_perft_matches_kiwipete_reference() {
-        // The published perft fixture intentionally contains nine black pawns.
-        // Parse its FEN fields without applying live-position material sanity rules.
-        let (board,white_to_move,castling,ep_square,halfmove,fullmove)=
-            super::parse_fen_compatible_rust(
-                "r3k2r/p1ppqpb1/bn2pnp1/2pPp3/1p2P3/2N2N2/PPQBBPPP/R3K2R w KQkq - 0 1"
-            ).unwrap();
-        assert_eq!(board.iter().filter(|piece| **piece==b'p').count(),9);
-        let position=crate::live::position::Position {
-            board,white_to_move,castling,ep_square,halfmove,fullmove
-        };
+        // Canonical Kiwipete: 48 legal moves and 2,039 nodes at depth two.
+        let position=crate::live::position::Position::parse(
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        ).unwrap();
         assert_eq!(position.legal_uci().len(),48);
+        assert!(position.legal_uci().iter().any(|m|m=="e1c1"));
+        assert!(position.legal_uci().iter().any(|m|m=="e1g1"));
         assert_eq!(perft_rust(&position.board,position.white_to_move,position.castling,position.ep_square,2),2039);
     }
 
