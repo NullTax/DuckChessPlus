@@ -61,6 +61,9 @@ internal data class NativeLiveFrameResult(
 
 /** Rust schedules searches; Kotlin only dispatches the returned UCI job. */
 internal data class NativeUserMoveOwnership(val playerIsWhite: Boolean, val userMoveIndex: Int)
+internal data class NativeMoveQualityTrackingDecision(
+    val shouldStart: Boolean, val preservePending: Boolean
+)
 
 internal data class NativeEngineDispatch(
     val requestGeneration: Long,
@@ -109,6 +112,31 @@ internal object NativeLivePipeline {
         } catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
           catch (_: RuntimeException) { null }
+    }
+
+    fun moveQualityTrackingDecision(
+        userMoveIndex: Int,
+        moveCount: Int,
+        analysisMatchesPosition: Boolean,
+        hasEvaluation: Boolean,
+        boardChanged: Boolean,
+        duckFusionCorrection: Boolean,
+        status: String,
+        pendingAfterMatches: Boolean,
+        submittedGenerationMatches: Boolean
+    ): NativeMoveQualityTrackingDecision? {
+        if (!loaded || moveCount !in 0..128 || status.length > 64) return null
+        return try {
+            val fields = nativeMoveQualityTrackingDecision(
+                userMoveIndex, moveCount, analysisMatchesPosition, hasEvaluation,
+                boardChanged, duckFusionCorrection, status, pendingAfterMatches,
+                submittedGenerationMatches
+            ).split('\n', limit = 2)
+            if (fields.size != 2 || fields.any { it !in setOf("0", "1") }) null
+            else NativeMoveQualityTrackingDecision(fields[0] == "1", fields[1] == "1")
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
     }
 
     fun acceptedPositionStatus(
@@ -470,6 +498,12 @@ internal object NativeLivePipeline {
         id: Long, pixels: IntArray, width: Int, height: Int, sequence: Long,
         timestampMs: Long, forceSync: Boolean, preferredSide: String
     ): String?
+    @JvmStatic private external fun nativeMoveQualityTrackingDecision(
+        userMoveIndex: Int, moveCount: Int, analysisMatchesPosition: Boolean, hasEvaluation: Boolean,
+        boardChanged: Boolean, duckFusionCorrection: Boolean, status: String,
+        pendingAfterMatches: Boolean, submittedGenerationMatches: Boolean
+    ): String
+
     @JvmStatic private external fun nativeAcceptedPositionStatus(
         whiteToMove: Boolean, playerIsWhite: Boolean, thinkingLevel: String
     ): String
