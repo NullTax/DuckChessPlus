@@ -518,6 +518,15 @@ object OpeningBook {
      */
     private fun findDynamicAlienGambitMove(pos: ChessPosition): AlienGuidedMove? {
         if (!pos.whiteToMove || pos.fullmoveNumber > 12) return null
+        if (RustChessCore.isNativeAvailable) {
+            return RustChessCore.alienGambitGuidance(pos.toFen())?.let {
+                AlienGuidedMove(
+                    it.uci,
+                    if (it.brilliant) MoveCategory.BRILLIANT else MoveCategory.BEST,
+                    it.reason
+                )
+            }
+        }
         val occupiedCount = java.lang.Long.bitCount(pos.occupiedBitboard)
         if (occupiedCount < 26) return null
 
