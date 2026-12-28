@@ -13429,6 +13429,34 @@ impl PieceClassificationCache {
         }
         bucket.push(entry);
     }
+
+    /// Merge only variants touched by this scan. The shared cache lock is never held
+    /// while prototype distances are computed, and concurrent scans cannot erase each
+    /// other's newly learned visual states.
+    fn merge_touched(&mut self, other: &Self, since_clock: u64) {
+        if self.model_key != other.model_key { return; }
+        for visual_square in 0..64 {
+            for candidate in other.squares[visual_square].iter()
+                .filter(|entry| entry.last_used > since_clock) {
+                let mut entry = candidate.clone();
+                self.clock = self.clock.wrapping_add(1).max(1);
+                entry.last_used = self.clock;
+                let bucket = &mut self.squares[visual_square];
+                if let Some(existing) = bucket.iter_mut().find(|cached| cached.key == entry.key) {
+                    *existing = entry;
+                    continue;
+                }
+                if bucket.len() >= PIECE_CACHE_VARIANTS_PER_SQUARE {
+                    if let Some(victim) = bucket.iter().enumerate()
+                        .min_by_key(|(_, cached)| cached.last_used)
+                        .map(|(index, _)| index) {
+                        bucket.remove(victim);
+                    }
+                }
+                bucket.push(entry);
+            }
+        }
+    }
 }
 
 static PIECE_CLASSIFICATION_CACHE: OnceLock<Mutex<Option<PieceClassificationCache>>> = OnceLock::new();
@@ -13496,11 +13524,16 @@ fn classify_piece_signatures_rust(
     }
     let model_key = classifier_model_key(class_codes, counts, prototypes);
     let cache = PIECE_CLASSIFICATION_CACHE.get_or_init(|| Mutex::new(None));
-    let mut cache_guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let previous = cache_guard.as_ref()
-        .filter(|entry| entry.model_key == model_key)
-        .cloned();
+    // Snapshot the small bounded cache and release its mutex before the expensive
+    // per-prototype distance calculations below.
+    let previous = {
+        let cache_guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache_guard.as_ref()
+            .filter(|entry| entry.model_key == model_key)
+            .cloned()
+    };
     let mut next_cache = previous.unwrap_or_else(|| PieceClassificationCache::new(model_key));
+    let base_cache_clock = next_cache.clock;
     let mut result=vec![0.0f32;1+64+64+64*13+1];
     result[1+64+64..1+64+64+64*13].fill(f32::MAX);
     let mut conf_sum=0.0f32;
@@ -13580,7 +13613,15 @@ fn classify_piece_signatures_rust(
     }
     result[0]=conf_sum;
     result[1+64+64+64*13]=cache_hits as f32;
-    *cache_guard=Some(next_cache);
+    {
+        let mut cache_guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match cache_guard.as_mut() {
+            Some(shared) if shared.model_key == model_key => {
+                shared.merge_touched(&next_cache, base_cache_clock);
+            }
+            _ => *cache_guard = Some(next_cache),
+        }
+    }
     Some(result)
 }
 #[no_mangle]
