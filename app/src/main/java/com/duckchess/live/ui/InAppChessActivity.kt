@@ -71,7 +71,7 @@ import com.duckchess.live.overlay.BoardOverlayView
 import com.duckchess.live.overlay.FloatingHudView
 import com.duckchess.live.security.UrlSecurityValidator
 import com.duckchess.live.security.WebSessionCleaner
-import com.duckchess.live.service.LiveAnalyzerService
+import com.duckchess.live.service.LiveCaptureService
 import com.duckchess.live.service.NativeLivePipeline
 import java.io.ByteArrayInputStream
 import java.util.Locale
@@ -217,9 +217,9 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         settingsStore = SettingsStore.get(this)
 
         // Stop external overlay service if active so two HUDs/engines never overlap
-        if (LiveAnalyzerService.isRunning()) {
-            startService(Intent(this, LiveAnalyzerService::class.java).apply {
-                action = LiveAnalyzerService.ACTION_STOP
+        if (LiveCaptureService.isRunning()) {
+            startService(Intent(this, LiveCaptureService::class.java).apply {
+                action = LiveCaptureService.ACTION_STOP
             })
         }
 
