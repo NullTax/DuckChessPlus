@@ -719,8 +719,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
             }
 
             boardAcceptedAtElapsedMs = SystemClock.elapsedRealtime()
-            ChessPlusStorage.recordEvent(
-                this, "position",
+            ChessPlusStorage.recordEventDeferred(this, "position") {
                 JSONObject()
                     .put("generation", result.generation)
                     .put("frame_sequence", result.frameSequence)
@@ -729,7 +728,7 @@ class LiveAnalyzerService : Service(), SettingsListener {
                     .put("fen", result.fen)
                     .put("accepted_moves", JSONArray(result.moves))
                     .put("duckfusion_correction", isDuckFusionCorrection)
-            )
+            }
             currentFen = result.fen
             currentBoardGeneration = result.generation
             currentOrientation = if (result.orientation == "black") "black" else "white"
