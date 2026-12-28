@@ -1213,10 +1213,12 @@ pub mod live {
             STOCKFISH_ENGINE_COORDINATORS.get_or_init(|| Mutex::new(HashMap::new()))
         }
 
-        pub fn begin_stockfish_request(session_id:i64,fen:&str)->Option<u64> {
+        pub fn begin_stockfish_request(session_id:i64,fen:&str,minimum_generation:u64)->Option<u64> {
             if session_id<=0 || fen.is_empty() || fen.len()>160 {return None;}
             let mut states=stockfish_engine_coordinators().lock().ok()?;
-            let request=states.entry(session_id).or_default().begin(1,fen);
+            let state=states.entry(session_id).or_default();
+            state.next_request_generation=state.next_request_generation.max(minimum_generation);
+            let request=state.begin(1,fen);
             Some(request.request_generation)
         }
 
@@ -1248,15 +1250,15 @@ pub mod live {
             #[test]
             fn rust_request_generation_rejects_superseded_and_invalidated_searches() {
                 let session=987_654_321;
-                let first=begin_stockfish_request(session,"fen-one").unwrap();
+                let first=begin_stockfish_request(session,"fen-one",0).unwrap();
                 assert_eq!(is_current_stockfish_request(session,first),Some(true));
-                let second=begin_stockfish_request(session,"fen-two").unwrap();
+                let second=begin_stockfish_request(session,"fen-two",first).unwrap();
                 assert!(second>first);
                 assert_eq!(is_current_stockfish_request(session,first),Some(false));
                 assert_eq!(is_current_stockfish_request(session,second),Some(true));
                 invalidate_stockfish_request(session).unwrap();
                 assert_eq!(is_current_stockfish_request(session,second),Some(false));
-                let third=begin_stockfish_request(session,"fen-three").unwrap();
+                let third=begin_stockfish_request(session,"fen-three",second).unwrap();
                 assert!(third>second);
                 assert_eq!(is_current_stockfish_request(session,third),Some(true));
             }
@@ -9958,10 +9960,10 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeResetEn
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBeginEngineRequest(
-    mut env:JNIEnv<'_>,_class:JClass,session_id:jlong,fen:JString
+    mut env:JNIEnv<'_>,_class:JClass,session_id:jlong,fen:JString,minimum_generation:jlong
 )->jlong {
     let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return 0};
-    live::engine::begin_stockfish_request(session_id,&fen).unwrap_or(0) as jlong
+    live::engine::begin_stockfish_request(session_id,&fen,minimum_generation.max(0) as u64).unwrap_or(0) as jlong
 }
 
 #[no_mangle]
