@@ -337,7 +337,7 @@ class ChessPosition private constructor(
     fun isInCheck(white: Boolean = whiteToMove): Boolean {
         val kSq = kingSquare(white)
         if (kSq < 0) return false
-        RustChessCore.attackMap(rawBoard, !white)?.let { return it and (1L shl kSq) != 0L }
+        RustChessCore.attackMap(rawBoard, !white)?.let { return (it and (1L shl kSq)) != 0L }
         return isAttackedBy(kSq, !white)
     }
 
@@ -654,6 +654,7 @@ class ChessPosition private constructor(
     }
 
     fun toSan(move: Move): String {
+        RustChessCore.sanForMove(toFen(), move.uci())?.let { return it }
         val moving = rawBoard[move.from]
         if (moving == '.') return move.uci()
         val kind = moving.lowercaseChar()
