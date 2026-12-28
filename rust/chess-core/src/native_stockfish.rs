@@ -138,7 +138,10 @@ fn enqueue_reader_event(sender: &SyncSender<ReadEvent>, event: ReadEvent) -> boo
         Ok(()) => true,
         // Analysis info is replaceable telemetry. Drop new info when the bounded
         // channel is full rather than back-pressuring Stockfish's stdout pipe.
-        Err(TrySendError::Full(ReadEvent::Line(line))) if line.starts_with("info ") => true,
+        Err(TrySendError::Full(ReadEvent::Line(line))) => {
+            if line.starts_with("info ") { true }
+            else { sender.send(ReadEvent::Line(line)).is_ok() }
+        }
         // Never drop control events such as bestmove, readyok, EOF, or errors.
         Err(TrySendError::Full(event)) => sender.send(event).is_ok(),
         Err(TrySendError::Disconnected(_)) => false,
