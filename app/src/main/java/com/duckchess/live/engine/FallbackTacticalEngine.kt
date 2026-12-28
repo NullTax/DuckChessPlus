@@ -11,8 +11,7 @@ import com.duckchess.live.service.NativeLivePipeline
 import org.json.JSONObject
 
 /**
- * Pure-Kotlin tactical alpha-beta fallback (used ONLY on x86_64 emulators or devices
- * where ARM native libstockfish.so cannot execute).
+ * Rust-backed tactical alpha-beta fallback, with a Kotlin compatibility path when the native core is unavailable.
  */
 class FallbackTacticalEngine {
     private fun analyzeWithRust(pos: ChessPosition, movetimeMs: Int, multipv: Int): AnalysisSnapshot? {
