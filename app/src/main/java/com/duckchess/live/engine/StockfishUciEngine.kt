@@ -823,7 +823,6 @@ class StockfishUciEngine(private val context: Context) {
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         positionCommand: String? = null
     ): AnalysisSnapshot {
-        val legalCount = pos.legalMoves().size
         val handle = synchronized(processLock) {
             nativeProcessHandle ?: throw IOException("Native Stockfish process unavailable")
         }
@@ -834,8 +833,12 @@ class StockfishUciEngine(private val context: Context) {
         activeBackendStatus = nativeBackendLabel(profile)
         val fullStrengthLevel = SettingsStore.get(context).settings.thinkingLevel == "maximum" ||
             SettingsStore.get(context).settings.thinkingLevel == "ultra"
-        val searchPv = if (fullStrengthLevel) 1 else
+        // Maximum and Ultra always use one principal variation; generating every legal
+        // move solely to clamp an unused MultiPV setting adds avoidable work per position.
+        val searchPv = if (fullStrengthLevel) 1 else {
+            val legalCount = pos.legalMoves().size
             multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
+        }
         val safePositionCommand = positionCommand
             ?.takeIf { it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN }
             ?: "position fen ${pos.toFen()}"
