@@ -135,13 +135,18 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             .setTitle("DuckChess+ Crashed")
             .setPositiveButton("View") { _, _ ->
                 ChessPlusStorage.acknowledgeCrashReport(this, reportPath)
-                AlertDialog.Builder(this)
+                val previewDialog = AlertDialog.Builder(this)
                     .setMessage(preview)
                     .setPositiveButton("Close", null)
-                    .show()
+                    .create()
+                previewDialog.setOnDismissListener {
+                    window.decorView.post { showPendingCrashReport() }
+                }
+                previewDialog.show()
             }
             .setNegativeButton("Close") { _, _ ->
                 ChessPlusStorage.acknowledgeCrashReport(this, reportPath)
+                window.decorView.post { showPendingCrashReport() }
             }
             .setCancelable(false)
             .setOnCancelListener {
