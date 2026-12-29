@@ -15911,6 +15911,66 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
         .map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
+fn opening_preference_payload(
+    fen: &str,
+    opening_key: &str,
+    has_suggestions: bool,
+) -> Option<String> {
+    use crate::live::position::Position;
+    if fen.len() > 160 || opening_key.len() > 64 || !fen.is_ascii() || !opening_key.is_ascii() {
+        return None;
+    }
+    let position = Position::parse(fen)?;
+    let mut movement: Option<String> = None;
+    let mut brilliant = false;
+    let mut reason: Option<String> = None;
+
+    if !opening_key.is_empty() && position.fullmove <= 16 {
+        if let Some(lines) = opening_catalogue_lines(position.white_to_move, opening_key) {
+            if let Some(book_move) = preferred_opening_move(fen, lines) {
+                let (is_brilliant, guidance_reason) =
+                    classify_opening_guidance(&position, &book_move, opening_key);
+                movement = Some(book_move);
+                brilliant = is_brilliant;
+                reason = Some(guidance_reason);
+            }
+        }
+    }
+
+    if movement.is_none() && opening_key == "alien_gambit" && position.white_to_move {
+        if let Some((guided_move, is_brilliant, guidance_reason)) = alien_guidance(&position) {
+            movement = Some(guided_move);
+            brilliant = is_brilliant;
+            reason = Some(guidance_reason);
+        }
+    }
+
+    let force_single = movement.is_none() && opening_key == "alien_gambit" &&
+        keep_single_alien_arrow(&position, has_suggestions);
+
+    Some(serde_json::json!({
+        "move": movement,
+        "brilliant": brilliant,
+        "reason": reason,
+        "force_single": force_single
+    }).to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpeningPreference(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>,
+    opening_key: JString<'_>, has_suggestions: jboolean
+) -> jstring {
+    let (Some(fen), Some(opening_key)) = (
+        env.get_string(&fen).ok().map(|value| value.into()),
+        env.get_string(&opening_key).ok().map(|value| value.into())
+    ) else { return std::ptr::null_mut(); };
+    let Some(payload) = opening_preference_payload(
+        &fen, &opening_key, has_suggestions == JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
+    env.new_string(payload).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAlienGambitGuidance(
     mut env:JNIEnv<'_>,_class:JClass,fen:JString
@@ -16017,6 +16077,35 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
     }
     let Some(key)=position_key_from_board(&board,white==JNI_TRUE) else { return std::ptr::null_mut(); };
     env.new_string(key).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
+
+#[cfg(test)]
+mod opening_preference_tests {
+    use super::opening_preference_payload;
+
+    const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    #[test]
+    fn opening_preference_returns_the_native_book_move() {
+        let payload = opening_preference_payload(START, "italian", false).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["move"], "e2e4");
+        assert_eq!(value["reason"], "In opening book");
+        assert_eq!(value["force_single"], false);
+    }
+
+    #[test]
+    fn empty_opening_has_no_native_preference() {
+        let payload = opening_preference_payload(START, "", true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert!(value["move"].is_null());
+        assert_eq!(value["force_single"], false);
+    }
+
+    #[test]
+    fn invalid_fen_is_rejected_instead_of_using_a_kotlin_decision_path() {
+        assert!(opening_preference_payload("not-a-fen", "italian", true).is_none());
+    }
 }
 
 #[cfg(test)]
