@@ -124,8 +124,15 @@ pub(super) struct NativeUciInfoAccumulator {
 
 impl NativeUciInfoAccumulator {
     pub(super) fn new(fen: &str) -> Option<Self> {
+        Self::with_max_suggestions(fen, 6)
+    }
+
+    pub(super) fn with_max_suggestions(
+        fen: &str,
+        max_suggestions: usize,
+    ) -> Option<Self> {
         let position = crate::live::position::Position::parse(fen)?;
-        Some(Self::from_position(fen, position, 6))
+        Some(Self::from_position(fen, position, max_suggestions))
     }
 
     fn from_position(
@@ -1282,6 +1289,25 @@ mod native_uci_info_accumulator_tests {
         assert_eq!(value["telemetry"]["nodes"], 123);
         assert_eq!(value["telemetry"]["nodesPerSecond"], 4567);
         assert_eq!(value["isCheckmate"], false);
+    }
+
+    #[test]
+    fn native_snapshot_respects_the_requested_multipv_suggestion_count() {
+        let mut accumulator = NativeUciInfoAccumulator::with_max_suggestions(START, 2).unwrap();
+        assert!(accumulator.ingest(
+            "info depth 18 multipv 1 score cp 42 pv e2e4 e7e5"
+        ));
+        assert!(accumulator.ingest(
+            "info depth 17 multipv 2 score cp 31 pv d2d4 d7d5"
+        ));
+        assert!(accumulator.ingest(
+            "info depth 16 multipv 3 score cp 22 pv g1f3 g8f6"
+        ));
+        let payload = accumulator.snapshot_payload(None, false, false);
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["suggestions"].as_array().unwrap().len(), 2);
+        assert_eq!(value["suggestions"][0]["move"], "e2e4");
+        assert_eq!(value["suggestions"][1]["move"], "d2d4");
     }
 
     #[test]
