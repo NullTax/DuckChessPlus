@@ -4386,14 +4386,15 @@ pub mod live {
                 self.snapshot.board_size = obs.size;
                 // Orientation is already normalized against the manual selection or
                 // the previously accepted game orientation before this observation arrives.
-                self.snapshot.orientation = obs.orientation.clone();
                 self.snapshot.confidence = obs.overall_confidence;
-        
+
                 if !obs.overall_confidence.is_finite() || obs.overall_confidence < 0.78 {
                     self.snapshot.rejected_frames = self.snapshot.rejected_frames.saturating_add(1);
                     let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
                     return self.decision("LOW_CONFIDENCE", ticket.frame_sequence, Vec::new(), Vec::new(), sync, nudge);
                 }
+                // Only commit orientation after the observation clears the confidence gate.
+                self.snapshot.orientation = obs.orientation.clone();
         
                 if self.snapshot.position.is_none() {
                     // A single plausible, readable full-board observation can initialize
