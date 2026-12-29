@@ -441,6 +441,15 @@ class FloatingHudView(
         val sideLabel = if (playingWhite) "White" else "Black"
         val sideMode = if (sideSettings.playerSide == "auto") "Auto" else "Manual"
         val statusSource = (snapshot.statusMessage + " " + snapshot.engineStatus).lowercase()
+        // Keep engine implementation and thinking-level names out of the HUD.
+        // The HUD reports operational state only.
+        val engineActivityStatus = when {
+            statusSource.contains("recovering") -> "Recovering"
+            statusSource.contains("unavailable") || statusSource.contains("failed") -> "Unavailable"
+            statusSource.contains("idle") -> "Idle"
+            statusSource.contains("starting") -> "Starting"
+            else -> "Running"
+        }
         val activityLabel = when {
             snapshot.isProtectedBlackFrame && windowManager != null -> "Screen protected"
             statusSource.contains("checkmate") -> "Idling · Checkmate"
@@ -450,13 +459,7 @@ class FloatingHudView(
             !snapshot.hasProjection && !snapshot.inAppModeActive -> "Starting"
             snapshot.boardNormRect == null && !snapshot.inAppModeActive -> "Scanning for board"
             snapshot.whiteToMove != playingWhite -> "Waiting for your turn"
-            snapshot.analysis == null -> when {
-                statusSource.contains("recovering") -> "Stockfish recovering"
-                statusSource.contains("unavailable") || statusSource.contains("failed") -> "Stockfish unavailable"
-                statusSource.contains("idle") -> "Stockfish idle"
-                statusSource.contains("starting") -> "Stockfish starting"
-                else -> "Stockfish · ${snapshot.engineStatus.take(28)}"
-            }
+            snapshot.analysis == null -> engineActivityStatus
             else -> "Playing"
         }
         // The prominent top line is the activity state, not the old "… · -" placeholder.
@@ -467,7 +470,7 @@ class FloatingHudView(
             statusSource.contains("duckidler") && statusSource.contains("idle") -> "DuckIdler paused recognition and analysis"
             snapshot.boardNormRect == null && !snapshot.inAppModeActive -> "Looking for a visible chessboard"
             snapshot.whiteToMove != playingWhite -> "Watching for your move"
-            snapshot.analysis == null -> snapshot.engineStatus
+            snapshot.analysis == null -> engineActivityStatus
             else -> "$evalTxt · $bestTxt"
         }
         statusText.text = buildString {
