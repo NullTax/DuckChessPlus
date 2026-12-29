@@ -19913,3 +19913,303 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEnsureS
     }
     JNI_TRUE
 }
+
+
+// DUCKCHESS_RUST_CRASH_REPORTING_V1
+//
+// Rust panic reporting is deliberately installed from JNI_OnLoad so that no
+// Kotlin source or live-recognition call path is needed. Reports use the same
+// "crash-*.txt" naming/size contract consumed by ChessPlusStorage's existing
+// pending-report UI. Android's own fatal-signal handler is left untouched:
+// replacing it would risk losing debuggerd tombstones and ApplicationExitInfo.
+const RUST_CRASH_REPORT_MAX_BYTES: usize = 96 * 1024;
+const RUST_CRASH_REPORT_MAX_FILES: usize = 50;
+static RUST_CRASH_DIRECTORY: OnceLock<std::path::PathBuf> = OnceLock::new();
+static RUST_CRASH_REPORT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static RUST_CRASH_REPORTING_INSTALL: std::sync::Once = std::sync::Once::new();
+
+fn rust_crash_package_name() -> Option<String> {
+    let command_line = std::fs::read("/proc/self/cmdline").ok()?;
+    let end = command_line.iter().position(|byte| *byte == 0).unwrap_or(command_line.len());
+    let process = std::str::from_utf8(&command_line[..end]).ok()?;
+    let package = process.split(':').next()?;
+    if package.is_empty() || package.len() > 255 {
+        return None;
+    }
+    let valid = package.split('.').all(|part| {
+        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    });
+    valid.then(|| package.to_owned())
+}
+
+fn rust_android_user_id() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let uid = status.lines().find_map(|line| {
+        let value = line.strip_prefix("Uid:")?.split_whitespace().next()?;
+        value.parse::<u32>().ok()
+    })?;
+    Some(uid / 100_000)
+}
+
+fn resolve_rust_private_crash_directory() -> Option<std::path::PathBuf> {
+    let package = rust_crash_package_name()?;
+    let user_id = rust_android_user_id()?;
+    let mut candidates = vec![
+        std::path::PathBuf::from(format!(
+            "/data/user/{}/{}/files/Crash", user_id, package
+        )),
+        std::path::PathBuf::from(format!(
+            "/data/user_de/{}/{}/files/Crash", user_id, package
+        )),
+    ];
+    if user_id == 0 {
+        candidates.push(std::path::PathBuf::from(format!(
+            "/data/data/{}/files/Crash", package
+        )));
+    }
+
+    for directory in candidates {
+        if std::fs::create_dir_all(&directory).is_ok() && directory.is_dir() {
+            return Some(directory);
+        }
+    }
+    None
+}
+
+fn trim_rust_crash_reports(directory: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut reports: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if !name.starts_with("crash-rust-") || !name.ends_with(".txt") {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return None;
+            }
+            Some((
+                metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
+                entry.path(),
+            ))
+        })
+        .collect();
+
+    reports.sort_by(|left, right| {
+        right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1))
+    });
+    for (_, old_report) in reports.into_iter().skip(RUST_CRASH_REPORT_MAX_FILES) {
+        let _ = std::fs::remove_file(old_report);
+    }
+}
+
+fn write_rust_crash_report(
+    directory: &std::path::Path,
+    report: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+
+    std::fs::create_dir_all(directory)?;
+    let sequence = RUST_CRASH_REPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let timestamp_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let process_id = std::process::id();
+    let file_name = format!(
+        "crash-rust-{}-pid{}-{}.txt",
+        timestamp_ms, process_id, sequence
+    );
+    let target = directory.join(file_name);
+    let temporary = directory.join(format!(
+        ".crash-rust-{}-pid{}-{}.tmp",
+        timestamp_ms, process_id, sequence
+    ));
+    let bounded_report = &report[..report.len().min(RUST_CRASH_REPORT_MAX_BYTES)];
+
+    let write_result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(bounded_report)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, &target)?;
+        if let Ok(directory_file) = std::fs::File::open(directory) {
+            let _ = directory_file.sync_all();
+        }
+        Ok::<(), std::io::Error>(())
+    })();
+
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+
+    trim_rust_crash_reports(directory);
+    Ok(target)
+}
+
+fn format_rust_panic_report(info: &std::panic::PanicHookInfo<'_>) -> String {
+    use std::fmt::Write as FmtWrite;
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let current_thread = std::thread::current();
+    let thread_name = current_thread.name().unwrap_or("<unnamed>");
+    let process_name = std::fs::read("/proc/self/cmdline")
+        .ok()
+        .and_then(|bytes| {
+            let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+            String::from_utf8(bytes[..end].to_vec()).ok()
+        })
+        .unwrap_or_else(|| "<unknown>".to_owned());
+    let payload = info.payload();
+    let panic_message = payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "<non-string Rust panic payload>".to_owned());
+
+    let mut report = String::with_capacity(24 * 1024);
+    let _ = writeln!(report, "DuckChess+ Rust crash report");
+    let _ = writeln!(report, "timestamp_unix_ms={}", now_ms);
+    let _ = writeln!(report, "crash_kind=rust_panic");
+    let _ = writeln!(report, "process_id={}", std::process::id());
+    let _ = writeln!(report, "process={}", process_name);
+    let _ = writeln!(report, "thread={}", thread_name);
+    let _ = writeln!(report, "thread_id={:?}", current_thread.id());
+    let _ = writeln!(report, "panic_message={}", panic_message.chars().take(2000).collect::<String>());
+    if let Some(location) = info.location() {
+        let _ = writeln!(
+            report,
+            "source_location={}:{}:{}",
+            location.file(),
+            location.line(),
+            location.column()
+        );
+    } else {
+        let _ = writeln!(report, "source_location=<unavailable>");
+    }
+
+    let _ = writeln!(report, "\nrust_backtrace:");
+    let backtrace = std::backtrace::Backtrace::force_capture();
+    let _ = writeln!(report, "{}", backtrace);
+    report
+}
+
+fn install_rust_crash_reporting() {
+    RUST_CRASH_REPORTING_INSTALL.call_once(|| {
+        if let Some(directory) = resolve_rust_private_crash_directory() {
+            let _ = RUST_CRASH_DIRECTORY.set(directory.clone());
+            core_log("crash.rust_reporter_initialized");
+            trim_rust_crash_reports(&directory);
+        } else {
+            core_log("crash.rust_reporter_storage_unavailable");
+        }
+
+        std::panic::set_hook(Box::new(|info| {
+            let Some(directory) = RUST_CRASH_DIRECTORY.get() else {
+                return;
+            };
+            let report = format_rust_panic_report(info);
+            let _ = write_rust_crash_report(directory, report.as_bytes());
+        }));
+    });
+}
+
+/// Native library initialization installs the Rust panic reporter once per process.
+/// This function intentionally does not replace Android's SIGSEGV/SIGABRT handlers:
+/// Android retains responsibility for native tombstones and historical exit records.
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn JNI_OnLoad(
+    _vm: *mut std::ffi::c_void,
+    _reserved: *mut std::ffi::c_void,
+) -> jni::sys::jint {
+    install_rust_crash_reporting();
+    jni::sys::JNI_VERSION_1_6
+}
+
+#[cfg(test)]
+mod rust_crash_reporting_tests {
+    use super::*;
+
+    fn temporary_crash_directory(test_name: &str) -> std::path::PathBuf {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "duckchess-plus-rust-crash-{}-{}-{}",
+            test_name,
+            std::process::id(),
+            timestamp
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("test crash directory should be creatable");
+        directory
+    }
+
+    #[test]
+    fn rust_crash_report_is_atomic_and_uses_existing_report_name_contract() {
+        let directory = temporary_crash_directory("atomic");
+        let report = b"DuckChess+ Rust crash report\ncrash_kind=rust_panic\n";
+        let path = write_rust_crash_report(&directory, report)
+            .expect("Rust crash report should be written");
+
+        let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("");
+        assert!(name.starts_with("crash-rust-"));
+        assert!(name.ends_with(".txt"));
+        assert_eq!(std::fs::read(&path).expect("report should be readable"), report);
+        assert!(!directory.join(format!(".{}.tmp", name)).exists());
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn rust_crash_report_is_bounded_to_the_viewer_limit() {
+        let directory = temporary_crash_directory("bounded");
+        let report = vec![b'x'; RUST_CRASH_REPORT_MAX_BYTES + 4096];
+        let path = write_rust_crash_report(&directory, &report)
+            .expect("bounded Rust crash report should be written");
+
+        assert_eq!(
+            std::fs::metadata(&path).expect("report metadata should exist").len(),
+            RUST_CRASH_REPORT_MAX_BYTES as u64
+        );
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn rust_crash_report_retention_keeps_at_most_fifty_reports() {
+        let directory = temporary_crash_directory("retention");
+        for index in 0..(RUST_CRASH_REPORT_MAX_FILES + 7) {
+            let report = format!("DuckChess+ Rust crash report\nincident={}\n", index);
+            write_rust_crash_report(&directory, report.as_bytes())
+                .expect("retained Rust crash report should be written");
+        }
+
+        let count = std::fs::read_dir(&directory)
+            .expect("report directory should be readable")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry.file_name().to_str().is_some_and(|name| {
+                    name.starts_with("crash-rust-") && name.ends_with(".txt")
+                })
+            })
+            .count();
+        assert!(count <= RUST_CRASH_REPORT_MAX_FILES);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+}
