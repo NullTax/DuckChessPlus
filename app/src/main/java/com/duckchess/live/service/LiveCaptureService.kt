@@ -1267,7 +1267,8 @@ class LiveCaptureService : Service(), SettingsListener {
 
     fun triggerCleanSync(delayMs: Long = 0L, manualUserRequest: Boolean = false) {
         if (!alive || mediaProjection == null) return
-        if (syncPending && !manualUserRequest) return
+        // Manual and automatic requests share one in-flight slot; duplicates must not invalidate the scan.
+        if (syncPending) return
         syncPending = true
         manualSyncPending = manualUserRequest
         NativeLivePipeline.forceSync(sessionId, manualUserRequest)

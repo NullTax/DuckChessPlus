@@ -2066,6 +2066,11 @@ pub mod live {
             crate::core_log(&format!("vision.force_sync session={}", session_id));
             if let Some(s) = session(session_id) {
                 if let Ok(mut pipeline) = s.lock() {
+                    // A pending Force Sync already owns the next recognition pass. Duplicate
+                    // requests must not invalidate that in-flight capture or restart the queue.
+                    if pipeline.scheduler.force_sync {
+                        return;
+                    }
                     pipeline.scheduler.request_force_sync();
                     pipeline.state.invalidate_inflight_for_force_sync();
                     // Keep the running search: results are still checked against board generation and FEN.
@@ -4198,6 +4203,18 @@ pub mod live {
                 let mut s = LiveScheduler::default();
                 s.request_force_sync();
                 assert!(s.should_process(1, 100, true, true, true, true, false));
+            }
+
+            #[test]
+            fn duplicate_force_sync_requests_remain_one_pending_request() {
+                let mut s = LiveScheduler::default();
+                s.request_force_sync();
+                let pending_before_duplicate = s.force_sync;
+                s.request_force_sync();
+                assert!(pending_before_duplicate);
+                assert!(s.force_sync);
+                s.mark_processed(1, 100);
+                assert!(!s.force_sync);
             }
 
             #[test]
