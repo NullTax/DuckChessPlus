@@ -128,7 +128,6 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile private var latestAsyncRequest: PendingAnalysisRequest? = null
     @Volatile private var nativeRecoveryFuture: ScheduledFuture<*>? = null
     private val nativeRecoveryLock = Any()
-    @Volatile private var activeEngineMode: String? = null
     @Volatile private var activeBackendStatus: String = "Engine idle"
     @Volatile private var activeNativeEngineName: String = "Stockfish native"
     @Volatile private var activeNativeEvalFile: String = "not reported"
@@ -296,7 +295,7 @@ class StockfishUciEngine(private val context: Context) {
         RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
         lastNativeFailureDetail = null
         lastNativeLaunchFailure = null
-        activeEngineMode = null
+        RustChessCore.clearEngineSelection(nativeRecoverySessionId)
         activeBackendStatus = "DuckIdler idle"
         synchronized(cacheLock) { analysisCache.clear() }
     }
@@ -319,16 +318,18 @@ class StockfishUciEngine(private val context: Context) {
         val settings = SettingsStore.get(context).settings
         val selectedMode = NativeEngineSelectionPolicy.selectedMode(settings.engineMode)
         if (selectedMode != "full") return
-        val selectedEngineKey = selectedMode + ":" + settings.nativeEngineVersion +
-            when (settings.thinkingLevel) {
-                "maximum" -> ":maximum"
-                "ultra" -> ":ultra"
-                else -> ""
-            }
         try {
             executor.execute {
                 if (nativeProcessHandle != null || nativeRecoveryFailed()) return@execute
-                activeEngineMode = selectedEngineKey
+                val selectionChanged = RustChessCore.updateEngineSelection(
+                    nativeRecoverySessionId, settings.engineMode,
+                    settings.nativeEngineVersion, settings.thinkingLevel
+                )
+                if (selectionChanged == null) {
+                    activeBackendStatus = "Rust engine selection coordinator unavailable"
+                    Log.e("DuckChessEngine", "native_warmup_rejected reason=rust_selection_state_unavailable")
+                    return@execute
+                }
                 if (ensureNativeStartedOnce(settings.nativeEngineVersion)) {
                     activeBackendStatus = "Stockfish 19 Native · Ready"
                     Log.i("DuckChessEngine", "native_warmup_ready version=${settings.nativeEngineVersion}")
@@ -445,15 +446,12 @@ class StockfishUciEngine(private val context: Context) {
         // The selected Lite/Full backend is honored in every thinking level. Maximum and Ultra
         // keep full-strength continuous search settings without replacing the selected backend.
         val selectedMode = NativeEngineSelectionPolicy.selectedMode(currentSettings.engineMode)
-        val selectedEngineKey = selectedMode + ":" + currentSettings.nativeEngineVersion +
-            when (thinkingLevel) {
-                "maximum" -> ":maximum"
-                "ultra" -> ":ultra"
-                else -> ""
-            }
         wasmEngine.setPreferFullEngine(selectedMode == "full")
-        if (selectedEngineKey != activeEngineMode) {
-            activeEngineMode = selectedEngineKey
+        val selectionChanged = RustChessCore.updateEngineSelection(
+            nativeRecoverySessionId, currentSettings.engineMode,
+            currentSettings.nativeEngineVersion, thinkingLevel
+        ) ?: throw IllegalStateException("Rust engine selection coordinator is unavailable")
+        if (selectionChanged) {
             clearNativeFailureState()
             destroyProcess()
             wasmEngine.destroy()
