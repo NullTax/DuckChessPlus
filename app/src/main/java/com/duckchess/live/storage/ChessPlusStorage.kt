@@ -33,7 +33,7 @@ object ChessPlusStorage {
     private const val SETTINGS_FILE = "settings.json"
     private const val MAX_SETTINGS_BYTES = 64 * 1024
     private const val MAX_LOG_BYTES_PER_FILE = 1_048_576L
-    private const val MAX_CRASH_FILES = 10
+    private const val MAX_CRASH_FILES = 50
     private const val MAX_CRASH_REPORT_BYTES = 96 * 1024
     private const val MAX_BREADCRUMBS = 16
 
@@ -154,7 +154,7 @@ object ChessPlusStorage {
                 }
                 val prefs = context.getSharedPreferences("chess_plus_crash_reports", Context.MODE_PRIVATE)
                 val lastHandled = prefs.getLong("last_exit_timestamp", 0L)
-                val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 8)
+                val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 64)
                 var newestHandled = lastHandled
                 exits.filter { it.timestamp > lastHandled }
                     .filter {
