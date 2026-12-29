@@ -560,25 +560,6 @@ fn terminate_entry(entry: &Arc<Mutex<NativeProcess>>) {
 
 
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeParseUciInfo(
-    mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>, line: JString<'_>
-) -> jstring {
-    let (Some(fen), Some(line)) = (
-        read_java_string(&mut env, &fen), read_java_string(&mut env, &line)
-    ) else { return std::ptr::null_mut(); };
-    let Some(parsed) = parse_uci_info_json(&fen, &line) else { return std::ptr::null_mut(); };
-    return_java_string(&mut env, &parsed)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeUciLineReportsMateZero(
-    mut env: JNIEnv<'_>, _class: JClass<'_>, line: JString<'_>
-) -> jboolean {
-    let Some(line) = read_java_string(&mut env, &line) else { return JNI_FALSE; };
-    if uci_line_reports_mate_zero(&line) { JNI_TRUE } else { JNI_FALSE }
-}
-
-#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeStart(
     mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, path: JString<'_>,
     hash_key: JString<'_>, threads: jint, hash_mb: jint
