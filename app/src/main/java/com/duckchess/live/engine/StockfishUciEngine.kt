@@ -501,10 +501,10 @@ class StockfishUciEngine(private val context: Context) {
         // A native crash is recoverable: retry after a bounded cooldown instead of
         // permanently pinning this engine selection to Lite until the user changes settings.
         val recoveryNowMs = SystemClock.elapsedRealtime()
-        val recoveryState = RustChessCore.nativeEngineRecoveryState(nativeRecoverySessionId)
-        val nativeFailed = recoveryState == null ||
+        var recoveryState = RustChessCore.nativeEngineRecoveryState(nativeRecoverySessionId)
+        var nativeFailed = recoveryState == null ||
             (recoveryState.failureCount > 0 && !recoveryState.retryDue(recoveryNowMs))
-        val nativeFailureStreak = recoveryState?.failureCount ?: 1
+        var nativeFailureStreak = recoveryState?.failureCount ?: 1
         // Never let a cached Lite result short-circuit a scheduled native Full recovery.
         if (!continuous && !(selectedMode == "full" &&
                 (nativeFailed || nativeFailureStreak > 0)
@@ -554,6 +554,14 @@ class StockfishUciEngine(private val context: Context) {
         } else if (selectedMode == "full" && !nativeFailed) {
             markNativeUnavailable("native Full process could not be started")
         }
+
+        // Refresh after startup/search attempts because a failure may have just been recorded
+        // by Rust during this request. Rust remains the source of truth for the recovery state.
+        recoveryState = RustChessCore.nativeEngineRecoveryState(nativeRecoverySessionId)
+        nativeFailed = recoveryState == null ||
+            (recoveryState.failureCount > 0 &&
+                !recoveryState.retryDue(SystemClock.elapsedRealtime()))
+        nativeFailureStreak = recoveryState?.failureCount ?: 1
 
         // During native Full recovery, use Lite for analysis and keep a scheduled retry
         // for the newest trusted position instead of waiting for another player move.
