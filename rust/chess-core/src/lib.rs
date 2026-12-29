@@ -25,6 +25,146 @@ fn core_log(event: &str) {
 }
 
 
+const NATIVE_ANALYSIS_CACHE_CAPACITY: usize = 64;
+
+#[derive(Default)]
+struct NativeAnalysisCache {
+    entries: HashMap<String, String>,
+    lru: VecDeque<String>,
+}
+
+static NATIVE_ANALYSIS_CACHES: OnceLock<Mutex<HashMap<i64, NativeAnalysisCache>>> = OnceLock::new();
+
+fn native_analysis_caches() -> &'static Mutex<HashMap<i64, NativeAnalysisCache>> {
+    NATIVE_ANALYSIS_CACHES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn native_analysis_cache_key(
+    fen: &str,
+    movetime_ms: i32,
+    multipv: i32,
+    elo: i32,
+    thinking_level: &str,
+    position_command: &str,
+) -> Option<String> {
+    if fen.is_empty() || fen.len() > 160 || !fen.is_ascii() ||
+        !(50..=120_000).contains(&movetime_ms) || !(1..=6).contains(&multipv) ||
+        thinking_level.is_empty() || thinking_level.len() > 16 || !thinking_level.is_ascii() ||
+        position_command.len() > 8_192 || !position_command.starts_with("position fen ") ||
+        !position_command.is_ascii() || position_command.bytes().any(|byte| !(0x20..=0x7e).contains(&byte)) {
+        return None;
+    }
+    serde_json::to_string(&(
+        fen, movetime_ms, multipv, elo, thinking_level, position_command
+    )).ok()
+}
+
+fn get_native_engine_analysis_cache(
+    session_id: i64,
+    fen: &str,
+    movetime_ms: i32,
+    multipv: i32,
+    elo: i32,
+    thinking_level: &str,
+    position_command: &str,
+) -> Option<String> {
+    if session_id <= 0 { return None; }
+    let key = native_analysis_cache_key(
+        fen, movetime_ms, multipv, elo, thinking_level, position_command
+    )?;
+    let mut caches = native_analysis_caches().lock().ok()?;
+    let cache = caches.get_mut(&session_id)?;
+    let payload = cache.entries.get(&key)?.clone();
+    cache.lru.retain(|existing| existing != &key);
+    cache.lru.push_back(key);
+    Some(payload)
+}
+
+fn put_native_engine_analysis_cache(
+    session_id: i64,
+    fen: &str,
+    movetime_ms: i32,
+    multipv: i32,
+    elo: i32,
+    thinking_level: &str,
+    position_command: &str,
+    payload: &str,
+) -> bool {
+    if session_id <= 0 || payload.is_empty() || payload.len() > 65_536 { return false; }
+    let Some(key) = native_analysis_cache_key(
+        fen, movetime_ms, multipv, elo, thinking_level, position_command
+    ) else { return false; };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else { return false; };
+    if value.get("fen").and_then(serde_json::Value::as_str) != Some(fen) ||
+        value.get("bestMove").and_then(serde_json::Value::as_str).is_none() ||
+        value.get("final").and_then(serde_json::Value::as_bool) != Some(true) {
+        return false;
+    }
+    let Some(position) = crate::live::position::Position::parse(fen) else { return false; };
+    let Some(best_move) = value.get("bestMove").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    if position.apply_uci(best_move).is_none() { return false; }
+
+    let Ok(mut caches) = native_analysis_caches().lock() else { return false; };
+    let cache = caches.entry(session_id).or_default();
+    cache.entries.insert(key.clone(), payload.to_owned());
+    cache.lru.retain(|existing| existing != &key);
+    cache.lru.push_back(key);
+    while cache.entries.len() > NATIVE_ANALYSIS_CACHE_CAPACITY {
+        let Some(oldest) = cache.lru.pop_front() else { break; };
+        cache.entries.remove(&oldest);
+    }
+    true
+}
+
+fn clear_native_engine_analysis_cache(session_id: i64) -> bool {
+    if session_id <= 0 { return false; }
+    let Ok(mut caches) = native_analysis_caches().lock() else { return false; };
+    caches.remove(&session_id);
+    true
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeGetEngineAnalysisCache(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, fen: JString<'_>,
+    movetime_ms: jint, multipv: jint, elo: jint, thinking_level: JString<'_>,
+    position_command: JString<'_>,
+) -> jstring {
+    if session_id <= 0 { return std::ptr::null_mut(); }
+    let fen: String = match env.get_string(&fen) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let thinking_level: String = match env.get_string(&thinking_level) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let position_command: String = match env.get_string(&position_command) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let Some(payload) = get_native_engine_analysis_cache(
+        session_id, &fen, movetime_ms, multipv, elo, &thinking_level, &position_command
+    ) else { return std::ptr::null_mut(); };
+    env.new_string(payload).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePutEngineAnalysisCache(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, fen: JString<'_>,
+    movetime_ms: jint, multipv: jint, elo: jint, thinking_level: JString<'_>,
+    position_command: JString<'_>, payload: JString<'_>,
+) -> jboolean {
+    if session_id <= 0 { return JNI_FALSE; }
+    let fen: String = match env.get_string(&fen) { Ok(value) => value.into(), Err(_) => return JNI_FALSE };
+    let thinking_level: String = match env.get_string(&thinking_level) { Ok(value) => value.into(), Err(_) => return JNI_FALSE };
+    let position_command: String = match env.get_string(&position_command) { Ok(value) => value.into(), Err(_) => return JNI_FALSE };
+    let payload: String = match env.get_string(&payload) { Ok(value) => value.into(), Err(_) => return JNI_FALSE };
+    if put_native_engine_analysis_cache(
+        session_id, &fen, movetime_ms, multipv, elo,
+        &thinking_level, &position_command, &payload
+    ) { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClearEngineAnalysisCache(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+) -> jboolean {
+    if clear_native_engine_analysis_cache(session_id) { JNI_TRUE } else { JNI_FALSE }
+}
+
 mod native_stockfish {
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
@@ -13965,6 +14105,84 @@ mod engine_selection_state_tests {
         assert_eq!(states.get(&7).map(String::as_str), Some("full:pr:ultra"));
         assert_eq!(states.get(&8).map(String::as_str), Some("lite:stable"));
         assert_eq!(update_native_engine_selection_state(&mut states, 0, "full", "stable", "maximum"), None);
+    }
+}
+
+#[cfg(test)]
+mod native_engine_analysis_cache_tests {
+    use super::*;
+
+    fn test_fen(halfmove: usize) -> String {
+        format!("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - {halfmove} 1")
+    }
+
+    fn cache_put(session: i64, fen: &str, move_time: i32, payload: &str) -> bool {
+        let command = format!("position fen {fen}");
+        put_native_engine_analysis_cache(
+            session, fen, move_time, 1, -1, "balanced", &command, payload
+        )
+    }
+
+    fn cache_get(session: i64, fen: &str, move_time: i32) -> Option<String> {
+        let command = format!("position fen {fen}");
+        get_native_engine_analysis_cache(
+            session, fen, move_time, 1, -1, "balanced", &command
+        )
+    }
+
+    fn snapshot(fen: &str, movement: &str) -> String {
+        serde_json::json!({
+            "fen": fen, "bestMove": movement, "bestSan": "e4",
+            "evaluation": {"type":"CP","value":20,"whiteExpectedScore":0.52},
+            "depth": 20, "suggestions": [], "isCheckmate": false,
+            "telemetry": null, "final": true
+        }).to_string()
+    }
+
+    #[test]
+    fn cache_is_scoped_by_session_and_complete_search_key() {
+        let first = test_fen(0);
+        let second = test_fen(1);
+        assert!(cache_put(81, &first, 500, &snapshot(&first, "e2e4")));
+        assert!(cache_put(82, &first, 500, &snapshot(&first, "d2d4")));
+        assert!(cache_get(81, &first, 500).is_some());
+        assert!(cache_get(82, &first, 500).is_some());
+        assert!(cache_get(81, &second, 500).is_none());
+        assert!(cache_get(81, &first, 501).is_none());
+        assert!(clear_native_engine_analysis_cache(81));
+        assert!(cache_get(81, &first, 500).is_none());
+        assert!(cache_get(82, &first, 500).is_some());
+    }
+
+    #[test]
+    fn cache_rejects_mismatched_or_non_final_snapshots_and_illegal_best_moves() {
+        let fen = test_fen(0);
+        let other = test_fen(1);
+        assert!(!cache_put(83, &fen, 500, &snapshot(&other, "e2e4")));
+        let mut unfinished: serde_json::Value = serde_json::from_str(&snapshot(&fen, "e2e4")).unwrap();
+        unfinished["final"] = serde_json::Value::Bool(false);
+        assert!(!cache_put(83, &fen, 500, &unfinished.to_string()));
+        assert!(!cache_put(83, &fen, 500, &snapshot(&fen, "e2e5")));
+    }
+
+    #[test]
+    fn cache_uses_lru_eviction_at_the_existing_sixty_four_entry_limit() {
+        let _ = clear_native_engine_analysis_cache(84);
+        let fens = (0..=NATIVE_ANALYSIS_CACHE_CAPACITY)
+            .map(test_fen)
+            .collect::<Vec<_>>();
+        for fen in fens.iter().take(NATIVE_ANALYSIS_CACHE_CAPACITY) {
+            assert!(cache_put(84, fen, 500, &snapshot(fen, "e2e4")));
+        }
+        assert!(cache_get(84, &fens[0], 500).is_some());
+        assert!(cache_put(
+            84, &fens[NATIVE_ANALYSIS_CACHE_CAPACITY], 500,
+            &snapshot(&fens[NATIVE_ANALYSIS_CACHE_CAPACITY], "e2e4")
+        ));
+        assert!(cache_get(84, &fens[0], 500).is_some());
+        assert!(cache_get(84, &fens[1], 500).is_none());
+        assert!(cache_get(84, &fens[NATIVE_ANALYSIS_CACHE_CAPACITY], 500).is_some());
+        let _ = clear_native_engine_analysis_cache(84);
     }
 }
 
