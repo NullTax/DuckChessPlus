@@ -78,23 +78,10 @@ object OpeningBook {
             .toMap()
     }
 
-    private fun rustPreferredMove(pos: ChessPosition, openingKey: String): String? {
-        if (!RustChessCore.isNativeAvailable) return null
-        val encoded = RustChessCore.openingLines(pos.whiteToMove, openingKey) ?: return null
-        return RustChessCore.preferredOpeningMove(pos.toFen(), encoded)
-    }
-
     fun preferredOpeningMoves(pos: ChessPosition, openingKey: String): List<String> {
         if (openingKey.isEmpty() || pos.fullmoveNumber > 16) return emptyList()
-        val uci = rustPreferredMove(pos, openingKey)
-        if (uci != null && pos.parseUciMove(uci) != null) {
-            return listOf(uci)
-        }
-        if (openingKey == "alien_gambit" && pos.whiteToMove) {
-            val dyn = findDynamicAlienGambitMove(pos)
-            if (dyn != null) return listOf(dyn.uci)
-        }
-        return emptyList()
+        return RustChessCore.openingPreference(pos.toFen(), openingKey, false)
+            ?.move?.let(::listOf).orEmpty()
     }
 
     fun applyOpeningPreference(
@@ -103,98 +90,31 @@ object OpeningBook {
         openingKey: String
     ): List<MoveSuggestion> {
         if (openingKey.isEmpty()) return suggestions
+        val preference = RustChessCore.openingPreference(
+            pos.toFen(), openingKey, suggestions.isNotEmpty()
+        ) ?: return suggestions
 
-        val byMove = suggestions.associateBy { it.move }
-        val fallbackEval = suggestions.firstOrNull()?.evaluation
-
-        // 1. Exact single-arrow book guidance (up to Move 16)
-        if (pos.fullmoveNumber <= 16) {
-            val uci = rustPreferredMove(pos, openingKey)
-            if (uci != null) {
-                val move = pos.parseUciMove(uci)
-                if (move != null) {
-                    val existing = byMove[uci]
-                    val san = existing?.san ?: pos.toSan(move)
-                    val (cat, reason) = classifyBookGuidance(pos.toFen(), uci, openingKey)
-                    return listOf(
-                        MoveSuggestion(
-                            move = uci,
-                            san = san,
-                            category = cat,
-                            evaluation = existing?.evaluation ?: fallbackEval,
-                            depth = existing?.depth ?: 0,
-                            lossCp = existing?.lossCp ?: 0,
-                            reason = reason
-                        )
-                    )
-                }
-            }
-        }
-
-        // 2. Mandatory Alien Gambit Knight-Sacrifice Guide when opponent deviates off-book
-        if (openingKey == "alien_gambit" && pos.whiteToMove) {
-            val dyn = findDynamicAlienGambitMove(pos)
-            if (dyn != null) {
-                val move = pos.parseUciMove(dyn.uci)
-                if (move != null) {
-                    val existing = byMove[dyn.uci]
-                    val san = existing?.san ?: pos.toSan(move)
-                    return listOf(
-                        MoveSuggestion(
-                            move = dyn.uci,
-                            san = san,
-                            category = dyn.category,
-                            evaluation = existing?.evaluation ?: fallbackEval,
-                            depth = existing?.depth ?: 0,
-                            lossCp = existing?.lossCp ?: 0,
-                            reason = dyn.reason
-                        )
-                    )
-                }
-            }
-            // Rust owns the early post-sacrifice single-arrow policy.
-            if (RustChessCore.shouldKeepAlienSingleArrow(pos.toFen(), suggestions.isNotEmpty())) {
-                return listOf(suggestions.first())
-            }
-        }
-
-        return suggestions
-    }
-
-    private data class AlienGuidedMove(
-        val uci: String,
-        val category: MoveCategory,
-        val reason: String
-    )
-
-    private fun classifyBookGuidance(
-        fen: String,
-        uci: String,
-        openingKey: String
-    ): Pair<MoveCategory, String> {
-        val guidance = RustChessCore.classifyOpeningGuidance(fen, uci, openingKey)
-        return if (guidance == null) {
-            MoveCategory.BEST to "In opening book"
-        } else {
-            (if (guidance.brilliant) MoveCategory.BRILLIANT else MoveCategory.BEST) to guidance.reason
-        }
-    }
-
-    /**
-     * Off-book dynamic Alien Gambit guide:
-     * - Hunts and forces a mandatory White Knight sacrifice on f7 (or e6/d6+) regardless of Black's defense.
-     * - Never blunders the Knight for free to Qd8/Qa5 on g5 before reaching f7 (opens Bc1 or blocks first).
-     * - Always returns a single authoritative guiding move.
-     */
-    private fun findDynamicAlienGambitMove(pos: ChessPosition): AlienGuidedMove? {
-        if (!RustChessCore.isNativeAvailable) return null
-        return RustChessCore.alienGambitGuidance(pos.toFen())?.let {
-            AlienGuidedMove(
-                it.uci,
-                if (it.brilliant) MoveCategory.BRILLIANT else MoveCategory.BEST,
-                it.reason
+        val guidedMove = preference.move
+        if (guidedMove != null) {
+            val move = pos.parseUciMove(guidedMove) ?: return suggestions
+            val existing = suggestions.firstOrNull { it.move == guidedMove }
+            return listOf(
+                MoveSuggestion(
+                    move = guidedMove,
+                    san = existing?.san ?: pos.toSan(move),
+                    category = if (preference.brilliant) MoveCategory.BRILLIANT else MoveCategory.BEST,
+                    evaluation = existing?.evaluation ?: suggestions.firstOrNull()?.evaluation,
+                    depth = existing?.depth ?: 0,
+                    lossCp = existing?.lossCp ?: 0,
+                    reason = preference.reason
+                )
             )
         }
+
+        if (preference.forceSingle && suggestions.isNotEmpty()) {
+            return listOf(suggestions.first())
+        }
+        return suggestions
     }
 
     internal fun allWhiteLines(): Map<String, List<List<String>>> = nativeLines(true, WHITE_OPENINGS)
