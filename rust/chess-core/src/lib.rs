@@ -219,6 +219,9 @@ struct NativeProcess {
     closing: Arc<std::sync::atomic::AtomicBool>,
     configured_elo: Option<i32>,
     configured_multipv: i32,
+    configured_threads: i32,
+    configured_hash_mb: i32,
+    applied_hash_key: Option<String>,
 }
 
 static PROCESSES: OnceLock<Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>>> = OnceLock::new();
@@ -532,7 +535,9 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         search_lock: Arc::new(Mutex::new(())),
         closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        configured_elo: Some(-1), configured_multipv: 1
+        configured_elo: Some(-1), configured_multipv: 1,
+        configured_threads: threads, configured_hash_mb: hash_mb,
+        applied_hash_key: None,
     }));
     let receiver = match entry.lock() {
         Ok(process) => process.receiver.clone(),
@@ -647,6 +652,91 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     if process.stdin.write_all(command.as_bytes()).is_err() ||
         process.stdin.write_all(b"\n").is_err() || process.stdin.flush().is_err() { return JNI_FALSE; }
     JNI_TRUE
+}
+
+fn should_apply_native_hash_update(
+    current_hash_mb: i32,
+    requested_hash_mb: i32,
+    key_changed: bool,
+    allow_shrink: bool,
+) -> bool {
+    (key_changed || (requested_hash_mb < current_hash_mb && allow_shrink))
+        && requested_hash_mb != current_hash_mb
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeApplyResourceProfile(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    threads: jint, hash_mb: jint, hash_key: JString<'_>, allow_hash_shrink: jboolean,
+) -> jintArray {
+    if handle <= 0 || !(1..=16).contains(&threads) || !(16..=1_024).contains(&hash_mb) {
+        return std::ptr::null_mut();
+    }
+    let hash_key: String = match env.get_string(&hash_key) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if hash_key.is_empty() || hash_key.len() > 128 || !hash_key.is_ascii() {
+        return std::ptr::null_mut();
+    }
+    let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
+    let Some(entry) = entry else { return std::ptr::null_mut(); };
+    let values = {
+        let Ok(mut process) = entry.lock() else { return std::ptr::null_mut(); };
+        if process.closing.load(Ordering::Acquire) ||
+            !matches!(process.child.try_wait(), Ok(None)) {
+            return std::ptr::null_mut();
+        }
+        if process.configured_threads != threads {
+            let command = format!("setoption name Threads value {threads}");
+            if process.stdin.write_all(command.as_bytes()).is_err() ||
+                process.stdin.write_all(b"\n").is_err() ||
+                process.stdin.flush().is_err() {
+                return std::ptr::null_mut();
+            }
+            process.configured_threads = threads;
+            core_log(&format!("stockfish.profile.threads handle={} threads={}", handle, threads));
+        }
+        let key_changed = process.applied_hash_key.as_deref() != Some(hash_key.as_str());
+        let allow_shrink = allow_hash_shrink == JNI_TRUE;
+        if should_apply_native_hash_update(
+            process.configured_hash_mb, hash_mb, key_changed, allow_shrink
+        ) {
+            let command = format!("setoption name Hash value {hash_mb}");
+            if process.stdin.write_all(command.as_bytes()).is_err() ||
+                process.stdin.write_all(b"\n").is_err() ||
+                process.stdin.flush().is_err() {
+                return std::ptr::null_mut();
+            }
+            process.configured_hash_mb = hash_mb;
+            core_log(&format!("stockfish.profile.hash handle={} hash_mb={}", handle, hash_mb));
+        }
+        process.applied_hash_key = Some(hash_key);
+        [process.configured_threads, process.configured_hash_mb]
+    };
+    let output = match env.new_int_array(2) { Ok(array) => array, Err(_) => return std::ptr::null_mut() };
+    if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeGetResourceProfile(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+) -> jintArray {
+    if handle <= 0 { return std::ptr::null_mut(); }
+    let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
+    let Some(entry) = entry else { return std::ptr::null_mut(); };
+    let values = {
+        let Ok(process) = entry.lock() else { return std::ptr::null_mut(); };
+        if process.closing.load(Ordering::Acquire) ||
+            !matches!(process.child.try_wait(), Ok(None)) {
+            return std::ptr::null_mut();
+        }
+        [process.configured_threads, process.configured_hash_mb]
+    };
+    let output = match env.new_int_array(2) { Ok(array) => array, Err(_) => return std::ptr::null_mut() };
+    if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
 }
 
 #[no_mangle]
@@ -971,6 +1061,15 @@ mod uci_option_cache_tests {
     fn changed_elo_or_multipv_requires_readiness_synchronization() {
         assert!(uci_options_changed(Some(-1), 1, 1800, 1));
         assert!(uci_options_changed(Some(-1), 1, -1, 3));
+    }
+
+    #[test]
+    fn native_hash_policy_matches_settings_key_and_low_memory_shrink_rules() {
+        assert!(!super::should_apply_native_hash_update(512, 512, true, true));
+        assert!(!super::should_apply_native_hash_update(512, 256, false, false));
+        assert!(super::should_apply_native_hash_update(512, 256, false, true));
+        assert!(super::should_apply_native_hash_update(512, 768, true, false));
+        assert!(!super::should_apply_native_hash_update(512, 768, false, true));
     }
 
     #[test]
