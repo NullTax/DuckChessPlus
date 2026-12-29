@@ -5337,7 +5337,6 @@ pub mod live {
             sequence: u64,
             last_used_sequence: u64,
             hit_count: u32,
-            last_verified_sequence: u64,
         }
 
         struct SquareRecognitionCache {
@@ -5379,7 +5378,6 @@ pub mod live {
                     vision_performance().square_cache_exact_checks.fetch_add(1, Ordering::Relaxed);
                     if entry.pixels.as_slice() == image.data.as_slice() {
                         entry.last_used_sequence = entry.last_used_sequence.max(sequence);
-                        entry.last_verified_sequence = sequence;
                         entry.hit_count = entry.hit_count.saturating_add(1);
                         return Some(entry.result);
                     }
@@ -5472,7 +5470,6 @@ pub mod live {
                         sequence,
                         last_used_sequence: sequence,
                         hit_count: 0,
-                        last_verified_sequence: sequence,
                     });
                     self.bytes += needed;
                 }
@@ -5505,16 +5502,6 @@ pub mod live {
                 removed
             }
 
-            /// Reports the current number of variants without exposing cache storage.
-            fn variant_count(&self) -> usize {
-                self.entries.iter().map(Vec::len).sum()
-            }
-
-            /// Returns the number of cached bytes, maintained during insertion and
-            /// recomputed after maintenance to guard against accounting drift.
-            fn byte_count(&self) -> usize {
-                self.bytes
-            }
         }
 
         fn sampled_visual_fingerprint(image: &Image) -> u64 {
@@ -5661,7 +5648,7 @@ pub mod live {
         pub(super) fn cache_diagnostics() -> String {
             let perf = vision_performance();
             format!(
-                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} boardCacheBypass={} pieceCacheBypass={} overlayMaskBypass={} workspaceBypass={} frameBufferBypass={} captureBufferBypass={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={} vCacheVariants={} vCacheCapacityKB={}",
+                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} boardCacheBypass={} pieceCacheBypass={} overlayMaskBypass={} workspaceBypass={} frameBufferBypass={} captureBufferBypass={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
                 perf.board_track_hits.load(Ordering::Relaxed),
                 perf.board_track_full_searches.load(Ordering::Relaxed),
                 perf.square_cache_hits.load(Ordering::Relaxed),
@@ -5690,12 +5677,7 @@ pub mod live {
                 perf.apr_candidates.load(Ordering::Relaxed),
                 perf.apr_accepted.load(Ordering::Relaxed),
                 perf.apr_fallbacks.load(Ordering::Relaxed),
-                perf.last_apr_us.load(Ordering::Relaxed),
-                // Global diagnostics are supplemented by per-workspace cache values
-                // in the frame result; these global fields remain zero when no
-                // workspace snapshot is available.
-                0usize,
-                SQUARE_CACHE_MAX_BYTES / 1024
+                perf.last_apr_us.load(Ordering::Relaxed)
             )
         }
         
