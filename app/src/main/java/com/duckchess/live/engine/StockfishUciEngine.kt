@@ -11,7 +11,6 @@ import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.model.AnalysisSnapshot
-import com.duckchess.live.model.EngineLine
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.EvalType
 import com.duckchess.live.model.MoveSuggestion
@@ -27,7 +26,6 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.min
 
 internal object WasmEngineStopPolicy {
     const val ACK_TIMEOUT_MS = 2_500L
@@ -1013,6 +1011,7 @@ class StockfishUciEngine(private val context: Context) {
                 ?: "position fen ${pos.toFen()}"
             wasmEngine.sendCommand(safePositionCommand)
         val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
+        val searchStartedAtMs = SystemClock.elapsedRealtime()
         wasmSearchActive = true
         var sentStop = false
         var stopRequestedAtMs = 0L
@@ -1098,15 +1097,14 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
 
-            if (!gotBestMove) {
-                throw IOException("WASM Stockfish ended search before a clean bestmove")
-            }
-
             val snapshotPayload = RustChessCore.finishWasmUciAccumulator(
                 nativeRecoverySessionId, reqGen, bestMove, noLegalBestMove
             ) ?: throw IOException("Rust WASM UCI accumulator did not return a final snapshot")
             wasmAccumulatorStarted = false
             val snapshot = decodeNativeAnalysisSnapshot(pos, snapshotPayload)
+            if (!gotBestMove && (snapshot.bestMove == null || continuous)) {
+                throw IOException("WASM Stockfish ended search before a clean bestmove")
+            }
             if (!sentStop && gotBestMove && isCurrentRequest(reqGen) && snapshot.bestMove != null) {
                 putCachedAnalysis(cacheKey, snapshot)
             }
@@ -1216,57 +1214,7 @@ class StockfishUciEngine(private val context: Context) {
         )
     }
 
-        private fun buildSnapshotFromPvMap(
-        pos: ChessPosition,
-        pvMap: Map<Int, EngineLine>,
-        bestMove: String?,
-        multipv: Int
-    ): AnalysisSnapshot {
-        val ordered = pvMap.entries.sortedBy { it.key }.map { it.value }
-        val suggestions = NativeLivePipeline.classifyEngineLines(
-            pos.toFen(), ordered, multipv.coerceIn(1, MAX_MULTIPV)
-        ).orEmpty()
-        val top = ordered.firstOrNull()
-        val validatedBestMoveObj = bestMove?.let { pos.parseUciMove(it) }
-            ?: top?.move?.let { pos.parseUciMove(it) }
-        val chosenBest = validatedBestMoveObj?.uci()
-        val chosenSan = validatedBestMoveObj?.let { pos.toSan(it) }
-        return AnalysisSnapshot(
-            fen = pos.toFen(),
-            bestMove = chosenBest,
-            bestSan = chosenSan,
-            evaluation = top?.evaluation,
-            depth = top?.depth ?: 0,
-            suggestions = suggestions,
-            telemetry = top?.telemetry
-        )
-    }
-
-    private fun parseInfoLine(pos: ChessPosition, line: String): EngineLine? {
-        if (line.length > MAX_UCI_LINE_LEN) return null
-        // Rust is the sole UCI parser and validates the complete principal variation.
-        val native = NativeLivePipeline.parseUciInfo(pos.toFen(), line) ?: return null
-        val nativeMove = pos.parseUciMove(native.move) ?: return null
-        val evalType = when (native.scoreType) {
-            "MATE" -> EvalType.MATE
-            "CP" -> EvalType.CP
-            else -> null
-        }
-        val evaluation = if (evalType != null && native.scoreValue != null) {
-            EvalScore(evalType, native.scoreValue, native.whiteExpectedScore)
-        } else null
-        return EngineLine(
-            rank = native.rank,
-            move = nativeMove.uci(),
-            san = pos.toSan(nativeMove),
-            evaluation = evaluation,
-            depth = native.depth,
-            pv = native.pv,
-            telemetry = native.telemetry
-        )
-    }
-
-    fun destroyProcess(expectedHandle: Long? = null) {
+        fun destroyProcess(expectedHandle: Long? = null) {
         val handle = synchronized(processLock) {
             val current = nativeProcessHandle
             if (expectedHandle != null && current != expectedHandle) return
@@ -1291,10 +1239,8 @@ class StockfishUciEngine(private val context: Context) {
         private val NEXT_NATIVE_RECOVERY_SESSION_ID = AtomicLong(1L)
         private const val ENGINE_WORKER_THREAD_NAME = "duckchess-stockfish"
         private const val CONTINUOUS_IDLE_TIMEOUT_MS = 120_000L
-        private const val LIVE_UPDATE_INTERVAL_MS = 40L
-        private const val MAX_CACHE_ENTRIES = 64
+                private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 8_192
-        private const val MAX_UCI_LINE_LEN = 4096
-        private const val MAX_MULTIPV = 6
+                private const val MAX_MULTIPV = 6
     }
 }
