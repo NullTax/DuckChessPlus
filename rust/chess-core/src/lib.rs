@@ -317,6 +317,10 @@ fn parse_uci_info_json(fen: &str, line: &str) -> Option<String> {
     }).to_string())
 }
 
+fn clamp_stockfish_multipv(requested: i32, legal_move_count: usize) -> i32 {
+    requested.clamp(1, 6).min(legal_move_count.clamp(1, 6) as i32)
+}
+
 fn uci_options_changed(
     configured_elo: Option<i32>, configured_multipv: i32,
     desired_elo: i32, desired_multipv: i32
@@ -696,10 +700,14 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     };
     if !position_command.starts_with("position fen ") || position_command.len() > MAX_UCI_COMMAND_BYTES ||
         !position_command.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) ||
-        fen.len() > 160 || !fen.is_ascii() ||
-        crate::live::position::Position::parse(&fen).is_none() {
+        fen.len() > 160 || !fen.is_ascii() {
         return return_java_string(&mut env, "\0ERROR:Unsafe UCI position command or invalid FEN");
     }
+    let search_position = match crate::live::position::Position::parse(&fen) {
+        Some(position) => position,
+        None => return return_java_string(&mut env, "\0ERROR:Invalid Stockfish search FEN"),
+    };
+    let legal_move_count = search_position.legal_uci().len();
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return return_java_string(&mut env, "\0ERROR:Native Stockfish process unavailable"); };
     // Serialize the complete UCI transaction in Rust, including position/go/read
@@ -760,7 +768,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     // The previous search returns only after its bestmove has been consumed, so the
     // engine is already idle. Avoid an isready round-trip on every position. A barrier
     // is needed only when UCI options actually change.
-    let pv = multipv.clamp(1, 6);
+    let pv = clamp_stockfish_multipv(multipv, legal_move_count);
     let desired_elo = if elo < 0 { -1 } else { elo.clamp(1320, 3190) };
     let (configured_elo, configured_multipv) = match entry.lock() {
         Ok(process) => (process.configured_elo, process.configured_multipv),
@@ -949,6 +957,14 @@ mod uci_option_cache_tests {
     fn changed_elo_or_multipv_requires_readiness_synchronization() {
         assert!(uci_options_changed(Some(-1), 1, 1800, 1));
         assert!(uci_options_changed(Some(-1), 1, -1, 3));
+    }
+
+    #[test]
+    fn native_stockfish_multipv_is_clamped_to_the_number_of_legal_moves() {
+        assert_eq!(super::clamp_stockfish_multipv(6, 20), 6);
+        assert_eq!(super::clamp_stockfish_multipv(6, 2), 2);
+        assert_eq!(super::clamp_stockfish_multipv(0, 1), 1);
+        assert_eq!(super::clamp_stockfish_multipv(4, 0), 1);
     }
 
     #[test]
