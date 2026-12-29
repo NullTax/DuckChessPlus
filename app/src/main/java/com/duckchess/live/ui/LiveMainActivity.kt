@@ -323,29 +323,6 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         })
         header.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val engineBtn = Button(this).apply {
-            text = "Engine"
-            textSize = 11.5f
-            isAllCaps = false
-            setTextColor(Color.parseColor("#E8EBE2"))
-            background = cardBg("#1A2016", "#313C28", 10)
-            applyStartIcon(this, R.drawable.ic_engine, Color.parseColor("#D9FF61"))
-            setOnClickListener { openEngineManagerDialog() }
-        }
-        header.addView(engineBtn, LinearLayout.LayoutParams(dp(82), dp(42)).apply { marginEnd = dp(6) })
-
-        val debuggingBtn = Button(this).apply {
-            text = "Debugging"
-            textSize = 10.5f
-            isAllCaps = false
-            setTextColor(Color.parseColor("#E8EBE2"))
-            background = cardBg("#1A2016", "#313C28", 10)
-            applyStartIcon(this, R.drawable.ic_debugging, Color.parseColor("#D9FF61"))
-            contentDescription = "Wireless Debugging companion"
-            setOnClickListener { openWirelessDebuggingDialog() }
-        }
-        header.addView(debuggingBtn, LinearLayout.LayoutParams(dp(96), dp(42)).apply { marginEnd = dp(6) })
-
         val gearBtn = ImageButton(this).apply {
             setImageResource(R.drawable.ic_settings)
             imageTintList = ColorStateList.valueOf(Color.parseColor("#E8EBE2"))
@@ -356,6 +333,35 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         }
         header.addView(gearBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
         root.addView(header)
+
+        // Main-screen tools. Rust Logs is a separate control beside Debugging;
+        // it is deliberately not nested inside the Wireless Debugging dialog.
+        val mainToolsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun mainToolButton(label: String, icon: Int? = null, action: () -> Unit) =
+            Button(this).apply {
+                text = label
+                textSize = 10.5f
+                isAllCaps = false
+                setTextColor(Color.parseColor("#E8EBE2"))
+                background = cardBg("#1A2016", "#313C28", 10)
+                if (icon != null) applyStartIcon(this, icon, Color.parseColor("#D9FF61"))
+                filterTouchesWhenObscured = true
+                setOnClickListener { action() }
+            }
+        val engineBtn = mainToolButton("Engine", R.drawable.ic_engine) { openEngineManagerDialog() }
+        val debuggingBtn = mainToolButton("Debugging", R.drawable.ic_debugging) {
+            openWirelessDebuggingDialog()
+        }.apply { contentDescription = "Wireless Debugging companion" }
+        val rustLogsMainBtn = mainToolButton("Rust Logs") { openRustCoreLogsDialog() }
+        mainToolsRow.addView(engineBtn, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(5) })
+        mainToolsRow.addView(debuggingBtn, LinearLayout.LayoutParams(0, dp(42), 1.15f).apply { marginEnd = dp(5) })
+        mainToolsRow.addView(rustLogsMainBtn, LinearLayout.LayoutParams(0, dp(42), 1f))
+        root.addView(mainToolsRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(42)
+        ).apply { bottomMargin = dp(10) })
 
         // GitHub Release Update Notification Banner (default GONE, shown only when newer release exists)
         updateBanner = LinearLayout(this).apply {
@@ -1182,24 +1188,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             }
             setSelection(if (selected >= 0) selected else 0)
         }
-        val engineRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        engineRow.addView(engineSpinner, LinearLayout.LayoutParams(0, dp(48), 1f))
-        val rustLogsButton = Button(this).apply {
-            text = "Rust Logs"
-            isAllCaps = false
-            textSize = 12f
-            setTextColor(Color.parseColor("#D9FF61"))
-            background = cardBg("#222B1B", "#5E7429", 9)
-            filterTouchesWhenObscured = true
-            setOnClickListener { openRustCoreLogsDialog() }
-        }
-        engineRow.addView(rustLogsButton, LinearLayout.LayoutParams(dp(104), dp(44)).apply {
-            marginStart = dp(8)
-        })
-        box.addView(engineRow)
+        box.addView(engineSpinner)
 
         box.addView(makeInfoLabel(
             "YOUR PLAYING SIDE",

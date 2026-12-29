@@ -33,7 +33,6 @@ object ChessPlusStorage {
     private const val SETTINGS_FILE = "settings.json"
     private const val MAX_SETTINGS_BYTES = 64 * 1024
     private const val MAX_LOG_BYTES_PER_FILE = 1_048_576L
-    private const val MAX_LOG_FILES_PER_EVENT_TYPE = 12
     private const val MAX_CRASH_FILES = 10
     private const val MAX_CRASH_REPORT_BYTES = 96 * 1024
     private const val MAX_BREADCRUMBS = 16
@@ -52,6 +51,7 @@ object ChessPlusStorage {
     @Volatile private var crashContext: Context? = null
     @Volatile private var previousCrashHandler: Thread.UncaughtExceptionHandler? = null
     @Volatile private var crashHandlerInstalled = false
+    @Volatile private var trackingStartupCleanupAttempted = false
     @Volatile private var lastEngineContext = "unknown"
 
     fun hasValidAccess(context: Context): Boolean {
@@ -82,6 +82,22 @@ object ChessPlusStorage {
                 val rustCreated = com.duckchess.live.chess.RustChessCore.ensureStorageDirectories(root.absolutePath)
                 if (!rustCreated) {
                     throw IllegalStateException("Rust storage initializer is unavailable or could not create Chess+")
+                }
+                val shouldPruneTracking = synchronized(this) {
+                    if (trackingStartupCleanupAttempted) false
+                    else {
+                        trackingStartupCleanupAttempted = true
+                        true
+                    }
+                }
+                if (shouldPruneTracking) {
+                    val removed = com.duckchess.live.chess.RustChessCore
+                        .cleanupTrackingAtStartup(root.absolutePath)
+                    if (removed == null) {
+                        Log.w(TAG, "Rust tracking cleanup was unavailable during app startup.")
+                    } else {
+                        Log.i(TAG, "Rust startup tracking cleanup removed $removed stale files.")
+                    }
                 }
                 val config = requireWritableDirectory(File(root, "Config"))
                 requireWritableDirectory(File(root, "Tracking"))
@@ -347,24 +363,28 @@ object ChessPlusStorage {
 
     private fun appendSessionLine(parent: File, category: String, line: String) {
         val key = "${parent.absolutePath}|$category"
+        val encoded = (line + "\n").toByteArray(Charsets.UTF_8)
+        if (encoded.size.toLong() > MAX_LOG_BYTES_PER_FILE) {
+            Log.w(TAG, "Dropped an oversized tracking event for '${safeFilePart(category)}'.")
+            return
+        }
+
         var stream = sessionStreams[key]
-        if (stream == null || (sessionStreamBytes[key] ?: 0L) >= MAX_LOG_BYTES_PER_FILE) {
+        val currentBytes = sessionStreamBytes[key] ?: 0L
+        if (stream == null || currentBytes + encoded.size > MAX_LOG_BYTES_PER_FILE) {
             runCatching { stream?.close() }
             sessionStreams.remove(key)
             sessionStreamBytes.remove(key)
+
+            // Rotation happens at the 1 MiB boundary. Old files are intentionally left
+            // untouched during the session; Rust prunes them only on the next app startup.
             val safeCategory = safeFilePart(category)
-            parent.listFiles()?.filter {
-                it.isFile && it.name.startsWith("session-") && it.name.endsWith("-$safeCategory.jsonl")
-            }?.sortedBy { it.lastModified() }
-                ?.take(((parent.listFiles()?.count { it.isFile && it.name.endsWith("-$safeCategory.jsonl") } ?: 0)
-                    - MAX_LOG_FILES_PER_EVENT_TYPE + 1).coerceAtLeast(0))
-                ?.forEach { runCatching { it.delete() } }
             val file = File(parent, "session-${timestampForFile()}-$safeCategory.jsonl")
             stream = BufferedOutputStream(FileOutputStream(file, false))
             sessionStreams[key] = stream
             sessionStreamBytes[key] = 0L
         }
-        val encoded = (line + "\n").toByteArray(Charsets.UTF_8)
+
         stream!!.write(encoded)
         stream.flush()
         sessionStreamBytes[key] = (sessionStreamBytes[key] ?: 0L) + encoded.size

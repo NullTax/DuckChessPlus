@@ -74,6 +74,18 @@ object RustChessCore {
         }
     }
 
+    /** Prunes old tracking logs once during app startup; returns removed-file count or null. */
+    fun cleanupTrackingAtStartup(rootPath: String): Int? {
+        if (!available || rootPath.isBlank()) return null
+        return try {
+            nativeCleanupTrackingAtStartup(rootPath).takeIf { it >= 0 }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
 
     private val available: Boolean = try {
         System.loadLibrary("duckchess_core")
@@ -1498,6 +1510,7 @@ object RustChessCore {
         catch (_: NullPointerException) { null } catch (_: UnsatisfiedLinkError) { null } catch (_: SecurityException) { null }
     }
     @JvmStatic private external fun nativeEnsureStorageDirectories(rootPath: String): Boolean
+    @JvmStatic private external fun nativeCleanupTrackingAtStartup(rootPath: String): Int
     @JvmStatic private external fun nativeIsPlausibleBootstrapPosition(board: String): Boolean
     @JvmStatic private external fun nativeInferHomeCastlingMask(board: String): Int
 }

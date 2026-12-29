@@ -2298,7 +2298,13 @@ pub mod live {
             if let Some(obs) = observation.as_mut() {
                 if let Ok(pipeline) = s.lock() {
                     let checkmate_probe = pipeline.duck_idler.mode() == DuckIdlerMode::Checkmate;
-                    let starting_layout_probe = is_confirmed_starting_position(obs);
+                    // Once locked, this probe sleeps on unchanged boards. It wakes from
+                    // the same live-vision result when the board changes or checkmate arrives.
+                    let board_changed = pipeline.state.snapshot.position.as_ref()
+                        .map_or(true, |position| position.board != obs.board);
+                    let probe_awake = !pipeline.duck_idler.orientation_locked() ||
+                        checkmate_probe || board_changed;
+                    let starting_layout_probe = probe_awake && is_confirmed_starting_position(obs);
                     let desired = match preferred_side.as_str() {
                         "white" if !checkmate_probe || starting_layout_probe => Some("white"),
                         "black" if !checkmate_probe || starting_layout_probe => Some("black"),
@@ -2408,7 +2414,7 @@ pub mod live {
                     }
                 }
             }
-            let (idler_state_before_scan, checkmate_resume_candidate, active_new_game_candidate) = {
+            let (idler_state_before_scan, checkmate_resume_candidate, active_new_game_candidate, starting_layout_candidate) = {
                 let Ok(pipeline) = s.lock() else { return std::ptr::null_mut(); };
                 if pipeline.state.reject_stale(ticket) {
                     return json_string(&mut env, json!({
@@ -2422,19 +2428,21 @@ pub mod live {
                     }));
                 }
                 let mode = pipeline.duck_idler.mode();
-                let starting_layout_candidate = observation.as_ref()
+                let board_changed = observation.as_ref().and_then(|value|
+                    pipeline.state.snapshot.position.as_ref()
+                        .map(|position| position.board != value.board)
+                ).unwrap_or(true);
+                let probe_awake = !pipeline.duck_idler.orientation_locked() ||
+                    mode == DuckIdlerMode::Checkmate || board_changed;
+                let starting_layout_candidate = probe_awake && observation.as_ref()
                     .is_some_and(is_confirmed_starting_position);
                 let checkmate_candidate = mode == DuckIdlerMode::Checkmate &&
                     observation.as_ref().is_some_and(|value|
                         pipeline.duck_idler.is_new_game_candidate(value)
                     );
                 let active_reset_candidate = mode == DuckIdlerMode::Active &&
-                    starting_layout_candidate &&
-                    observation.as_ref().and_then(|value|
-                        pipeline.state.snapshot.position.as_ref()
-                            .map(|position| position.board != value.board)
-                    ).unwrap_or(false);
-                (mode, checkmate_candidate, active_reset_candidate)
+                    starting_layout_candidate;
+                (mode, checkmate_candidate, active_reset_candidate, starting_layout_candidate)
             };
             if idler_state_before_scan == DuckIdlerMode::Checkmate && !checkmate_resume_candidate {
                 let (generation, fen, board_fen, mode, orientation, left, top, size, confidence, white_to_move, fullmove_number) = {
@@ -2538,10 +2546,16 @@ pub mod live {
                 );
                 let changed = accepted_position &&
                     (decision.generation != previous_generation || decision.fen != previous_fen);
+                if accepted_position && starting_layout_candidate {
+                    pipeline.duck_idler.lock_orientation_and_player_color(
+                        &preferred_side, &decision.orientation
+                    );
+                }
                 let player_white = match preferred_side.as_str() {
                     "white" => true,
                     "black" => false,
-                    _ => decision.orientation != "black",
+                    _ => pipeline.duck_idler.locked_player_white()
+                        .unwrap_or(decision.orientation != "black"),
                 };
                 let preserve_quality = !changed || (
                     decision.status == "ACCEPTED_MOVE" &&
@@ -6291,10 +6305,29 @@ pub mod live {
         mode: DuckIdlerMode,
         checkmate_board: Option<[u8; 64]>,
         consecutive_absent_frames: u8,
+        orientation_locked: bool,
+        locked_player_white: Option<bool>,
     }
 
     impl DuckIdler {
         pub fn mode(&self) -> DuckIdlerMode { self.mode }
+
+        pub fn orientation_locked(&self) -> bool { self.orientation_locked }
+
+        pub fn locked_player_white(&self) -> Option<bool> { self.locked_player_white }
+
+        pub fn lock_orientation_and_player_color(
+            &mut self,
+            preferred_side: &str,
+            detected_orientation: &str,
+        ) {
+            self.orientation_locked = true;
+            self.locked_player_white = Some(match preferred_side {
+                "white" => true,
+                "black" => false,
+                _ => detected_orientation != "black",
+            });
+        }
 
         pub fn note_board_seen(&mut self) {
             self.consecutive_absent_frames = 0;
@@ -6318,6 +6351,10 @@ pub mod live {
             }
             self.mode = DuckIdlerMode::Checkmate;
             self.checkmate_board = Some(board);
+            // Release both the view-orientation lock and the player's piece-color lock.
+            // The next game must earn a fresh lock from its own starting-position read.
+            self.orientation_locked = false;
+            self.locked_player_white = None;
             true
         }
 
@@ -6425,6 +6462,17 @@ pub mod live {
             assert!(idler.enter_checkmate(11, "mate-fen".into(), [b'.'; 64]));
             assert!(idler.is_new_game_candidate(&partial_starting_observation(15)));
             assert!(!idler.is_new_game_candidate(&partial_starting_observation(14)));
+        }
+
+        #[test]
+        fn orientation_and_player_color_locks_sleep_until_checkmate() {
+            let mut idler = DuckIdler::default();
+            idler.lock_orientation_and_player_color("black", "white");
+            assert!(idler.orientation_locked());
+            assert_eq!(idler.locked_player_white(), Some(false));
+            assert!(idler.enter_checkmate(11, "mate-fen".into(), START));
+            assert!(!idler.orientation_locked());
+            assert_eq!(idler.locked_player_white(), None);
         }
 
         #[test]
@@ -17085,6 +17133,133 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
     output.into_raw()
 }
 
+
+const TRACKING_LOG_MAX_BYTES: u64 = 1_048_576;
+
+/// Keep only the newest session file for each event type. This function is called only
+/// from the app-startup JNI entry point; normal tracking writes never prune older files.
+fn prune_tracking_category(directory: &std::path::Path) -> std::io::Result<usize> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    if !directory.exists() {
+        return Ok(0);
+    }
+    let metadata = std::fs::symlink_metadata(directory)?;
+    if !metadata.file_type().is_dir() {
+        return Ok(0);
+    }
+
+    let mut entries: Vec<(String, std::time::SystemTime, String, std::path::PathBuf, u64)> = Vec::new();
+    let mut removed = 0usize;
+
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+
+        if name.starts_with("session-") && name.ends_with(".tmp") {
+            std::fs::remove_file(&path)?;
+            removed += 1;
+            continue;
+        }
+
+        if !name.starts_with("session-") || !name.ends_with(".jsonl") {
+            continue;
+        }
+
+        let stem = name.trim_start_matches("session-").trim_end_matches(".jsonl");
+        let Some((_, event_type)) = stem.rsplit_once('-') else { continue; };
+        if event_type.is_empty() {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
+        entries.push((event_type.to_owned(), modified, name, path, metadata.len()));
+    }
+
+    // Sort each event stream newest-first. Name provides deterministic ordering when
+    // filesystem modification times have only coarse resolution.
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+    });
+
+    let mut latest_event_type: Option<String> = None;
+    for (event_type, _modified, _name, path, file_len) in entries {
+        if latest_event_type.as_deref() == Some(event_type.as_str()) {
+            std::fs::remove_file(&path)?;
+            removed += 1;
+            continue;
+        }
+        latest_event_type = Some(event_type);
+
+        // Enforce the hard 1 MiB ceiling even for a file written by an older build.
+        // Keep complete trailing JSONL records when trimming an oversized latest file.
+        if file_len > TRACKING_LOG_MAX_BYTES {
+            let mut input = std::fs::File::open(&path)?;
+            input.seek(SeekFrom::Start(file_len - TRACKING_LOG_MAX_BYTES))?;
+            let mut tail = Vec::with_capacity(TRACKING_LOG_MAX_BYTES as usize);
+            input.read_to_end(&mut tail)?;
+            let keep_from = tail.iter().position(|byte| *byte == b'\n')
+                .map(|index| index + 1)
+                .unwrap_or(tail.len());
+            let mut output = std::fs::OpenOptions::new().write(true).truncate(true).open(&path)?;
+            output.write_all(&tail[keep_from..])?;
+            output.flush()?;
+        }
+    }
+
+    Ok(removed)
+}
+
+fn cleanup_tracking_at_startup(root: &std::path::Path) -> std::io::Result<usize> {
+    let tracking = root.join("Tracking");
+    if !tracking.exists() {
+        return Ok(0);
+    }
+    let metadata = std::fs::symlink_metadata(&tracking)?;
+    if !metadata.file_type().is_dir() {
+        return Ok(0);
+    }
+
+    let mut removed = 0usize;
+    for category in ["search_sessions", "position_history", "resource_history"] {
+        removed += prune_tracking_category(&tracking.join(category))?;
+    }
+    Ok(removed)
+}
+
+/// Rust-owned startup-only cleanup. Never called from a live event write or rotation path.
+/// Returns the number of old/temporary tracking files removed, or -1 on failure.
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCleanupTrackingAtStartup(
+    mut env: JNIEnv<'_>,
+    _class: JClass,
+    root_path: JString,
+) -> jni::sys::jint {
+    let root: String = match env.get_string(&root_path) {
+        Ok(value) => value.into(),
+        Err(_) => return -1,
+    };
+    if root.is_empty() || root.len() > 4096 {
+        return -1;
+    }
+    match cleanup_tracking_at_startup(std::path::Path::new(&root)) {
+        Ok(removed) => {
+            core_log(&format!("tracking.startup_cleanup removed={}", removed));
+            removed.min(i32::MAX as usize) as jni::sys::jint
+        }
+        Err(error) => {
+            core_log(&format!("tracking.startup_cleanup_failed kind={}", error.kind()));
+            -1
+        }
+    }
+}
 
 /// Idempotently create the shared Chess+ storage tree using Rust filesystem APIs.
 /// Existing directories and files are preserved; create_dir_all never replaces content.
