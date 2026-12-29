@@ -1984,7 +1984,7 @@ pub mod live {
         use jni::JNIEnv;
         use serde_json::json;
         
-        use super::{remove_session, session, DuckIdlerMode};
+        use super::{is_confirmed_starting_position, remove_session, session, DuckIdlerMode};
         use super::arrows::Arrow;
         use super::autoplay::{bot_target_allowed, tap_points};
         use super::position::{Position, parse_square};
