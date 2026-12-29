@@ -4489,11 +4489,16 @@ pub mod live {
                 }
                 let min_conf = changed.iter().map(|sq| obs.square_confidences[*sq]).fold(1.0f32, f32::min);
                 let min_margin = changed.iter().map(|sq| obs.square_margins[*sq]).fold(1.0f32, f32::min);
+                // A verified starting arrangement has its own stricter identity rule:
+                // exact piece/color placement plus 15 confident pieces. It is then
+                // confirmed across three frames, so it does not need the normal move gate.
+                let verified_new_game_start = super::is_confirmed_starting_position(&obs);
                 // Legal-continuation matching below is the main identity guard. Requiring
                 // 0.93 CNN probability on every changed square rejected too many real moves;
                 // retain a meaningful confidence + top-two margin floor instead.
-                if !min_conf.is_finite() || min_conf < 0.76 ||
-                    !min_margin.is_finite() || min_margin < 0.06 {
+                if !verified_new_game_start &&
+                    (!min_conf.is_finite() || min_conf < 0.76 ||
+                     !min_margin.is_finite() || min_margin < 0.06) {
                     self.snapshot.disputed_squares = changed.clone();
                     let (sync, nudge) = self.note_dispute(ticket.timestamp_ms);
                     return self.decision("LOW_CHANGED_SQUARE_CONFIDENCE", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
@@ -4526,8 +4531,10 @@ pub mod live {
                     return self.decision("ACCEPTED_MOVE", ticket.frame_sequence, changed, moves, false, false);
                 }
         
-                if ticket.force_sync && obs.overall_confidence >= 0.90 &&
-                    changed.iter().all(|sq| obs.square_confidences[*sq] >= 0.95) &&
+                if ticket.force_sync &&
+                    (verified_new_game_start ||
+                     (obs.overall_confidence >= 0.90 &&
+                      changed.iter().all(|sq| obs.square_confidences[*sq] >= 0.95))) &&
                     position_is_plausible(&obs.board) {
                     if self.snapshot.force_candidate_board.as_ref() == Some(&obs.board) &&
                         ticket.frame_sequence > self.snapshot.force_candidate_last_sequence {
