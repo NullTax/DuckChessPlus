@@ -583,7 +583,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, path: JString<'_>,
     hash_key: JString<'_>, threads: jint, hash_mb: jint
 ) -> jstring {
-    if handle <= 0 || !(1..=16).contains(&threads) || !(32..=8192).contains(&hash_mb) {
+    if handle <= 0 || !(1..=16).contains(&threads) || !(16..=8192).contains(&hash_mb) {
         return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish startup profile");
     }
     let Some(path) = read_java_string(&mut env, &path) else {
