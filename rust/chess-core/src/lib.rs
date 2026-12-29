@@ -114,16 +114,16 @@ impl Drop for SearchCallbackMetrics {
     }
 }
 
-struct NativeUciInfoAccumulator {
+pub(super) struct NativeUciInfoAccumulator {
     fen: String,
     position: crate::live::position::Position,
-    lines: BTreeMap<usize, serde_json::Value>,
-    mate_zero: bool,
+    pub(super) lines: BTreeMap<usize, serde_json::Value>,
+    pub(super) mate_zero: bool,
     last_published_at: Option<std::time::Instant>,
 }
 
 impl NativeUciInfoAccumulator {
-    fn new(fen: &str) -> Option<Self> {
+    pub(super) fn new(fen: &str) -> Option<Self> {
         Some(Self {
             fen: fen.to_owned(),
             position: crate::live::position::Position::parse(fen)?,
@@ -133,7 +133,7 @@ impl NativeUciInfoAccumulator {
         })
     }
 
-    fn ingest(&mut self, line: &str) -> bool {
+    pub(super) fn ingest(&mut self, line: &str) -> bool {
         self.mate_zero |= super::uci_line_reports_mate_zero(line);
         if !line.contains(" pv ") { return false; }
         let Some(encoded) = super::parse_uci_info_json(&self.fen, line) else { return false; };
@@ -150,13 +150,13 @@ impl NativeUciInfoAccumulator {
         true
     }
 
-    fn should_publish(&self, enabled: bool, now: std::time::Instant) -> bool {
+    pub(super) fn should_publish(&self, enabled: bool, now: std::time::Instant) -> bool {
         enabled && !self.lines.is_empty() && self.last_published_at.map_or(true, |last| {
             now.duration_since(last) >= Duration::from_millis(40)
         })
     }
 
-    fn payload(&mut self, final_result: bool, best_move: Option<&str>) -> String {
+    pub(super) fn payload(&mut self, final_result: bool, best_move: Option<&str>) -> String {
         self.last_published_at = Some(std::time::Instant::now());
         serde_json::json!({
             "lines": self.lines.values().cloned().collect::<Vec<_>>(),
@@ -1043,7 +1043,7 @@ mod uci_info_parser_tests {
 
 #[cfg(test)]
 mod native_uci_info_accumulator_tests {
-    use super::NativeUciInfoAccumulator;
+    use super::native_stockfish::NativeUciInfoAccumulator;
     use std::time::{Duration, Instant};
 
     const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
