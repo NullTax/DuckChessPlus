@@ -5682,6 +5682,7 @@ pub mod live {
             squares: [VCacheSquareMemory; 64],
             confidence: [VCacheConfidenceWindow; 64],
             appearances: Vec<VCacheAppearanceVariant>,
+            piece_identity: VCachePieceIdentityMemory,
             board_history: Vec<VCacheBoardSnapshot>,
             last_board: Option<[u8; 64]>,
             last_sequence: u64,
@@ -5698,6 +5699,7 @@ pub mod live {
                     squares: [VCacheSquareMemory::default(); 64],
                     confidence: [VCacheConfidenceWindow::default(); 64],
                     appearances: Vec::with_capacity(12 * V_CACHE_APPEARANCE_VARIANTS),
+                    piece_identity: VCachePieceIdentityMemory::default(),
                     board_history: Vec::with_capacity(V_CACHE_BOARD_HISTORY),
                     last_board: None,
                     last_sequence: 0,
@@ -5789,6 +5791,9 @@ pub mod live {
                     };
                     if let Some(piece) = piece {
                         self.observe_appearance(piece as u8, descriptor, confidence, sequence);
+                        self.piece_identity.observe(
+                            piece, confidence, margin, sequence, memory.verified
+                        );
                     }
                 }
 
@@ -7023,6 +7028,182 @@ pub mod live {
             }
         }
 
+        const V_CACHE_PIECE_CLASSES: usize = 12;
+
+        fn v_cache_piece_index(piece: char) -> Option<usize> {
+            b"PNBRQKpnbrqk".iter().position(|candidate| *candidate == piece as u8)
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        struct VCachePieceIdentityProfile {
+            piece: u8,
+            observations: u64,
+            confidence_ema: f32,
+            margin_ema: f32,
+            confidence_min: f32,
+            confidence_max: f32,
+            first_seen_sequence: u64,
+            last_seen_sequence: u64,
+            stable_observations: u64,
+            uncertain_observations: u64,
+            appearance_variants: u16,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCachePieceIdentityMemory {
+            profiles: [VCachePieceIdentityProfile; V_CACHE_PIECE_CLASSES],
+            total_classifications: u64,
+            total_uncertain: u64,
+        }
+
+        impl Default for VCachePieceIdentityMemory {
+            fn default() -> Self {
+                Self {
+                    profiles: [VCachePieceIdentityProfile::default(); V_CACHE_PIECE_CLASSES],
+                    total_classifications: 0,
+                    total_uncertain: 0,
+                }
+            }
+        }
+
+        impl VCachePieceIdentityMemory {
+            fn observe(
+                &mut self,
+                piece: char,
+                confidence: f32,
+                margin: f32,
+                sequence: u64,
+                stable: bool,
+            ) {
+                let Some(index) = v_cache_piece_index(piece) else { return; };
+                let confidence = if confidence.is_finite() { confidence.clamp(0.0, 1.0) } else { 0.0 };
+                let margin = if margin.is_finite() { margin.clamp(0.0, 1.0) } else { 0.0 };
+                let profile = &mut self.profiles[index];
+                if profile.observations == 0 {
+                    profile.piece = piece as u8;
+                    profile.first_seen_sequence = sequence;
+                    profile.confidence_min = confidence;
+                    profile.confidence_max = confidence;
+                    profile.confidence_ema = confidence;
+                    profile.margin_ema = margin;
+                } else {
+                    profile.confidence_min = profile.confidence_min.min(confidence);
+                    profile.confidence_max = profile.confidence_max.max(confidence);
+                    profile.confidence_ema = profile.confidence_ema * 0.8 + confidence * 0.2;
+                    profile.margin_ema = profile.margin_ema * 0.8 + margin * 0.2;
+                }
+                profile.observations = profile.observations.saturating_add(1);
+                profile.last_seen_sequence = sequence;
+                if stable { profile.stable_observations = profile.stable_observations.saturating_add(1); }
+                if confidence < APR_CACHEABLE_CONFIDENCE || margin < APR_CACHEABLE_MARGIN {
+                    profile.uncertain_observations = profile.uncertain_observations.saturating_add(1);
+                    self.total_uncertain = self.total_uncertain.saturating_add(1);
+                }
+                self.total_classifications = self.total_classifications.saturating_add(1);
+            }
+
+            fn profile(&self, piece: char) -> Option<&VCachePieceIdentityProfile> {
+                self.profiles.get(v_cache_piece_index(piece)?)
+                    .filter(|profile| profile.observations > 0)
+            }
+
+            fn most_reliable(&self) -> Option<&VCachePieceIdentityProfile> {
+                self.profiles.iter().filter(|profile| profile.observations > 0)
+                    .max_by(|left, right| {
+                        left.confidence_ema.total_cmp(&right.confidence_ema)
+                            .then_with(|| left.stable_observations.cmp(&right.stable_observations))
+                    })
+            }
+
+            fn least_reliable(&self) -> Option<&VCachePieceIdentityProfile> {
+                self.profiles.iter().filter(|profile| profile.observations > 0)
+                    .min_by(|left, right| {
+                        left.confidence_ema.total_cmp(&right.confidence_ema)
+                            .then_with(|| right.uncertain_observations.cmp(&left.uncertain_observations))
+                    })
+            }
+
+            fn clear(&mut self) {
+                *self = Self::default();
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheMotionPattern {
+            from_square: u8,
+            to_square: u8,
+            piece: u8,
+            occurrences: u16,
+            first_seen_sequence: u64,
+            last_seen_sequence: u64,
+            corroborated_occurrences: u16,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheMotionPatternMemory {
+            patterns: Vec<VCacheMotionPattern>,
+            repeated_patterns: u64,
+            new_patterns: u64,
+            corroborated_patterns: u64,
+        }
+
+        impl Default for VCacheMotionPatternMemory {
+            fn default() -> Self {
+                Self {
+                    patterns: Vec::with_capacity(128),
+                    repeated_patterns: 0,
+                    new_patterns: 0,
+                    corroborated_patterns: 0,
+                }
+            }
+        }
+
+        impl VCacheMotionPatternMemory {
+            fn observe(&mut self, movement: VCachePieceMovement) {
+                if let Some(pattern) = self.patterns.iter_mut().find(|pattern| {
+                    pattern.from_square == movement.from_square &&
+                        pattern.to_square == movement.to_square && pattern.piece == movement.piece
+                }) {
+                    pattern.occurrences = pattern.occurrences.saturating_add(1);
+                    pattern.last_seen_sequence = movement.sequence;
+                    if movement.corroborated {
+                        pattern.corroborated_occurrences = pattern.corroborated_occurrences.saturating_add(1);
+                        self.corroborated_patterns = self.corroborated_patterns.saturating_add(1);
+                    }
+                    self.repeated_patterns = self.repeated_patterns.saturating_add(1);
+                    return;
+                }
+                if self.patterns.len() >= 128 {
+                    if let Some(victim) = self.patterns.iter().enumerate()
+                        .min_by_key(|(_, pattern)| (pattern.occurrences, pattern.last_seen_sequence))
+                        .map(|(index, _)| index) {
+                        self.patterns.remove(victim);
+                    }
+                }
+                self.patterns.push(VCacheMotionPattern {
+                    from_square: movement.from_square,
+                    to_square: movement.to_square,
+                    piece: movement.piece,
+                    occurrences: 1,
+                    first_seen_sequence: movement.sequence,
+                    last_seen_sequence: movement.sequence,
+                    corroborated_occurrences: movement.corroborated as u16,
+                });
+                self.new_patterns = self.new_patterns.saturating_add(1);
+            }
+
+            fn most_common(&self) -> Option<&VCacheMotionPattern> {
+                self.patterns.iter().max_by_key(|pattern| pattern.occurrences)
+            }
+
+            fn clear(&mut self) {
+                self.patterns.clear();
+                self.repeated_patterns = 0;
+                self.new_patterns = 0;
+                self.corroborated_patterns = 0;
+            }
+        }
+
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
         struct VCacheTemporalDiagnostics {
             observations: u64,
@@ -7074,6 +7255,7 @@ pub mod live {
             uncertainty_scheduler: VCacheUncertaintyScheduler,
             board_archive: VCacheBoardStateArchive,
             movement_history: VCacheMovementHistory,
+            motion_patterns: VCacheMotionPatternMemory,
             model_epoch: VCacheModelEpoch,
             square_lineage: VCacheSquareLineage,
             frame_history: VCacheFrameHistory,
@@ -7095,6 +7277,7 @@ pub mod live {
                     uncertainty_scheduler: VCacheUncertaintyScheduler::default(),
                     board_archive: VCacheBoardStateArchive::default(),
                     movement_history: VCacheMovementHistory::default(),
+                    motion_patterns: VCacheMotionPatternMemory::default(),
                     model_epoch: VCacheModelEpoch::default(),
                     square_lineage: VCacheSquareLineage::default(),
                     frame_history: VCacheFrameHistory::default(),
@@ -7648,12 +7831,15 @@ pub mod live {
                 for (index, value) in confidences.iter_mut().enumerate() {
                     *value = workspace.temporal.squares[index].last_confidence;
                 }
-                workspace.movement_history.compare_boards(
+                let movements = workspace.movement_history.compare_boards(
                     &previous.board,
                     &workspace.temporal.latest_snapshot().map(|snapshot| snapshot.board).unwrap_or(previous.board),
                     &confidences,
                     scan_sequence,
                 );
+                for movement in movements {
+                    workspace.motion_patterns.observe(movement);
+                }
             }
             vision_performance().last_classify_us.store(classify_started.elapsed().as_micros() as u64, Ordering::Relaxed);
             let classified = classified.to_vec();
@@ -8129,6 +8315,61 @@ pub mod live {
                 let noisy = VCacheFrameCoherence::evaluate(summary, 0xFFFF, &history);
                 assert!(clean.coherence_score > noisy.coherence_score);
                 assert!(noisy.requires_review);
+            }
+
+            #[test]
+            fn piece_identity_profiles_track_confidence_and_stability() {
+                let mut profiles = VCachePieceIdentityMemory::default();
+                profiles.observe('N', 0.95, 0.5, 1, true);
+                profiles.observe('N', 0.85, 0.4, 2, false);
+                profiles.observe('B', 0.70, 0.2, 3, false);
+                let knight = profiles.profile('N').unwrap();
+                assert_eq!(knight.observations, 2);
+                assert_eq!(knight.stable_observations, 1);
+                assert!(knight.confidence_min <= knight.confidence_max);
+                assert_eq!(profiles.most_reliable().map(|profile| profile.piece), Some(b'N'));
+                assert_eq!(profiles.least_reliable().map(|profile| profile.piece), Some(b'B'));
+                assert_eq!(profiles.total_classifications, 3);
+                assert_eq!(profiles.total_uncertain, 2);
+            }
+
+            #[test]
+            fn piece_identity_profiles_ignore_unknown_labels() {
+                let mut profiles = VCachePieceIdentityMemory::default();
+                profiles.observe('?', 0.99, 0.99, 1, true);
+                profiles.observe('.', 0.99, 0.99, 2, true);
+                assert_eq!(profiles.total_classifications, 0);
+                assert!(profiles.profile('?').is_none());
+            }
+
+            #[test]
+            fn motion_pattern_memory_counts_repeated_piece_paths() {
+                let mut memory = VCacheMotionPatternMemory::default();
+                let first = VCachePieceMovement {
+                    from_square: 12, to_square: 28, piece: b'P',
+                    confidence_milli: 970, sequence: 1, corroborated: true,
+                };
+                memory.observe(first);
+                memory.observe(VCachePieceMovement { sequence: 5, ..first });
+                assert_eq!(memory.patterns.len(), 1);
+                assert_eq!(memory.patterns[0].occurrences, 2);
+                assert_eq!(memory.repeated_patterns, 1);
+                assert_eq!(memory.most_common().map(|pattern| pattern.last_seen_sequence), Some(5));
+            }
+
+            #[test]
+            fn motion_pattern_memory_keeps_distinct_paths_separate() {
+                let mut memory = VCacheMotionPatternMemory::default();
+                let first = VCachePieceMovement {
+                    from_square: 8, to_square: 16, piece: b'P',
+                    confidence_milli: 900, sequence: 1, corroborated: true,
+                };
+                memory.observe(first);
+                memory.observe(VCachePieceMovement { to_square: 24, sequence: 2, ..first });
+                memory.observe(VCachePieceMovement { piece: b'N', sequence: 3, ..first });
+                assert_eq!(memory.patterns.len(), 3);
+                assert_eq!(memory.new_patterns, 3);
+                assert_eq!(memory.repeated_patterns, 0);
             }
 
             #[test]
