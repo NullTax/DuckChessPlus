@@ -5549,7 +5549,7 @@ pub mod live {
                 (sequence_in_cycle - 1) * FULL_RECOGNITION_GROUP_SIZE as u64
                     / FULL_RECOGNITION_INTERVAL
             };
-            group != previous_group && index / FULL_RECOGNITION_GROUP_SIZE == group as usize
+            group != previous_group && index % FULL_RECOGNITION_GROUP_SIZE == group as usize
         }
 
         // ---------------------------------------------------------------------
@@ -8751,6 +8751,10 @@ pub mod live {
                         .collect();
                     if !forced.is_empty() {
                         assert_eq!(forced.len(), FULL_RECOGNITION_GROUP_SIZE);
+                        let row_mask = forced.iter().fold(0u8, |mask, index| {
+                            mask | (1u8 << (*index / 8))
+                        });
+                        assert_eq!(row_mask, u8::MAX);
                         batches += 1;
                     }
                     for index in forced { refreshed[index] += 1; }
