@@ -5470,7 +5470,6 @@ pub mod live {
         impl SquareRecognitionCache {
             /// Periodic maintenance removes entries that have not been reused for
             /// a long time. It is intentionally amortized and never runs per square.
-            #[cfg(test)]
             fn prune_stale(&mut self, sequence: u64) -> usize {
                 let mut removed = 0usize;
                 for bucket in &mut self.entries {
@@ -6733,7 +6732,6 @@ pub mod live {
         }
 
         impl SquareRecognitionCache {
-            #[cfg(test)]
             fn audit_integrity(&mut self, sequence: u64, repair: bool) -> VCacheIntegrityReport {
                 let mut report = VCacheIntegrityReport {
                     accounted_bytes: self.bytes,
@@ -6777,83 +6775,6 @@ pub mod live {
                 report
             }
 
-            /// Performs stale pruning and the integrity audit in one traversal.
-            /// The final cache contents, accounting repairs, and eviction counters
-            /// match prune_stale(sequence) followed by audit_integrity(sequence, true).
-            fn maintain_and_audit(
-                &mut self,
-                sequence: u64,
-                repair: bool,
-            ) -> (usize, VCacheIntegrityReport) {
-                let mut stale_removed = 0usize;
-                let mut report = VCacheIntegrityReport::default();
-                let mut actual_bytes = 0usize;
-
-                for bucket in &mut self.entries {
-                    bucket.retain(|entry| {
-                        if sequence.saturating_sub(entry.last_used_sequence)
-                            > SQUARE_CACHE_STALE_AFTER_SCANS
-                        {
-                            stale_removed = stale_removed.saturating_add(1);
-                            return false;
-                        }
-
-                        report.entries = report.entries.saturating_add(1);
-                        actual_bytes = actual_bytes.saturating_add(entry.pixels.len());
-                        if !entry.result.1.is_finite() ||
-                            !(0.0..=1.0).contains(&entry.result.1) ||
-                            !entry.result.2.is_finite() ||
-                            !(0.0..=1.0).contains(&entry.result.2)
-                        {
-                            report.invalid_confidences += 1;
-                        }
-                        if entry.result.0.is_some_and(|piece|
-                            !b".PNBRQKpnbrqk".contains(&(piece as u8))
-                        ) {
-                            report.invalid_labels += 1;
-                        }
-                        true
-                    });
-                    if bucket.len() > SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE {
-                        report.oversized_buckets += 1;
-                    }
-                }
-
-                if stale_removed > 0 {
-                    self.bytes = actual_bytes;
-                    vision_performance().square_cache_evictions
-                        .fetch_add(stale_removed as u64, Ordering::Relaxed);
-                    vision_performance().square_cache_bytes
-                        .store(self.bytes as u64, Ordering::Relaxed);
-                }
-
-                report.accounted_bytes = self.bytes;
-                report.actual_bytes = actual_bytes;
-                if repair && !report.is_clean() {
-                    for bucket in &mut self.entries {
-                        bucket.retain(|entry| {
-                            entry.result.1.is_finite() &&
-                                (0.0..=1.0).contains(&entry.result.1) &&
-                                entry.result.2.is_finite() &&
-                                (0.0..=1.0).contains(&entry.result.2) &&
-                                entry.result.0.is_none_or(|piece|
-                                    b".PNBRQKpnbrqk".contains(&(piece as u8))
-                                ) &&
-                                sequence.saturating_sub(entry.last_used_sequence)
-                                    <= SQUARE_CACHE_STALE_AFTER_SCANS
-                        });
-                        while bucket.len() > SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE {
-                            bucket.remove(0);
-                        }
-                    }
-                    self.bytes = self.entries.iter().flatten()
-                        .map(|entry| entry.pixels.len())
-                        .sum();
-                    report.repaired = true;
-                }
-
-                (stale_removed, report)
-            }
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -7861,7 +7782,8 @@ pub mod live {
             if width < 160 || height < 160 || width > 4096 || height > 4096 ||
                 width.checked_mul(height).ok_or("frame_size_overflow")? != argb.len() || argb.len() > 16_000_000 { return Err("invalid_frame_dimensions"); }
             let scan_started = std::time::Instant::now();
-            let mut cache_maintenance_us = 0u64;
+            let mut cache_prune_us = 0u64;
+            let mut cache_audit_us = 0u64;
             workspace.scan_sequence = workspace.scan_sequence.wrapping_add(1).max(1);
             let scan_sequence = workspace.scan_sequence;
             if workspace.model_epoch.observe_versions(
@@ -7872,16 +7794,11 @@ pub mod live {
                 workspace.cache.bytes = 0;
                 vision_performance().square_cache_bytes.store(0, Ordering::Relaxed);
             }
-            // Pruning and integrity validation retain their existing 120-scan cadence,
-            // but share one pass over the entries to avoid duplicate cache traversal.
+            // Keep stale pruning before lookup, as in the original recognition path.
             if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
                 let maintenance_started = Instant::now();
-                let (_stale_removed, integrity) =
-                    workspace.cache.maintain_and_audit(scan_sequence, true);
-                cache_maintenance_us = maintenance_started.elapsed().as_micros() as u64;
-                if integrity.repaired {
-                    workspace.lookup_stats.record_invalidation();
-                }
+                workspace.cache.prune_stale(scan_sequence);
+                cache_prune_us = maintenance_started.elapsed().as_micros() as u64;
             }
             let locate_started = Instant::now();
             let located = crate::locate_board_tracked_rust(argb, width, height)
@@ -8096,6 +8013,14 @@ pub mod live {
                     }
                 }
             }
+            if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
+                let maintenance_started = Instant::now();
+                let integrity = workspace.cache.audit_integrity(scan_sequence, true);
+                cache_audit_us = maintenance_started.elapsed().as_micros() as u64;
+                if integrity.repaired {
+                    workspace.lookup_stats.record_invalidation();
+                }
+            }
             vision_performance().last_classify_us.store(classify_started.elapsed().as_micros() as u64, Ordering::Relaxed);
         
             // The CNN labels are in screen row-major order. Infer which army occupies the
@@ -8171,7 +8096,7 @@ pub mod live {
                     let piece_count = observation.board.iter().filter(|piece| **piece != b'.').count();
                     let performance = vision_performance();
                     crate::core_log(&format!(
-                        "vision.slow_scan total_us={} sequence={} pieces={} misses={} uncertain={} apr_used={} cache_bytes={} locate_us={} prepare_us={} cache_lookup_us={} cnn_us={} apr_us={} classify_us={} cache_maintenance_us={} track_hits={} full_searches={} workspace_bypasses={}",
+                        "vision.slow_scan total_us={} sequence={} pieces={} misses={} uncertain={} apr_used={} cache_bytes={} locate_us={} prepare_us={} cache_lookup_us={} cnn_us={} apr_us={} classify_us={} cache_prune_us={} cache_audit_us={} track_hits={} full_searches={} workspace_bypasses={}",
                         total_scan_us,
                         scan_sequence,
                         piece_count,
@@ -8185,7 +8110,8 @@ pub mod live {
                         performance.last_cnn_us.load(Ordering::Relaxed),
                         performance.last_apr_us.load(Ordering::Relaxed),
                         performance.last_classify_us.load(Ordering::Relaxed),
-                        cache_maintenance_us,
+                        cache_prune_us,
+                        cache_audit_us,
                         performance.board_track_hits.load(Ordering::Relaxed),
                         performance.board_track_full_searches.load(Ordering::Relaxed),
                         performance.workspace_lock_bypasses.load(Ordering::Relaxed),
@@ -8498,66 +8424,6 @@ pub mod live {
                 assert!(report.repaired);
                 assert_eq!(cache.bytes, 4);
                 assert_eq!(cache.audit_integrity(3, false).actual_bytes, 4);
-            }
-
-            #[test]
-            fn fused_cache_maintenance_matches_the_original_prune_then_audit_result() {
-                fn populated_cache() -> SquareRecognitionCache {
-                    let mut cache = SquareRecognitionCache::default();
-                    let mut add = |bucket: usize, sequence: u64, last_used: u64,
-                                   label: Option<char>, confidence: f32, margin: f32| {
-                        let entry = SquareCacheEntry {
-                            width: 1,
-                            height: 1,
-                            channels: 1,
-                            model_version: SQUARE_RECOGNITION_MODEL_VERSION,
-                            preprocess_version: SQUARE_RECOGNITION_PREPROCESS_VERSION,
-                            sampled_fingerprint: sequence,
-                            visual_descriptor: [sequence as u8; 16],
-                            pixels: vec![sequence as u8; 4],
-                            result: (label, confidence, margin),
-                            sequence,
-                            last_used_sequence: last_used,
-                            hit_count: sequence as u32,
-                        };
-                        cache.bytes += entry.pixels.len();
-                        cache.entries[bucket].push(entry);
-                    };
-
-                    add(0, 1, 1, Some('P'), 0.95, 0.30); // stale
-                    add(1, 2, 990, Some('N'), 1.25, 0.30); // invalid confidence
-                    add(2, 3, 990, Some('x'), 0.95, 0.30); // invalid label
-                    for variant in 0..10 {
-                        add(3, 10 + variant, 990, Some('B'), 0.95, 0.30);
-                    }
-                    add(4, 30, 990, None, 0.95, 0.30);
-                    cache
-                }
-
-                fn snapshot(cache: &SquareRecognitionCache) -> Vec<Vec<(Vec<u8>, Option<char>, u32, u32, u64, u64, u32)>> {
-                    cache.entries.iter().map(|bucket| {
-                        bucket.iter().map(|entry| (
-                            entry.pixels.clone(),
-                            entry.result.0,
-                            entry.result.1.to_bits(),
-                            entry.result.2.to_bits(),
-                            entry.sequence,
-                            entry.last_used_sequence,
-                            entry.hit_count,
-                        )).collect()
-                    }).collect()
-                }
-
-                let mut reference = populated_cache();
-                let mut fused = populated_cache();
-                let expected_removed = reference.prune_stale(1_000);
-                let expected_report = reference.audit_integrity(1_000, true);
-                let (actual_removed, actual_report) = fused.maintain_and_audit(1_000, true);
-
-                assert_eq!(actual_removed, expected_removed);
-                assert_eq!(actual_report, expected_report);
-                assert_eq!(fused.bytes, reference.bytes);
-                assert_eq!(snapshot(&fused), snapshot(&reference));
             }
 
             #[test]
