@@ -1164,7 +1164,7 @@ class StockfishUciEngine(private val context: Context) {
                         ),
                         evaluation = suggestionEvaluation,
                         depth = item.optInt("depth").coerceAtLeast(0),
-                        lossCp = item.optInt("loss_cp").coerceAtLeast(0),
+                        lossCp = item.optInt("loss_cp"),
                         reason = item.optString("reason").takeIf {
                             it.isNotBlank() && it != "null"
                         }
@@ -1185,9 +1185,9 @@ class StockfishUciEngine(private val context: Context) {
             )
         }
 
-        val bestMove = json.optString("bestMove").takeIf {
-            it.length in 4..5 && position.parseUciMove(it) != null
-        }
+        // Rust has already validated this UCI move against the exact searched FEN.
+        // Kotlin validates only the wire shape; it must not regenerate legal moves here.
+        val bestMove = json.optString("bestMove").takeIf { it.length in 4..5 }
         val bestSan = json.optString("bestSan").takeIf {
             bestMove != null && it.isNotBlank() && it != "null"
         }
