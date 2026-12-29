@@ -8535,6 +8535,25 @@ pub mod live {
             }
 
             #[test]
+            fn temporal_diagnostics_distinguish_empty_and_useful_history() {
+                let empty = VCacheTemporalDiagnostics::default();
+                assert!(!empty.has_useful_history());
+                assert_eq!(empty.appearance_hit_rate(), 0.0);
+                assert_eq!(empty.uncertainty_rate(), 0.0);
+                let populated = VCacheTemporalDiagnostics {
+                    observations: 4,
+                    board_history_len: 4,
+                    appearance_matches: 3,
+                    appearance_misses: 1,
+                    uncertain_observations: 32,
+                    ..VCacheTemporalDiagnostics::default()
+                };
+                assert!(populated.has_useful_history());
+                assert!((populated.appearance_hit_rate() - 0.75).abs() < f32::EPSILON);
+                assert!((populated.uncertainty_rate() - 0.125).abs() < f32::EPSILON);
+            }
+
+            #[test]
             fn dimensions_are_checked_before_allocating() {
                 assert!(scan_frame(&[], 100, 100, &[], false).is_err());
                 assert!(scan_frame(&[0; 10], 160, 160, &[], false).is_err());
