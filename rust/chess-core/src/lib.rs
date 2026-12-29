@@ -7697,7 +7697,6 @@ pub mod live {
                 bottom: bottom.max(0) as usize,
                 direct_crop: located.is_some(),
             };
-            let _geometry_changed = workspace.geometry_memory.observe(geometry_key, scan_sequence);
             if workspace.geometry != Some(geometry_key) {
                 if workspace.geometry.is_some() {
                     // Geometry changes do not invalidate exact crop classifications:
@@ -7842,91 +7841,10 @@ pub mod live {
                     }
                 }
             }
-            // Record the fresh per-square outcomes for temporal diagnostics and
-            // later transition validation. This memory never overrides classifier output.
-            let temporal_deltas = workspace.temporal.observe(
-                &classified, &scratch.squares, scan_sequence
-            );
-            let change_summary = VCacheSquareChangeSummary::from_deltas(&temporal_deltas);
-            if let Some(previous) = workspace.temporal.board_history.iter().rev().nth(1).cloned() {
-                if let Some(current) = workspace.temporal.latest_snapshot().cloned() {
-                    workspace.transitions.record(&previous, &current);
-                }
-            }
-            let _change_summary = change_summary;
-            workspace.uncertainty_scheduler.update(&temporal_deltas, scan_sequence);
-            workspace.anomaly_detector.observe(
-                &temporal_deltas, &workspace.temporal.squares, scan_sequence
-            );
-            let coherence = VCacheFrameCoherence::evaluate(
-                change_summary, workspace.anomaly_detector.unstable_mask(), &workspace.frame_history
-            );
-            let _coherence = coherence;
-            let cache_hits = 64usize.saturating_sub(misses.len()).min(255) as u8;
-            let cache_misses = misses.len().min(255) as u8;
-            workspace.frame_history.push(VCacheFrameMetrics {
-                sequence: scan_sequence,
-                lookup_hits: cache_hits,
-                lookup_misses: cache_misses,
-                cache_bytes: workspace.cache.bytes.min(u32::MAX as usize) as u32,
-                changed_squares: change_summary.changed_count().min(255) as u8,
-                uncertain_squares: change_summary.uncertain_count().min(255) as u8,
-                stable_squares: change_summary.stable_count().min(255) as u8,
-                elapsed_classify_us: classify_started.elapsed().as_micros().min(u32::MAX as u128) as u32,
-                full_scan: full_recognition_scan,
-            });
             if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
                 let integrity = workspace.cache.audit_integrity(scan_sequence, true);
                 if integrity.repaired {
                     workspace.lookup_stats.record_invalidation();
-                }
-            }
-            if let Some(snapshot) = workspace.temporal.latest_snapshot().cloned() {
-                workspace.board_archive.observe(&snapshot);
-            }
-            for index in 0..64 {
-                let delta = temporal_deltas[index];
-                if !delta.changed && !delta.uncertain && !delta.stable { continue; }
-                let memory = workspace.temporal.squares[index];
-                workspace.square_lineage.record(
-                    index, &scratch.squares[index], memory.last_piece.unwrap_or('.'),
-                    memory.last_confidence, scan_sequence
-                );
-                let kind = if delta.uncertain {
-                    VCacheSquareEventKind::UncertainObservation
-                } else if delta.piece_changed {
-                    if memory.last_piece == Some('.') { VCacheSquareEventKind::EmptySquareDetected }
-                    else { VCacheSquareEventKind::PieceIdentityChanged }
-                } else if delta.appearance_changed {
-                    VCacheSquareEventKind::AppearanceChanged
-                } else if delta.stable {
-                    VCacheSquareEventKind::StableObservation
-                } else {
-                    VCacheSquareEventKind::FirstObservation
-                };
-                workspace.event_history[index].push(VCacheSquareEvent {
-                    sequence: scan_sequence,
-                    square: index as u8,
-                    kind,
-                    piece_before: b'.',
-                    piece_after: memory.last_piece.unwrap_or('.') as u8,
-                    confidence_milli: (memory.last_confidence * 1000.0).round() as u16,
-                    margin_milli: (memory.last_margin * 1000.0).round() as u16,
-                });
-            }
-            if let Some(previous) = workspace.temporal.board_history.iter().rev().nth(1) {
-                let mut confidences = [0.0f32; 64];
-                for (index, value) in confidences.iter_mut().enumerate() {
-                    *value = workspace.temporal.squares[index].last_confidence;
-                }
-                let movements = workspace.movement_history.compare_boards(
-                    &previous.board,
-                    &workspace.temporal.latest_snapshot().map(|snapshot| snapshot.board).unwrap_or(previous.board),
-                    &confidences,
-                    scan_sequence,
-                );
-                for movement in movements {
-                    workspace.motion_patterns.observe(movement);
                 }
             }
             vision_performance().last_classify_us.store(classify_started.elapsed().as_micros() as u64, Ordering::Relaxed);
