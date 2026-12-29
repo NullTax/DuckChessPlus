@@ -1213,7 +1213,7 @@ class StockfishUciEngine(private val context: Context) {
         )
     }
 
-        fun destroyProcess(expectedHandle: Long? = null) {
+    fun destroyProcess(expectedHandle: Long? = null) {
         val handle = synchronized(processLock) {
             val current = nativeProcessHandle
             if (expectedHandle != null && current != expectedHandle) return
