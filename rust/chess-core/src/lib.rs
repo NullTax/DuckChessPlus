@@ -16160,6 +16160,83 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
         .map_or(std::ptr::null_mut(),|value|value.into_raw())
 }
 
+const WHITE_OPENING_DISPLAY_ENTRIES: &[(&str, &str)] = &[
+    ("", "None (Default)"),
+    ("italian", "Italian Game (1.e4 e5 2.Nf3 Nc6 3.Bc4)"),
+    ("ruy_lopez", "Ruy Lopez (1.e4 e5 2.Nf3 Nc6 3.Bb5)"),
+    ("queens_gambit", "Queen's Gambit (1.d4 d5 2.c4)"),
+    ("london", "London System (1.d4 ... 2.Bf4 3.e3)"),
+    ("english", "English Opening (1.c4)"),
+    ("vienna", "Vienna Game (1.e4 e5 2.Nc3)"),
+    ("scotch", "Scotch Game (1.e4 e5 2.Nf3 Nc6 3.d4)"),
+    ("kings_gambit", "King's Gambit (1.e4 e5 2.f4)"),
+    ("evans_gambit", "Evans Gambit (1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.b4)"),
+    ("four_knights", "Four Knights — Four Knights (1.e4 e5 2.Nf3 Nc6 3.Nc3 Nf6)"),
+    ("ponziani", "Ponziani Opening (1.e4 e5 2.Nf3 Nc6 3.c3)"),
+    ("alapin", "Sicilian Alapin (1.e4 c5 2.c3)"),
+    ("smith_morra", "Smith-Morra Gambit (1.e4 c5 2.d4 cxd4 3.c3)"),
+    ("grand_prix", "Grand Prix Attack (1.e4 c5 2.Nc3 ... 3.f4)"),
+    ("catalan", "Catalan Opening (1.d4 Nf6 2.c4 e6 3.g3)"),
+    ("jobava_london", "Jobava London (1.d4 ... 2.Nc3 3.Bf4)"),
+    ("trompowsky", "Trompowsky Attack (1.d4 Nf6 2.Bg5)"),
+    ("reti", "Réti Opening (1.Nf3 d5 2.c4)"),
+    ("kia", "King's Indian Attack (1.Nf3 ... 2.g3 3.Bg2)"),
+    ("nimzo_larsen", "Nimzo-Larsen Attack (1.b3)"),
+    ("colle_system", "Colle System (1.d4 d5 2.Nf3 Nf6 3.e3)"),
+    ("alien_gambit", "Alien Gambit — Forced Knight Sacrifice (Ng5 → Nxf7!!)"),
+    ("bongcloud", "Bongcloud — Troll (1.e4 ... 2.Ke2)"),
+    ("dog_gambit", "Dog Gambit — Troll (1.c3 ... 2.Na3 3.Nc2)"),
+];
+
+const BLACK_OPENING_DISPLAY_ENTRIES: &[(&str, &str)] = &[
+    ("", "None (Default)"),
+    ("sicilian", "Sicilian Defense (1.e4 c5)"),
+    ("french", "French Defense (1.e4 e6 2...d5)"),
+    ("caro_kann", "Caro-Kann Defense (1.e4 c6 2...d5)"),
+    ("kings_indian", "King's Indian Defense (1...Nf6 2...g6 3...Bg7)"),
+    ("queens_gambit_declined", "Queen's Gambit Declined (1.d4 d5 2...e6)"),
+    ("scandinavian", "Scandinavian Defense (1.e4 d5)"),
+    ("pirc", "Pirc Defense (1...d6 2...Nf6 3...g6)"),
+    ("sicilian_najdorf", "Sicilian Najdorf (1.e4 c5 ... 5...a6)"),
+    ("sicilian_dragon", "Sicilian Dragon — Dragon (1.e4 c5 ... 5...g6)"),
+    ("accelerated_dragon", "Accelerated Dragon — Accelerated Dragon (1.e4 c5 2.Nf3 Nc6 3.d4 cxd4 4.Nxd4 g6)"),
+    ("petrov", "Petrov — Petrov Defense (1.e4 e5 2.Nf3 Nf6)"),
+    ("philidor", "Philidor Defense (1.e4 e5 2.Nf3 d6)"),
+    ("stafford", "Stafford Gambit (1.e4 e5 2.Nf3 Nf6 3.Nxe5 Nc6)"),
+    ("alekhine", "Alekhine Defense (1.e4 Nf6)"),
+    ("modern", "Modern Defense (1.e4 g6 2.d4 Bg7)"),
+    ("slav", "Slav Defense (1.d4 d5 2.c4 c6)"),
+    ("queens_gambit_accepted", "Queen's Gambit Accepted (1.d4 d5 2.c4 dxc4)"),
+    ("nimzo_indian", "Nimzo-Indian Defense (1.d4 Nf6 2.c4 e6 3.Nc3 Bb4)"),
+    ("grunfeld", "Grünfeld Defense (1.d4 Nf6 2.c4 g6 3.Nc3 d5)"),
+    ("dutch", "Dutch Defense — Dutch Defense (1.d4 f5)"),
+    ("budapest", "Budapest Gambit (1.d4 Nf6 2.c4 e5)"),
+];
+
+fn opening_display_entries_json(white: bool) -> String {
+    let entries = if white {
+        WHITE_OPENING_DISPLAY_ENTRIES
+    } else {
+        BLACK_OPENING_DISPLAY_ENTRIES
+    };
+    let warning_keys = ["alien_gambit", "bongcloud", "dog_gambit"];
+    serde_json::Value::Array(entries.iter().map(|(key, label)| {
+        serde_json::json!({
+            "key": key,
+            "label": label,
+            "warning": warning_keys.contains(key)
+        })
+    }).collect()).to_string()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpeningEntries(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, white: jboolean
+) -> jstring {
+    env.new_string(opening_display_entries_json(white == JNI_TRUE))
+        .map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
 fn opening_preference_payload(
     fen: &str,
     opening_key: &str,
@@ -16337,6 +16414,29 @@ mod opening_preference_tests {
     use super::opening_preference_payload;
 
     const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    #[test]
+    fn opening_display_metadata_is_rust_owned_and_preserves_the_android_menu() {
+        let white: serde_json::Value =
+            serde_json::from_str(&super::opening_display_entries_json(true)).unwrap();
+        let black: serde_json::Value =
+            serde_json::from_str(&super::opening_display_entries_json(false)).unwrap();
+        assert_eq!(white.as_array().unwrap().len(), 25);
+        assert_eq!(black.as_array().unwrap().len(), 22);
+        assert_eq!(white[1]["key"], "italian");
+        assert_eq!(white[22]["key"], "alien_gambit");
+        assert_eq!(black[1]["key"], "sicilian");
+        assert_eq!(black[0]["label"], "None (Default)");
+        for entries in [&white, &black] {
+            let warnings = entries.as_array().unwrap().iter()
+                .filter(|entry| entry["warning"] == true)
+                .map(|entry| entry["key"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(warnings.contains(&"alien_gambit"));
+            assert!(warnings.contains(&"bongcloud"));
+            assert!(warnings.contains(&"dog_gambit"));
+        }
+    }
 
     #[test]
     fn opening_preference_returns_the_native_book_move() {
