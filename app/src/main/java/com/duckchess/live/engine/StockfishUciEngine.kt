@@ -814,8 +814,13 @@ class StockfishUciEngine(private val context: Context) {
             Log.i("DuckChessEngine", "Starting native Stockfish: path=${bin.absolutePath}, bytes=${bin.length()}, sdk=${Build.VERSION.SDK_INT}, abis=${Build.SUPPORTED_ABIS.joinToString()}")
             val handle = nativeRecoverySessionId
             val profile = resourceProfile(hashMbOverride)
+            val settings = SettingsStore.get(context).settings
+            val effectiveHashOverride = hashMbOverride.takeUnless {
+                settings.thinkingLevel == "maximum" || settings.thinkingLevel == "ultra"
+            }
+            val hashKey = "${settings.thinkingLevel}/$effectiveHashOverride"
             val startup = NativeStockfishTransport.start(
-                handle, bin.absolutePath, profile.first, profile.second
+                handle, bin.absolutePath, hashKey, profile.first, profile.second
             )
             synchronized(processLock) {
                 nativeProcessHandle = handle
