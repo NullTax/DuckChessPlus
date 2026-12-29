@@ -889,6 +889,35 @@ object RustChessCore {
         catch (_: SecurityException) { null }
     }
 
+    fun updateEngineSelection(
+        sessionId: Long,
+        configuredEngineMode: String,
+        engineVersion: String,
+        thinkingLevel: String
+    ): Boolean? {
+        if (!available || sessionId <= 0L || configuredEngineMode.length > 16 ||
+            engineVersion.isBlank() || engineVersion.length > 32 || thinkingLevel.length > 16) return null
+        return try {
+            when (nativeUpdateEngineSelection(
+                sessionId, configuredEngineMode, engineVersion, thinkingLevel
+            )) {
+                1 -> true
+                0 -> false
+                else -> null
+            }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
+    fun clearEngineSelection(sessionId: Long): Boolean {
+        if (!available || sessionId <= 0L) return false
+        return try { nativeClearEngineSelection(sessionId) }
+        catch (_: NullPointerException) { false }
+        catch (_: UnsatisfiedLinkError) { false }
+        catch (_: SecurityException) { false }
+    }
+
     fun engineSelectionPolicy(
         configuredEngineMode: String,
         thinkingLevel: String,
@@ -1419,6 +1448,14 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeClearEngineRequest(sessionId: Long)
+
+    @JvmStatic
+    private external fun nativeUpdateEngineSelection(
+        sessionId: Long, configuredEngineMode: String, engineVersion: String, thinkingLevel: String
+    ): Int
+
+    @JvmStatic
+    private external fun nativeClearEngineSelection(sessionId: Long): Boolean
 
     @JvmStatic
     private external fun nativeEngineSelectionPolicy(
