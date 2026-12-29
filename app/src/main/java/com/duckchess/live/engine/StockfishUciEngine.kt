@@ -170,8 +170,12 @@ class StockfishUciEngine(private val context: Context) {
         } else PowerManager.THERMAL_STATUS_NONE
         val settings = SettingsStore.get(context).settings
         val nativeMode = settings.engineMode == "full"
-        val activeNativeThreads = configuredNativeThreads.takeIf { nativeMode && it > 0 }
-        val activeNativeHash = configuredNativeHashMb.takeIf { nativeMode && it > 0 }
+        val nativeHandle = synchronized(processLock) { nativeProcessHandle }
+        val nativeProfile = if (nativeMode && nativeHandle != null) {
+            NativeStockfishTransport.resourceProfile(nativeHandle)
+        } else null
+        val activeNativeThreads = nativeProfile?.getOrNull(0)
+        val activeNativeHash = nativeProfile?.getOrNull(1)
         val activeWasmHash = configuredWasmHashMb.takeIf { !nativeMode && it > 0 }
         return JSONObject()
             .put("thinking_level", settings.thinkingLevel)
@@ -181,9 +185,7 @@ class StockfishUciEngine(private val context: Context) {
             .put("last_native_eval_file", activeNativeEvalFile)
             .put("last_native_eval_file_small", activeNativeEvalFileSmall)
             .put("native_engine_version_selection", settings.nativeEngineVersion)
-            .put("native_process_alive", synchronized(processLock) {
-                nativeProcessHandle?.let(NativeStockfishTransport::isAlive) == true
-            })
+            .put("native_process_alive", nativeHandle?.let(NativeStockfishTransport::isAlive) == true)
             .put("device_total_ram_mb", (memory.totalMem / (1024L * 1024L)).coerceAtLeast(0L))
             .put("device_available_ram_mb", (memory.availMem / (1024L * 1024L)).coerceAtLeast(0L))
             .put("device_low_memory", memory.lowMemory || activityManager?.isLowRamDevice == true)
@@ -195,10 +197,7 @@ class StockfishUciEngine(private val context: Context) {
             .put("configured_native_hash_mb", activeNativeHash ?: JSONObject.NULL)
             .put("configured_wasm_hash_mb", activeWasmHash ?: JSONObject.NULL)
     }
-    @Volatile private var configuredNativeThreads: Int = -1
-    @Volatile private var configuredNativeHashMb: Int = -1
     private var configuredWasmSkill: Int = -1
-    private var appliedHashKey: String? = null
     @Volatile private var configuredWasmHashMb: Int = -1
     private var pendingWasmBestMoves: Int = 0
     private var consecutiveWasmTimeouts: Int = 0
@@ -763,20 +762,12 @@ class StockfishUciEngine(private val context: Context) {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val effectiveHashOverride = hashMbOverride.takeUnless { level == "maximum" || level == "ultra" }
         val (threads, hashMb) = resourceProfile(effectiveHashOverride)
-        if (threads != configuredNativeThreads) {
-            if (!NativeStockfishTransport.write(handle, "setoption name Threads value $threads")) return false
-            configuredNativeThreads = threads
-        }
-        // Hash is set once. Free RAM moves constantly and resizing mid-game stalls the device,
-        // so only a settings change or a system low-memory signal may change it.
         val key = "$level/$effectiveHashOverride"
-        val mustShrink = hashMb < configuredNativeHashMb && systemLowOnMemory()
-        if ((key != appliedHashKey || mustShrink) && hashMb != configuredNativeHashMb) {
-            if (!NativeStockfishTransport.write(handle, "setoption name Hash value $hashMb")) return false
-            configuredNativeHashMb = hashMb
-        }
-        appliedHashKey = key
-        return true
+        // Android supplies only the low-memory signal; Rust owns option-change policy and
+        // the process's authoritative configured Threads/Hash values.
+        return NativeStockfishTransport.applyResourceProfile(
+            handle, threads, hashMb, key, systemLowOnMemory()
+        ) != null
     }
 
     private fun systemLowOnMemory(): Boolean {
@@ -791,9 +782,10 @@ class StockfishUciEngine(private val context: Context) {
         val existing = synchronized(processLock) { nativeProcessHandle }
         if (existing != null) {
             val ready = NativeStockfishTransport.isAlive(existing)
-            if (ready) {
-                if (applyResourceProfile(existing, hashMbOverride)) {
-                    Log.i("DuckChessEngine", "native_process_reused warmReadyMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} threads=${configuredNativeThreads} hashMb=${configuredNativeHashMb}")
+            if (ready && applyResourceProfile(existing, hashMbOverride)) {
+                val applied = NativeStockfishTransport.resourceProfile(existing)
+                if (applied != null) {
+                    Log.i("DuckChessEngine", "native_process_reused warmReadyMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} threads=${applied[0]} hashMb=${applied[1]}")
                     return true
                 }
             }
@@ -833,16 +825,12 @@ class StockfishUciEngine(private val context: Context) {
                 ?: "Unidentified Stockfish native"
             activeNativeEvalFile = startup.optString("eval_file").takeIf { it.isNotBlank() } ?: "not reported"
             activeNativeEvalFileSmall = startup.optString("eval_file_small").takeIf { it.isNotBlank() } ?: "not reported"
-            configuredNativeThreads = startup.optInt("threads", profile.first)
-            configuredNativeHashMb = startup.optInt("hash_mb", profile.second)
-            val startLevel = SettingsStore.get(context).settings.thinkingLevel
-            appliedHashKey = "$startLevel/${hashMbOverride.takeUnless { startLevel == "maximum" || startLevel == "ultra" }}"
-            Log.i("DuckChessEngine", "native_process_started_rust launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()} threads=${configuredNativeThreads} hashMb=${configuredNativeHashMb}")
+            val startedThreads = startup.optInt("threads", profile.first)
+            val startedHashMb = startup.optInt("hash_mb", profile.second)
+            Log.i("DuckChessEngine", "native_process_started_rust launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()} threads=${startedThreads} hashMb=${startedHashMb}")
             val startedEngineName = activeNativeEngineName
             val startedEvalFile = activeNativeEvalFile
             val startedEvalFileSmall = activeNativeEvalFileSmall
-            val startedThreads = configuredNativeThreads
-            val startedHashMb = configuredNativeHashMb
             ChessPlusStorage.recordEventDeferred(context, "engine_start") {
                 JSONObject()
                     .put("backend", "native_full")
@@ -877,9 +865,11 @@ class StockfishUciEngine(private val context: Context) {
         val handle = synchronized(processLock) {
             nativeProcessHandle ?: throw IOException("Native Stockfish process unavailable")
         }
-        val profile = configuredNativeThreads to configuredNativeHashMb
-        if (profile.first !in 1..16 || profile.second < 32) {
-            throw IOException("Native Stockfish resource profile was not initialized")
+        val configuredProfile = NativeStockfishTransport.resourceProfile(handle)
+            ?: throw IOException("Rust native Stockfish resource profile was not initialized")
+        val profile = configuredProfile[0] to configuredProfile[1]
+        if (profile.first !in 1..16 || profile.second !in 16..1_024) {
+            throw IOException("Rust native Stockfish resource profile is invalid")
         }
         activeBackendStatus = nativeBackendLabel(profile)
         val fullStrengthLevel = SettingsStore.get(context).settings.thinkingLevel == "maximum" ||
@@ -1230,8 +1220,6 @@ class StockfishUciEngine(private val context: Context) {
             val current = nativeProcessHandle
             if (expectedHandle != null && current != expectedHandle) return
             nativeProcessHandle = null
-            configuredNativeThreads = -1
-            configuredNativeHashMb = -1
             current
         }
         handle?.let(NativeStockfishTransport::destroy)
