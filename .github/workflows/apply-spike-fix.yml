@@ -1,0 +1,20 @@
+name: Apply lag spike fix
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/apply-spike-fix.yml]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git apply --recount .github/spike.patch
+          test "$(git hash-object rust/chess-core/src/lib.rs)" = "496ecd1e53732d06476bacc235f87add5faf6cda"
+          git rm -q .github/spike.patch
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git commit -qam "Spread periodic square re-recognition across scans to remove lag spikes"
+          git push
