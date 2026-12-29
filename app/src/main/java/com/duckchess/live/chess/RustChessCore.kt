@@ -37,6 +37,7 @@ data class RustAlienGuidance(val uci: String, val brilliant: Boolean, val reason
 data class RustGuidanceClassification(val brilliant: Boolean, val reason: String)
 data class RustOpeningPreference(
     val move: String?,
+    val san: String?,
     val brilliant: Boolean,
     val reason: String?,
     val forceSingle: Boolean
@@ -830,18 +831,26 @@ object RustChessCore {
           catch (_: RuntimeException) { null }
     }
 
-    fun openingPreference(fen: String, openingKey: String, hasSuggestions: Boolean): RustOpeningPreference? {
-        if (!available || fen.length > 160 || openingKey.length > 64) return null
+    fun openingPreference(
+        fen: String,
+        openingKey: String,
+        mode: String,
+        hasSuggestions: Boolean
+    ): RustOpeningPreference? {
+        if (!available || fen.length > 160 || openingKey.length > 64 ||
+            mode !in setOf("candidate", "apply")) return null
         return try {
-            val raw = nativeOpeningPreference(fen, openingKey, hasSuggestions)
+            val raw = nativeOpeningPreference(fen, openingKey, mode, hasSuggestions)
             if (raw.isBlank() || raw.length > 4096) return null
             val json = org.json.JSONObject(raw)
             val move = if (json.isNull("move")) null else json.optString("move")
                 .takeIf { it.length in 4..5 }
+            val san = if (json.isNull("san")) null else json.optString("san")
+                .takeIf { it.isNotBlank() && it.length <= 32 }
             val brilliant = json.optBoolean("brilliant")
             val reason = if (json.isNull("reason")) null else json.optString("reason")
                 .takeIf { it.isNotBlank() && it.length <= 160 }
-            RustOpeningPreference(move, brilliant, reason, json.optBoolean("force_single"))
+            RustOpeningPreference(move, san, brilliant, reason, json.optBoolean("force_single"))
         } catch (_: NullPointerException) { null }
           catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
@@ -1432,7 +1441,9 @@ object RustChessCore {
     private external fun nativeOpeningEntries(white: Boolean): String
 
     @JvmStatic
-    private external fun nativeOpeningPreference(fen: String, openingKey: String, hasSuggestions: Boolean): String
+    private external fun nativeOpeningPreference(
+        fen: String, openingKey: String, mode: String, hasSuggestions: Boolean
+    ): String
 
     @JvmStatic
     private external fun nativeShouldKeepAlienSingleArrow(fen: String, hasSuggestions: Boolean): Boolean
