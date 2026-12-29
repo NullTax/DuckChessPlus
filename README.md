@@ -1070,7 +1070,7 @@ cd rust/chess-core
 cargo test
 ```
 
-[Open the manual Build workflow](https://github.com/NullTax/DuckChessPlus/actions/workflows/build.yml). The workflow runs Rust and Android checks, builds a debug APK, and uploads it as the `DuckChessPlus-v5.1-debug-apk` artifact. The artifact is a debug build, not a production-signed release.
+[Open the manual Build workflow](https://github.com/NullTax/DuckChessPlus/actions/workflows/build.yml). The workflow runs Rust and Android checks, prepares the configured persistent signing key (or a temporary test key if secrets are not configured), builds the non-debuggable release variant, verifies the APK signature and packaged native libraries, and uploads `DuckChessPlus-v5.1-release-signed-apk` as a 14-day artifact. A temporary test key is not update-compatible with builds signed by a different key.
 
 ## Signing and security
 
