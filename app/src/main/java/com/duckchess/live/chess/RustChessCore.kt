@@ -811,6 +811,60 @@ object RustChessCore {
           catch (_: RuntimeException) { null }
     }
 
+    fun getEngineAnalysisCache(
+        sessionId: Long,
+        fen: String,
+        movetimeMs: Int,
+        multipv: Int,
+        elo: Int?,
+        thinkingLevel: String,
+        positionCommand: String
+    ): String? {
+        if (!available || sessionId <= 0L || fen.isBlank() || fen.length > 160 ||
+            movetimeMs !in 50..120_000 || multipv !in 1..6 ||
+            thinkingLevel.length > 16 || positionCommand.length > 8_192) return null
+        return try {
+            nativeGetEngineAnalysisCache(
+                sessionId, fen, movetimeMs, multipv, elo ?: -1,
+                thinkingLevel, positionCommand
+            )?.takeIf { it.isNotBlank() && it.length <= 65_536 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun putEngineAnalysisCache(
+        sessionId: Long,
+        fen: String,
+        movetimeMs: Int,
+        multipv: Int,
+        elo: Int?,
+        thinkingLevel: String,
+        positionCommand: String,
+        payload: String
+    ): Boolean {
+        if (!available || sessionId <= 0L || fen.isBlank() || fen.length > 160 ||
+            movetimeMs !in 50..120_000 || multipv !in 1..6 ||
+            thinkingLevel.length > 16 || positionCommand.length > 8_192 ||
+            payload.isBlank() || payload.length > 65_536) return false
+        return try {
+            nativePutEngineAnalysisCache(
+                sessionId, fen, movetimeMs, multipv, elo ?: -1,
+                thinkingLevel, positionCommand, payload
+            )
+        } catch (_: UnsatisfiedLinkError) { false }
+          catch (_: SecurityException) { false }
+          catch (_: RuntimeException) { false }
+    }
+
+    fun clearEngineAnalysisCache(sessionId: Long): Boolean {
+        if (!available || sessionId <= 0L) return false
+        return try { nativeClearEngineAnalysisCache(sessionId) }
+        catch (_: UnsatisfiedLinkError) { false }
+        catch (_: SecurityException) { false }
+        catch (_: RuntimeException) { false }
+    }
+
     fun beginWasmUciAccumulator(
         sessionId: Long,
         requestGeneration: Long,
@@ -1489,6 +1543,21 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeWasmHashMb(configuredHashMb: Int): Int
+
+    @JvmStatic
+    private external fun nativeGetEngineAnalysisCache(
+        sessionId: Long, fen: String, movetimeMs: Int, multipv: Int,
+        elo: Int, thinkingLevel: String, positionCommand: String
+    ): String?
+
+    @JvmStatic
+    private external fun nativePutEngineAnalysisCache(
+        sessionId: Long, fen: String, movetimeMs: Int, multipv: Int,
+        elo: Int, thinkingLevel: String, positionCommand: String, payload: String
+    ): Boolean
+
+    @JvmStatic
+    private external fun nativeClearEngineAnalysisCache(sessionId: Long): Boolean
 
     @JvmStatic
     private external fun nativeBeginWasmUciAccumulator(
