@@ -6243,8 +6243,6 @@ pub mod live {
     // transform is also checked because a manual player-side override can normalize it.
     fn starting_layout_matches(observed: &VisionObservation, rotated: bool) -> bool {
         let mut recognized_pieces = 0usize;
-        let mut white_king_recognized = false;
-        let mut black_king_recognized = false;
 
         for square in 0..64 {
             let expected = if rotated {
@@ -6271,13 +6269,10 @@ pub mod live {
 
             if expected != b'.' && confident {
                 recognized_pieces += 1;
-                if expected == b'K' { white_king_recognized = true; }
-                if expected == b'k' { black_king_recognized = true; }
             }
         }
 
-        recognized_pieces >= ORIENTATION_LOCK_MIN_RECOGNIZED_PIECES &&
-            white_king_recognized && black_king_recognized
+        recognized_pieces >= ORIENTATION_LOCK_MIN_RECOGNIZED_PIECES
     }
 
     // This uses the current frame's live vision result; no second capture is triggered.
@@ -6404,6 +6399,13 @@ pub mod live {
         fn orientation_lock_requires_fifteen_confident_pieces_in_the_exact_start_layout() {
             assert!(is_confirmed_starting_position(&partial_starting_observation(15)));
             assert!(!is_confirmed_starting_position(&partial_starting_observation(14)));
+
+            let mut fifteen_non_kings = partial_starting_observation(17);
+            fifteen_non_kings.square_confidences[4] = 0.50;
+            fifteen_non_kings.square_margins[4] = 0.02;
+            fifteen_non_kings.square_confidences[60] = 0.50;
+            fifteen_non_kings.square_margins[60] = 0.02;
+            assert!(is_confirmed_starting_position(&fifteen_non_kings));
 
             let mut moved = vision_observation(START, 0.99);
             moved.board[12] = b'.';
