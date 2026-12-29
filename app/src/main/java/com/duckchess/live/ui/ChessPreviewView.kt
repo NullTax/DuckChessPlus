@@ -49,6 +49,7 @@ class ChessPreviewView @JvmOverloads constructor(
     }
 
     private var board: CharArray = ChessPosition.start().board
+    private var parsedBoardFen: String? = null
     private var orientation: String = "white"
     private var lastMoveUci: String? = null
     private var checkSquare: String? = null
@@ -63,9 +64,28 @@ class ChessPreviewView @JvmOverloads constructor(
         suggestions: List<MoveSuggestion>,
         evaluation: EvalScore?
     ) {
-        val pos = ChessPosition.fromFen("$boardFen w - - 0 1")
-        if (pos != null) this.board = pos.board
-        this.orientation = if (orientation == "black") "black" else "white"
+        val normalizedOrientation = if (orientation == "black") "black" else "white"
+        val boardChanged = boardFen != parsedBoardFen
+        if (boardChanged) {
+            val pos = ChessPosition.fromFen("$boardFen w - - 0 1")
+            if (pos != null) {
+                board = pos.board
+                parsedBoardFen = boardFen
+            }
+        }
+
+        // Capture diagnostics and other service metadata can update many times per
+        // second without changing the visible board. Avoid parsing FEN and redrawing
+        // the preview unless one of its actual visual inputs changed.
+        if (!boardChanged &&
+            this.orientation == normalizedOrientation &&
+            this.lastMoveUci == lastMoveUci &&
+            this.checkSquare == checkSquare &&
+            this.suggestions == suggestions &&
+            this.evaluation == evaluation
+        ) return
+
+        this.orientation = normalizedOrientation
         this.lastMoveUci = lastMoveUci
         this.checkSquare = checkSquare
         this.suggestions = suggestions
