@@ -1001,7 +1001,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     // intentionally observational: it does not throttle, skip, or reorder info lines.
     let mut callback_metrics = SearchCallbackMetrics::new(handle as u64, &fen);
     let mut info_accumulator = NativeUciInfoAccumulator::from_position(
-        &fen, search_position, multipv.clamp(1, 6) as usize
+        &fen, search_position, pv as usize
     );
     let mut stop_sent_at = None;
     if stop_requested.swap(false, Ordering::AcqRel) {
