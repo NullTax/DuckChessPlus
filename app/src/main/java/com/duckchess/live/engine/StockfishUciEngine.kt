@@ -899,12 +899,9 @@ class StockfishUciEngine(private val context: Context) {
         activeBackendStatus = nativeBackendLabel(profile)
         val fullStrengthLevel = SettingsStore.get(context).settings.thinkingLevel == "maximum" ||
             SettingsStore.get(context).settings.thinkingLevel == "ultra"
-        // Maximum and Ultra always use one principal variation; generating every legal
-        // move solely to clamp an unused MultiPV setting adds avoidable work per position.
-        val searchPv = if (fullStrengthLevel) 1 else {
-            val legalCount = pos.legalMoves().size
-            multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
-        }
+        // Rust clamps ordinary MultiPV against the legal-move count from the exact search FEN.
+        // Maximum and Ultra remain fixed to one principal variation.
+        val searchPv = if (fullStrengthLevel) 1 else multipv.coerceIn(1, MAX_MULTIPV)
         val safePositionCommand = positionCommand
             ?.takeIf { it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN }
             ?: "position fen ${pos.toFen()}"
