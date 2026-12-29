@@ -41,6 +41,11 @@ data class RustOpeningPreference(
     val reason: String?,
     val forceSingle: Boolean
 )
+data class RustOpeningEntry(
+    val key: String,
+    val label: String,
+    val warning: Boolean
+)
 data class RustEngineSelectionPolicy(
     val selectedMode: String, val usesConfirmedMoveHistory: Boolean,
     val thinkingLevelLabel: String, val hashCeilingMb: Int?
@@ -803,6 +808,28 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun openingEntries(white: Boolean): List<RustOpeningEntry>? {
+        if (!available) return null
+        return try {
+            val raw = nativeOpeningEntries(white)
+            if (raw.isBlank() || raw.length > 32_768) return null
+            val array = org.json.JSONArray(raw)
+            if (array.length() !in 1..64) return null
+            val entries = ArrayList<RustOpeningEntry>(array.length())
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: return null
+                val key = item.optString("key")
+                val label = item.optString("label")
+                if (key.length > 64 || label.isBlank() || label.length > 256) return null
+                entries.add(RustOpeningEntry(key, label, item.optBoolean("warning")))
+            }
+            entries
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
     fun openingPreference(fen: String, openingKey: String, hasSuggestions: Boolean): RustOpeningPreference? {
         if (!available || fen.length > 160 || openingKey.length > 64) return null
         return try {
@@ -1371,6 +1398,9 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeAlienGambitGuidance(fen: String): String
+
+    @JvmStatic
+    private external fun nativeOpeningEntries(white: Boolean): String
 
     @JvmStatic
     private external fun nativeOpeningPreference(fen: String, openingKey: String, hasSuggestions: Boolean): String
