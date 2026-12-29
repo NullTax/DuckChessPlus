@@ -29,7 +29,7 @@ mod native_stockfish {
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::Ordering;
@@ -64,60 +64,136 @@ struct SearchCallbackMetrics {
     piece_count: usize,
     started: std::time::Instant,
     info_lines: u64,
+    info_processing_total_us: u64,
+    callback_calls: u64,
     callback_total_us: u64,
     callback_max_us: u64,
     callback_failures: u64,
 }
 
 impl SearchCallbackMetrics {
-    fn new(handle: u64, position_command: &str) -> Self {
-        let piece_count = position_command
-            .split_whitespace()
-            .nth(2)
+    fn new(handle: u64, fen: &str) -> Self {
+        let piece_count = fen.split_whitespace().next()
             .map(|placement| placement.bytes().filter(|byte| byte.is_ascii_alphabetic()).count())
             .unwrap_or(0);
         Self {
-            handle,
-            piece_count,
-            started: std::time::Instant::now(),
-            info_lines: 0,
-            callback_total_us: 0,
-            callback_max_us: 0,
-            callback_failures: 0,
+            handle, piece_count, started: std::time::Instant::now(),
+            info_lines: 0, info_processing_total_us: 0, callback_calls: 0,
+            callback_total_us: 0, callback_max_us: 0, callback_failures: 0,
         }
+    }
+
+    fn record_info_line(&mut self, elapsed: std::time::Duration) {
+        self.info_lines = self.info_lines.saturating_add(1);
+        self.info_processing_total_us = self.info_processing_total_us.saturating_add(
+            elapsed.as_micros().min(u64::MAX as u128) as u64
+        );
     }
 
     fn record_callback(&mut self, elapsed: std::time::Duration, failed: bool) {
         let elapsed_us = elapsed.as_micros().min(u64::MAX as u128) as u64;
-        self.info_lines = self.info_lines.saturating_add(1);
+        self.callback_calls = self.callback_calls.saturating_add(1);
         self.callback_total_us = self.callback_total_us.saturating_add(elapsed_us);
         self.callback_max_us = self.callback_max_us.max(elapsed_us);
-        if failed {
-            self.callback_failures = self.callback_failures.saturating_add(1);
-        }
+        if failed { self.callback_failures = self.callback_failures.saturating_add(1); }
     }
 }
 
 impl Drop for SearchCallbackMetrics {
     fn drop(&mut self) {
         let elapsed_ms = self.started.elapsed().as_millis();
-        let average_us = if self.info_lines == 0 {
-            0
-        } else {
-            self.callback_total_us / self.info_lines
+        let average_us = if self.callback_calls == 0 { 0 } else {
+            self.callback_total_us / self.callback_calls
         };
         super::core_log(&format!(
-            "stockfish.search.callback_metrics handle={} piece_count={} info_lines={} callback_total_us={} callback_avg_us={} callback_max_us={} callback_failures={} elapsed_ms={}",
-            self.handle,
-            self.piece_count,
-            self.info_lines,
-            self.callback_total_us,
-            average_us,
-            self.callback_max_us,
-            self.callback_failures,
-            elapsed_ms
+            "stockfish.search.callback_metrics handle={} piece_count={} info_lines={} info_processing_total_us={} callback_calls={} callback_total_us={} callback_avg_us={} callback_max_us={} callback_failures={} elapsed_ms={}",
+            self.handle, self.piece_count, self.info_lines, self.info_processing_total_us,
+            self.callback_calls, self.callback_total_us, average_us,
+            self.callback_max_us, self.callback_failures, elapsed_ms
         ));
     }
+}
+
+struct NativeUciInfoAccumulator {
+    fen: String,
+    position: crate::live::position::Position,
+    lines: BTreeMap<usize, serde_json::Value>,
+    mate_zero: bool,
+    last_published_at: Option<std::time::Instant>,
+}
+
+impl NativeUciInfoAccumulator {
+    fn new(fen: &str) -> Option<Self> {
+        Some(Self {
+            fen: fen.to_owned(),
+            position: crate::live::position::Position::parse(fen)?,
+            lines: BTreeMap::new(),
+            mate_zero: false,
+            last_published_at: None,
+        })
+    }
+
+    fn ingest(&mut self, line: &str) -> bool {
+        self.mate_zero |= super::uci_line_reports_mate_zero(line);
+        if !line.contains(" pv ") { return false; }
+        let Some(encoded) = super::parse_uci_info_json(&self.fen, line) else { return false; };
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&encoded) else { return false; };
+        let Some(rank) = value.get("rank").and_then(serde_json::Value::as_u64).map(|v| v as usize) else {
+            return false;
+        };
+        let Some(movement) = value.get("move").and_then(serde_json::Value::as_str) else {
+            return false;
+        };
+        let Some(san) = super::san_for_uci(&self.position, movement) else { return false; };
+        value["san"] = serde_json::Value::String(san);
+        self.lines.insert(rank, value);
+        true
+    }
+
+    fn should_publish(&self, enabled: bool, now: std::time::Instant) -> bool {
+        enabled && !self.lines.is_empty() && self.last_published_at.map_or(true, |last| {
+            now.duration_since(last) >= Duration::from_millis(40)
+        })
+    }
+
+    fn payload(&mut self, final_result: bool, best_move: Option<&str>) -> String {
+        self.last_published_at = Some(std::time::Instant::now());
+        serde_json::json!({
+            "lines": self.lines.values().cloned().collect::<Vec<_>>(),
+            "mateZero": self.mate_zero,
+            "bestmove": best_move,
+            "final": final_result
+        }).to_string()
+    }
+}
+
+fn notify_analysis_callback(
+    env: &mut JNIEnv<'_>,
+    callback: &JObject<'_>,
+    payload: &str,
+    metrics: &mut SearchCallbackMetrics,
+) {
+    let callback_started = std::time::Instant::now();
+    let mut callback_failed = false;
+    match env.new_string(payload) {
+        Ok(value) => {
+            let object = JObject::from(value);
+            if env.call_method(
+                callback, "accept", "(Ljava/lang/Object;)V",
+                &[JValue::Object(&object)]
+            ).is_err() {
+                callback_failed = true;
+            }
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+                callback_failed = true;
+            }
+        }
+        Err(_) => {
+            callback_failed = true;
+        }
+    }
+    metrics.record_callback(callback_started.elapsed(), callback_failed);
 }
 
 struct NativeProcess {
@@ -608,16 +684,21 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeSearch(
     mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
-    position_command: JString<'_>, movetime_ms: jlong, multipv: jint,
-    elo: jint, continuous: jboolean, callback: JObject<'_>
+    position_command: JString<'_>, fen: JString<'_>, movetime_ms: jlong, multipv: jint,
+    elo: jint, continuous: jboolean, stream_updates: jboolean, callback: JObject<'_>
 ) -> jstring {
     if handle <= 0 || movetime_ms < 0 { return return_java_string(&mut env, "\0ERROR:Invalid native search arguments"); }
     let Some(position_command) = read_java_string(&mut env, &position_command) else {
         return return_java_string(&mut env, "\0ERROR:Invalid UCI position command");
     };
+    let Some(fen) = read_java_string(&mut env, &fen) else {
+        return return_java_string(&mut env, "\0ERROR:Invalid search FEN");
+    };
     if !position_command.starts_with("position fen ") || position_command.len() > MAX_UCI_COMMAND_BYTES ||
-        !position_command.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
-        return return_java_string(&mut env, "\0ERROR:Unsafe UCI position command");
+        !position_command.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) ||
+        fen.len() > 160 || !fen.is_ascii() ||
+        crate::live::position::Position::parse(&fen).is_none() {
+        return return_java_string(&mut env, "\0ERROR:Unsafe UCI position command or invalid FEN");
     }
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return return_java_string(&mut env, "\0ERROR:Native Stockfish process unavailable"); };
@@ -754,7 +835,11 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     go_sent.store(true, Ordering::Release);
     // Aggregate synchronous JNI/Kotlin callback cost for this position. This is
     // intentionally observational: it does not throttle, skip, or reorder info lines.
-    let mut callback_metrics = SearchCallbackMetrics::new(handle as u64, &position_command);
+    let mut callback_metrics = SearchCallbackMetrics::new(handle as u64, &fen);
+    let mut info_accumulator = match NativeUciInfoAccumulator::new(&fen) {
+        Some(value) => value,
+        None => return fail(&mut env, "Invalid Stockfish search FEN".to_owned()),
+    };
     let mut stop_sent_at = None;
     if stop_requested.swap(false, Ordering::AcqRel) {
         if let Err(error) = write("stop") {
@@ -817,27 +902,15 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         match read(wait) {
             Ok(Some(line)) if line.starts_with("info ") => {
                 last_output_at = std::time::Instant::now();
-                let callback_started = std::time::Instant::now();
-                let mut callback_failed = false;
-                match env.new_string(&line) {
-                    Ok(java_line) => {
-                        let object = JObject::from(java_line);
-                        if env.call_method(
-                            &callback, "accept", "(Ljava/lang/Object;)V",
-                            &[JValue::Object(&object)]
-                        ).is_err() {
-                            callback_failed = true;
-                        }
-                        if env.exception_check().unwrap_or(false) {
-                            let _ = env.exception_clear();
-                            callback_failed = true;
-                        }
-                    }
-                    Err(_) => {
-                        callback_failed = true;
-                    }
+                let processing_started = std::time::Instant::now();
+                let has_valid_pv = info_accumulator.ingest(&line);
+                callback_metrics.record_info_line(processing_started.elapsed());
+                if has_valid_pv && info_accumulator.should_publish(
+                    stream_updates == JNI_TRUE, std::time::Instant::now()
+                ) {
+                    let payload = info_accumulator.payload(false, None);
+                    notify_analysis_callback(&mut env, &callback, &payload, &mut callback_metrics);
                 }
-                callback_metrics.record_callback(callback_started.elapsed(), callback_failed);
             }
             Ok(Some(line)) if line.starts_with("bestmove ") => {
                 search_active.store(false, Ordering::Release);
@@ -845,6 +918,9 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 stop_requested.store(false, Ordering::Release);
                 stop_sent.store(false, Ordering::Release);
                 super::core_log(&format!("stockfish.search.bestmove handle={} result={}", handle, line));
+                let best_move = line.split_whitespace().nth(1).filter(|value| *value != "(none)");
+                let payload = info_accumulator.payload(true, best_move);
+                notify_analysis_callback(&mut env, &callback, &payload, &mut callback_metrics);
                 return return_java_string(&mut env, &line);
             }
             Ok(Some(_)) => { last_output_at = std::time::Instant::now(); }
