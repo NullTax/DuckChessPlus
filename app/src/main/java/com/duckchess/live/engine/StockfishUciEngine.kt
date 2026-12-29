@@ -17,7 +17,6 @@ import com.duckchess.live.model.MoveSuggestion
 import com.duckchess.live.storage.ChessPlusStorage
 import java.io.File
 import java.io.IOException
-import java.util.LinkedHashMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -104,13 +103,6 @@ class StockfishUciEngine(private val context: Context) {
     private fun invalidateCurrentRequest() {
         if (RustChessCore.invalidateEngineRequest(nativeRecoverySessionId) == null) {
             activeBackendStatus = "Rust engine request coordinator unavailable"
-        }
-    }
-
-    private val cacheLock = Any()
-    private val analysisCache = object : LinkedHashMap<AnalysisCacheKey, AnalysisSnapshot>(96, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<AnalysisCacheKey, AnalysisSnapshot>?): Boolean {
-            return size > MAX_CACHE_ENTRIES
         }
     }
 
@@ -255,15 +247,23 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private fun getCachedAnalysis(key: AnalysisCacheKey): AnalysisSnapshot? {
-        synchronized(cacheLock) {
-            return analysisCache[key]
-        }
+        val payload = RustChessCore.getEngineAnalysisCache(
+            nativeRecoverySessionId, key.fen, key.movetimeMs, key.multipv,
+            key.elo, key.thinkingLevel, key.positionCommand
+        ) ?: return null
+        val position = ChessPosition.fromFen(key.fen) ?: return null
+        return runCatching { decodeNativeAnalysisSnapshot(position, payload) }
+            .onFailure { error ->
+                Log.w("DuckChessEngine", "rust_analysis_cache_decode_failed", error)
+            }
+            .getOrNull()
     }
 
-    private fun putCachedAnalysis(key: AnalysisCacheKey, snapshot: AnalysisSnapshot) {
-        synchronized(cacheLock) {
-            analysisCache[key] = snapshot
-        }
+    private fun putCachedAnalysis(key: AnalysisCacheKey, payload: String) {
+        RustChessCore.putEngineAnalysisCache(
+            nativeRecoverySessionId, key.fen, key.movetimeMs, key.multipv,
+            key.elo, key.thinkingLevel, key.positionCommand, payload
+        )
     }
 
     fun stopCurrentSearch() {
@@ -294,7 +294,7 @@ class StockfishUciEngine(private val context: Context) {
         lastNativeLaunchFailure = null
         RustChessCore.clearEngineSelection(nativeRecoverySessionId)
         activeBackendStatus = "DuckIdler idle"
-        synchronized(cacheLock) { analysisCache.clear() }
+        RustChessCore.clearEngineAnalysisCache(nativeRecoverySessionId)
     }
 
     private fun requestActiveSearchStop() {
@@ -451,7 +451,7 @@ class StockfishUciEngine(private val context: Context) {
             clearNativeFailureState()
             destroyProcess()
             wasmEngine.destroy()
-            synchronized(cacheLock) { analysisCache.clear() }
+            RustChessCore.clearEngineAnalysisCache(nativeRecoverySessionId)
         }
         val requestedPv = multipv.coerceIn(1, MAX_MULTIPV)
         val clampedCacheMovetime = movetimeMs.coerceIn(50, 120_000)
@@ -922,7 +922,7 @@ class StockfishUciEngine(private val context: Context) {
         if (!isCurrentRequest(reqGen)) {
             return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
         }
-        if (snapshot.bestMove != null) putCachedAnalysis(cacheKey, snapshot)
+        if (snapshot.bestMove != null) putCachedAnalysis(cacheKey, snapshotPayload)
         return snapshot
     }
 
@@ -1105,7 +1105,7 @@ class StockfishUciEngine(private val context: Context) {
                 throw IOException("WASM Stockfish ended search before a clean bestmove")
             }
             if (!sentStop && gotBestMove && isCurrentRequest(reqGen) && snapshot.bestMove != null) {
-                putCachedAnalysis(cacheKey, snapshot)
+                putCachedAnalysis(cacheKey, snapshotPayload)
             }
             return snapshot
         } finally {
@@ -1230,6 +1230,7 @@ class StockfishUciEngine(private val context: Context) {
         RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
         RustChessCore.clearEngineRequest(nativeRecoverySessionId)
         RustChessCore.clearEngineSelection(nativeRecoverySessionId)
+        RustChessCore.clearEngineAnalysisCache(nativeRecoverySessionId)
         executor.shutdownNow()
         watchdog.shutdownNow()
     }
@@ -1238,8 +1239,7 @@ class StockfishUciEngine(private val context: Context) {
         private val NEXT_NATIVE_RECOVERY_SESSION_ID = AtomicLong(1L)
         private const val ENGINE_WORKER_THREAD_NAME = "duckchess-stockfish"
         private const val CONTINUOUS_IDLE_TIMEOUT_MS = 120_000L
-                private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 8_192
-                private const val MAX_MULTIPV = 6
+        private const val MAX_MULTIPV = 6
     }
 }
