@@ -1390,11 +1390,11 @@ fn record_wasm_uci_info_line(
     if session_id <= 0 || request_generation == 0 || line.len() > native_stockfish::MAX_UCI_LINE_BYTES {
         return None;
     }
-    let accumulator = {
+    let shared_accumulator = {
         let states = wasm_uci_info_accumulators().lock().ok()?;
         states.get(&(session_id, request_generation))?.clone()
     };
-    let Ok(mut accumulator) = accumulator.lock() else { return None; };
+    let Ok(mut accumulator) = shared_accumulator.lock() else { return None; };
     let accepted = accumulator.ingest(line);
     if accepted && accumulator.should_publish(stream_updates, std::time::Instant::now()) {
         Some(accumulator.snapshot_payload(None, false, false))
@@ -1409,11 +1409,11 @@ fn finish_wasm_uci_info_accumulator(
     if session_id <= 0 || request_generation == 0 || best_move.len() > 5 {
         return None;
     }
-    let accumulator = {
+    let shared_accumulator = {
         let mut states = wasm_uci_info_accumulators().lock().ok()?;
         states.remove(&(session_id, request_generation))?
     };
-    let mut accumulator = accumulator.lock().ok()?;
+    let mut accumulator = shared_accumulator.lock().ok()?;
     Some(accumulator.snapshot_payload(
         (!best_move.is_empty()).then_some(best_move),
         no_legal_best_move,
@@ -1509,7 +1509,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBeginWa
         Ok(value) => value.into(),
         Err(_) => return JNI_FALSE,
     };
-    if begin_wasm_uci_info_accumulator(
+    if request_generation <= 0 || begin_wasm_uci_info_accumulator(
         session_id, request_generation as u64, &fen, multipv.clamp(1, 6) as usize
     ) { JNI_TRUE } else { JNI_FALSE }
 }
@@ -1523,6 +1523,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAccumul
         Ok(value) => value.into(),
         Err(_) => return std::ptr::null_mut(),
     };
+    if request_generation <= 0 { return std::ptr::null_mut(); }
     let Some(payload) = record_wasm_uci_info_line(
         session_id, request_generation as u64, &line, stream_updates == JNI_TRUE
     ) else { return std::ptr::null_mut(); };
@@ -1538,6 +1539,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFinishW
         Ok(value) => value.into(),
         Err(_) => return std::ptr::null_mut(),
     };
+    if request_generation <= 0 { return std::ptr::null_mut(); }
     let Some(payload) = finish_wasm_uci_info_accumulator(
         session_id, request_generation as u64, &best_move, no_legal_best_move == JNI_TRUE
     ) else { return std::ptr::null_mut(); };
@@ -1548,7 +1550,9 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFinishW
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClearWasmUciAccumulator(
     _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, request_generation: jlong,
 ) {
-    clear_wasm_uci_info_accumulator(session_id, request_generation as u64);
+    if request_generation > 0 {
+        clear_wasm_uci_info_accumulator(session_id, request_generation as u64);
+    }
 }
 
 
