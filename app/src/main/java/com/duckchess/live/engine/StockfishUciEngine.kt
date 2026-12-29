@@ -11,15 +11,12 @@ import com.duckchess.live.chess.ChessPosition
 import com.duckchess.live.chess.RustChessCore
 import com.duckchess.live.config.SettingsStore
 import com.duckchess.live.model.AnalysisSnapshot
-import com.duckchess.live.model.EngineLine
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.EvalType
 import com.duckchess.live.model.MoveSuggestion
-import com.duckchess.live.service.NativeLivePipeline
 import com.duckchess.live.storage.ChessPlusStorage
 import java.io.File
 import java.io.IOException
-import java.util.LinkedHashMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -27,52 +24,30 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.max
-import kotlin.math.min
-
-internal object NativeEngineRecoveryPolicy {
-    fun retryDelayMs(failureCount: Int): Long {
-        val exponent = (failureCount.coerceAtLeast(1) - 1).coerceAtMost(5)
-        return (1_000L shl exponent).coerceAtMost(30_000L)
-    }
-
-    fun shouldRetry(nowElapsedMs: Long, retryAtElapsedMs: Long): Boolean =
-        nowElapsedMs >= retryAtElapsedMs
-
-    fun remainingDelayMs(nowElapsedMs: Long, retryAtElapsedMs: Long): Long =
-        (retryAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
-}
 
 internal object WasmEngineStopPolicy {
     const val ACK_TIMEOUT_MS = 2_500L
 }
 
 internal object NativeEngineSelectionPolicy {
+    private fun policy(
+        configuredEngineMode: String,
+        thinkingLevel: String,
+        requestedHashMb: Int? = null
+    ) = RustChessCore.engineSelectionPolicy(configuredEngineMode, thinkingLevel, requestedHashMb)
+        ?: error("Rust engine-selection policy is unavailable")
+
     fun selectedMode(configuredEngineMode: String): String =
-        RustChessCore.engineSelectionPolicy(configuredEngineMode, "balanced")?.selectedMode
-            ?: if (configuredEngineMode == "full") "full" else "lite"
+        policy(configuredEngineMode, "balanced").selectedMode
 
     fun usesConfirmedMoveHistory(thinkingLevel: String): Boolean =
-        RustChessCore.engineSelectionPolicy("lite", thinkingLevel)?.usesConfirmedMoveHistory
-            ?: (thinkingLevel == "ultra")
+        policy("lite", thinkingLevel).usesConfirmedMoveHistory
 
     fun thinkingLevelLabel(thinkingLevel: String): String =
-        RustChessCore.engineSelectionPolicy("lite", thinkingLevel)?.thinkingLevelLabel
-            ?: when (thinkingLevel) {
-                "fast" -> "Fast"
-                "balanced" -> "Balanced"
-                "maximum" -> "Maximum"
-                "ultra" -> "Ultra"
-                else -> "Analysis"
-            }
+        policy("lite", thinkingLevel).thinkingLevelLabel
 
     fun hashCeiling(thinkingLevel: String, requestedHashMb: Int?): Int? =
-        RustChessCore.engineSelectionPolicy("lite", thinkingLevel, requestedHashMb)?.hashCeilingMb
-            ?: when (thinkingLevel) {
-                "maximum" -> 878
-                "ultra" -> 1_024
-                else -> null
-            }
+        policy("lite", thinkingLevel, requestedHashMb).hashCeilingMb
 }
 
 /**
@@ -120,30 +95,14 @@ class StockfishUciEngine(private val context: Context) {
 
     private val wasmEngine by lazy { WebViewStockfishEngine(context) }
     private val fallback = FallbackTacticalEngine()
-    private val generation = AtomicLong(0L)
-    @Volatile private var nativeRequestCoordination = false
 
-    private fun isCurrentRequest(requestGeneration: Long): Boolean {
-        if (requestGeneration != generation.get()) return false
-        if (!nativeRequestCoordination) return true
-        return RustChessCore.isCurrentEngineRequest(nativeRecoverySessionId, requestGeneration) ?: true
-    }
+    /** Rust is the sole authority for engine request generations and staleness. */
+    private fun isCurrentRequest(requestGeneration: Long): Boolean =
+        RustChessCore.isCurrentEngineRequest(nativeRecoverySessionId, requestGeneration) == true
 
     private fun invalidateCurrentRequest() {
-        generation.incrementAndGet()
-        nativeRequestCoordination = true
-        val nativeGeneration = RustChessCore.invalidateEngineRequest(nativeRecoverySessionId)
-        if (nativeGeneration != null) {
-            generation.set(nativeGeneration)
-        } else {
-            nativeRequestCoordination = false
-        }
-    }
-
-    private val cacheLock = Any()
-    private val analysisCache = object : LinkedHashMap<AnalysisCacheKey, AnalysisSnapshot>(96, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<AnalysisCacheKey, AnalysisSnapshot>?): Boolean {
-            return size > MAX_CACHE_ENTRIES
+        if (RustChessCore.invalidateEngineRequest(nativeRecoverySessionId) == null) {
+            activeBackendStatus = "Rust engine request coordinator unavailable"
         }
     }
 
@@ -152,20 +111,24 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile
     private var nativeProcessHandle: Long? = null
 
-    @Volatile private var nativeFailed = false
-    @Volatile private var nativeFailureStreak = 0
-    @Volatile private var nextNativeRetryAtMs = 0L
     private val nativeRecoverySessionId = NEXT_NATIVE_RECOVERY_SESSION_ID.getAndIncrement()
     @Volatile private var lastNativeFailureDetail: String? = null
     @Volatile private var lastNativeLaunchFailure: String? = null
     @Volatile private var latestAsyncRequest: PendingAnalysisRequest? = null
     @Volatile private var nativeRecoveryFuture: ScheduledFuture<*>? = null
     private val nativeRecoveryLock = Any()
-    @Volatile private var activeEngineMode: String? = null
     @Volatile private var activeBackendStatus: String = "Engine idle"
     @Volatile private var activeNativeEngineName: String = "Stockfish native"
     @Volatile private var activeNativeEvalFile: String = "not reported"
     @Volatile private var activeNativeEvalFileSmall: String = "not reported"
+
+    private fun nativeRecoveryState() =
+        RustChessCore.nativeEngineRecoveryState(nativeRecoverySessionId)
+
+    private fun nativeRecoveryFailed(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        val state = nativeRecoveryState() ?: return true
+        return state.failureCount > 0 && !state.retryDue(nowElapsedMs)
+    }
 
     val engineStatus: String
         get() = activeBackendStatus
@@ -185,8 +148,12 @@ class StockfishUciEngine(private val context: Context) {
         } else PowerManager.THERMAL_STATUS_NONE
         val settings = SettingsStore.get(context).settings
         val nativeMode = settings.engineMode == "full"
-        val activeNativeThreads = configuredNativeThreads.takeIf { nativeMode && it > 0 }
-        val activeNativeHash = configuredNativeHashMb.takeIf { nativeMode && it > 0 }
+        val nativeHandle = synchronized(processLock) { nativeProcessHandle }
+        val nativeProfile = if (nativeMode && nativeHandle != null) {
+            NativeStockfishTransport.resourceProfile(nativeHandle)
+        } else null
+        val activeNativeThreads = nativeProfile?.getOrNull(0)
+        val activeNativeHash = nativeProfile?.getOrNull(1)
         val activeWasmHash = configuredWasmHashMb.takeIf { !nativeMode && it > 0 }
         return JSONObject()
             .put("thinking_level", settings.thinkingLevel)
@@ -196,9 +163,7 @@ class StockfishUciEngine(private val context: Context) {
             .put("last_native_eval_file", activeNativeEvalFile)
             .put("last_native_eval_file_small", activeNativeEvalFileSmall)
             .put("native_engine_version_selection", settings.nativeEngineVersion)
-            .put("native_process_alive", synchronized(processLock) {
-                nativeProcessHandle?.let(NativeStockfishTransport::isAlive) == true
-            })
+            .put("native_process_alive", nativeHandle?.let(NativeStockfishTransport::isAlive) == true)
             .put("device_total_ram_mb", (memory.totalMem / (1024L * 1024L)).coerceAtLeast(0L))
             .put("device_available_ram_mb", (memory.availMem / (1024L * 1024L)).coerceAtLeast(0L))
             .put("device_low_memory", memory.lowMemory || activityManager?.isLowRamDevice == true)
@@ -210,10 +175,7 @@ class StockfishUciEngine(private val context: Context) {
             .put("configured_native_hash_mb", activeNativeHash ?: JSONObject.NULL)
             .put("configured_wasm_hash_mb", activeWasmHash ?: JSONObject.NULL)
     }
-    @Volatile private var configuredNativeThreads: Int = -1
-    @Volatile private var configuredNativeHashMb: Int = -1
     private var configuredWasmSkill: Int = -1
-    private var appliedHashKey: String? = null
     @Volatile private var configuredWasmHashMb: Int = -1
     private var pendingWasmBestMoves: Int = 0
     private var consecutiveWasmTimeouts: Int = 0
@@ -223,67 +185,44 @@ class StockfishUciEngine(private val context: Context) {
 
     private fun resourceProfile(hashMbOverride: Int? = null): Pair<Int, Int> {
         val level = SettingsStore.get(context).settings.thinkingLevel
-        // Maximum and Ultra use fixed Stockfish Hash sizes; ignore per-request adaptive overrides.
         val effectiveHashOverride = hashMbOverride.takeUnless { level == "maximum" || level == "ultra" }
         val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
-        if (level == "fast") return 1 to 16
-        if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
-        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val memoryAware = level == "maximum" || level == "ultra"
+
+        // Fast/Balanced keep their fixed profiles. Maximum/Ultra pass live Android
+        // resource signals to Rust, where the complete thread/hash policy is evaluated.
+        val activityManager = if (memoryAware) {
+            context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        } else null
+        val powerManager = if (memoryAware) {
+            context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        } else null
         val memoryInfo = ActivityManager.MemoryInfo()
-        try { activityManager?.getMemoryInfo(memoryInfo) } catch (_: Throwable) { }
-        val totalRamMb = (memoryInfo.totalMem / (1024L * 1024L))
-            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 2_048
-        val availableRamMb = (memoryInfo.availMem / (1024L * 1024L))
-            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: totalRamMb
-        val lowMemory = memoryInfo.lowMemory || activityManager?.isLowRamDevice == true
-        val powerSave = powerManager?.isPowerSaveMode == true
-        val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (memoryAware) {
+            try { activityManager?.getMemoryInfo(memoryInfo) } catch (_: Throwable) { }
+        }
+        val totalRamMb = if (memoryAware) {
+            (memoryInfo.totalMem / (1024L * 1024L))
+                .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 2_048
+        } else 2_048
+        val availableRamMb = if (memoryAware) {
+            (memoryInfo.availMem / (1024L * 1024L))
+                .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: totalRamMb
+        } else totalRamMb
+        val lowMemory = memoryAware && (memoryInfo.lowMemory || activityManager?.isLowRamDevice == true)
+        val powerSave = memoryAware && powerManager?.isPowerSaveMode == true
+        val thermalStatus = if (memoryAware && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try { powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE }
             catch (_: Throwable) { PowerManager.THERMAL_STATUS_NONE }
         } else PowerManager.THERMAL_STATUS_NONE
 
-        RustChessCore.computeNativeEngineResourceProfile(
+        val computed = RustChessCore.computeNativeEngineResourceProfile(
             totalRamMb, availableRamMb, availableCores, lowMemory, powerSave, thermalStatus,
             level, effectiveHashOverride ?: -1
-        )?.let { computed ->
-            return computed[0] to computed[1]
-        }
-
-        // Conservative fallback for unsupported ABIs and JVM-only tests.
-        var threads = min(8, availableCores)
-        if (lowMemory || powerSave) threads = min(threads, max(1, availableCores / 2))
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) threads = min(threads, max(1, (availableCores * 3) / 4))
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) threads = min(threads, 3)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) threads = 1
-        var maxHashMb = when {
-            totalRamMb <= 4_096 -> 512
-            totalRamMb <= 6_144 -> 768
-            else -> 1_024
-        }
-        if (lowMemory) maxHashMb = min(maxHashMb, 256)
-        if (powerSave) maxHashMb = min(maxHashMb, 512)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) maxHashMb = min(maxHashMb, 512)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) maxHashMb = min(maxHashMb, 384)
-        val physicalCeiling = min(totalRamMb - max(512, totalRamMb / 4),
-            availableRamMb - max(384, totalRamMb / 8)).coerceAtLeast(32).coerceAtMost(maxHashMb)
-        var fraction = 0.40
-        if (lowMemory) fraction = min(fraction, 0.16)
-        if (powerSave) fraction = min(fraction, 0.28)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) fraction = min(fraction, 0.32)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) fraction = min(fraction, 0.24)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) fraction = min(fraction, 0.16)
-        val hashMb = (((totalRamMb * fraction).toInt() / 64) * 64).coerceAtLeast(32).coerceAtMost(physicalCeiling)
-        val absoluteHashCap = when (level) {
-            "maximum" -> 878
-            "ultra" -> 1_024
-            else -> Int.MAX_VALUE
-        }
-        val requestedCap = effectiveHashOverride?.takeIf { it >= 32 }?.coerceAtMost(absoluteHashCap)
-            ?: absoluteHashCap
-        val stableHashMb = if (level == "maximum" || level == "ultra") absoluteHashCap else min(hashMb, requestedCap)
-        return threads.coerceIn(1, availableCores) to stableHashMb
+        ) ?: error("Rust engine resource policy is unavailable")
+        return computed[0] to computed[1]
     }
+
     private fun nativeBackendLabel(profile: Pair<Int, Int>): String {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val levelLabel = NativeEngineSelectionPolicy.thinkingLevelLabel(level)
@@ -308,15 +247,23 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     private fun getCachedAnalysis(key: AnalysisCacheKey): AnalysisSnapshot? {
-        synchronized(cacheLock) {
-            return analysisCache[key]
-        }
+        val payload = RustChessCore.getEngineAnalysisCache(
+            nativeRecoverySessionId, key.fen, key.movetimeMs, key.multipv,
+            key.elo, key.thinkingLevel, key.positionCommand
+        ) ?: return null
+        val position = ChessPosition.fromFen(key.fen) ?: return null
+        return runCatching { decodeNativeAnalysisSnapshot(position, payload) }
+            .onFailure { error ->
+                Log.w("DuckChessEngine", "rust_analysis_cache_decode_failed", error)
+            }
+            .getOrNull()
     }
 
-    private fun putCachedAnalysis(key: AnalysisCacheKey, snapshot: AnalysisSnapshot) {
-        synchronized(cacheLock) {
-            analysisCache[key] = snapshot
-        }
+    private fun putCachedAnalysis(key: AnalysisCacheKey, payload: String) {
+        RustChessCore.putEngineAnalysisCache(
+            nativeRecoverySessionId, key.fen, key.movetimeMs, key.multipv,
+            key.elo, key.thinkingLevel, key.positionCommand, payload
+        )
     }
 
     fun stopCurrentSearch() {
@@ -342,12 +289,12 @@ class StockfishUciEngine(private val context: Context) {
         requestActiveSearchStop()
         destroyProcess()
         wasmEngine.destroy()
-        nativeFailed = false
-        nativeFailureStreak = 0
-        nextNativeRetryAtMs = 0L
-        activeEngineMode = null
+        RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
+        lastNativeFailureDetail = null
+        lastNativeLaunchFailure = null
+        RustChessCore.clearEngineSelection(nativeRecoverySessionId)
         activeBackendStatus = "DuckIdler idle"
-        synchronized(cacheLock) { analysisCache.clear() }
+        RustChessCore.clearEngineAnalysisCache(nativeRecoverySessionId)
     }
 
     private fun requestActiveSearchStop() {
@@ -368,16 +315,17 @@ class StockfishUciEngine(private val context: Context) {
         val settings = SettingsStore.get(context).settings
         val selectedMode = NativeEngineSelectionPolicy.selectedMode(settings.engineMode)
         if (selectedMode != "full") return
-        val selectedEngineKey = selectedMode + ":" + settings.nativeEngineVersion +
-            when (settings.thinkingLevel) {
-                "maximum" -> ":maximum"
-                "ultra" -> ":ultra"
-                else -> ""
-            }
         try {
             executor.execute {
-                if (nativeProcessHandle != null || nativeFailed) return@execute
-                activeEngineMode = selectedEngineKey
+                if (nativeProcessHandle != null || nativeRecoveryFailed()) return@execute
+                if (RustChessCore.updateEngineSelection(
+                    nativeRecoverySessionId, settings.engineMode,
+                    settings.nativeEngineVersion, settings.thinkingLevel
+                ) == null) {
+                    activeBackendStatus = "Rust engine selection coordinator unavailable"
+                    Log.e("DuckChessEngine", "native_warmup_rejected reason=rust_selection_state_unavailable")
+                    return@execute
+                }
                 if (ensureNativeStartedOnce(settings.nativeEngineVersion)) {
                     activeBackendStatus = "Stockfish 19 Native · Ready"
                     Log.i("DuckChessEngine", "native_warmup_ready version=${settings.nativeEngineVersion}")
@@ -401,12 +349,18 @@ class StockfishUciEngine(private val context: Context) {
         positionCommand: String? = null
     ) {
         synchronized(nativeRecoveryLock) {
-            val fallbackGeneration = generation.incrementAndGet()
-            nativeRequestCoordination = true
-            val nativeGeneration = RustChessCore.beginEngineRequest(nativeRecoverySessionId, pos.toFen(), fallbackGeneration)
-            val reqGen = nativeGeneration ?: fallbackGeneration
-            if (nativeGeneration != null) generation.set(nativeGeneration)
-            else nativeRequestCoordination = false
+            val reqGen = RustChessCore.beginEngineRequest(nativeRecoverySessionId, pos.toFen(), 0L)
+            if (reqGen == null) {
+                activeBackendStatus = "Rust engine request coordinator unavailable"
+                Log.e("DuckChessEngine", "analysis_request_rejected reason=rust_generation_unavailable")
+                val rejected = AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+                try {
+                    onResult(rejected)
+                } catch (callbackError: Exception) {
+                    Log.e("DuckChessEngine", "analysis_rejection_callback_failed", callbackError)
+                }
+                return
+            }
             val submittedAtElapsedMs = SystemClock.elapsedRealtime()
             val request = PendingAnalysisRequest(
                 pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult,
@@ -474,7 +428,7 @@ class StockfishUciEngine(private val context: Context) {
         movetimeMs: Int,
         multipv: Int,
         elo: Int?,
-        reqGen: Long = generation.get(),
+        reqGen: Long,
         continuous: Boolean = false,
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         hashMbOverride: Int? = null,
@@ -488,19 +442,16 @@ class StockfishUciEngine(private val context: Context) {
         // The selected Lite/Full backend is honored in every thinking level. Maximum and Ultra
         // keep full-strength continuous search settings without replacing the selected backend.
         val selectedMode = NativeEngineSelectionPolicy.selectedMode(currentSettings.engineMode)
-        val selectedEngineKey = selectedMode + ":" + currentSettings.nativeEngineVersion +
-            when (thinkingLevel) {
-                "maximum" -> ":maximum"
-                "ultra" -> ":ultra"
-                else -> ""
-            }
         wasmEngine.setPreferFullEngine(selectedMode == "full")
-        if (selectedEngineKey != activeEngineMode) {
-            activeEngineMode = selectedEngineKey
+        val selectionChanged = RustChessCore.updateEngineSelection(
+            nativeRecoverySessionId, currentSettings.engineMode,
+            currentSettings.nativeEngineVersion, thinkingLevel
+        ) ?: throw IllegalStateException("Rust engine selection coordinator is unavailable")
+        if (selectionChanged) {
             clearNativeFailureState()
             destroyProcess()
             wasmEngine.destroy()
-            synchronized(cacheLock) { analysisCache.clear() }
+            RustChessCore.clearEngineAnalysisCache(nativeRecoverySessionId)
         }
         val requestedPv = multipv.coerceIn(1, MAX_MULTIPV)
         val clampedCacheMovetime = movetimeMs.coerceIn(50, 120_000)
@@ -516,9 +467,10 @@ class StockfishUciEngine(private val context: Context) {
         // A native crash is recoverable: retry after a bounded cooldown instead of
         // permanently pinning this engine selection to Lite until the user changes settings.
         val recoveryNowMs = SystemClock.elapsedRealtime()
-        val canRetryNative = RustChessCore.shouldRetryNativeEngine(nativeRecoverySessionId, recoveryNowMs)
-            ?: NativeEngineRecoveryPolicy.shouldRetry(recoveryNowMs, nextNativeRetryAtMs)
-        if (selectedMode == "full" && nativeFailed && canRetryNative) nativeFailed = false
+        var recoveryState = RustChessCore.nativeEngineRecoveryState(nativeRecoverySessionId)
+        var nativeFailed = recoveryState == null ||
+            (recoveryState.failureCount > 0 && !recoveryState.retryDue(recoveryNowMs))
+        var nativeFailureStreak = recoveryState?.failureCount ?: 1
         // Never let a cached Lite result short-circuit a scheduled native Full recovery.
         if (!continuous && !(selectedMode == "full" &&
                 (nativeFailed || nativeFailureStreak > 0)
@@ -569,6 +521,14 @@ class StockfishUciEngine(private val context: Context) {
             markNativeUnavailable("native Full process could not be started")
         }
 
+        // Refresh after startup/search attempts because a failure may have just been recorded
+        // by Rust during this request. Rust remains the source of truth for the recovery state.
+        recoveryState = RustChessCore.nativeEngineRecoveryState(nativeRecoverySessionId)
+        nativeFailed = recoveryState == null ||
+            (recoveryState.failureCount > 0 &&
+                !recoveryState.retryDue(SystemClock.elapsedRealtime()))
+        nativeFailureStreak = recoveryState?.failureCount ?: 1
+
         // During native Full recovery, use Lite for analysis and keep a scheduled retry
         // for the newest trusted position instead of waiting for another player move.
         if (selectedMode == "full" && nativeFailed) {
@@ -584,10 +544,9 @@ class StockfishUciEngine(private val context: Context) {
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         val recoverySuffix = if (selectedMode == "full" && nativeFailed) {
-            val retryNowMs = SystemClock.elapsedRealtime()
-            val remainingMs = RustChessCore.remainingNativeEngineRetryMs(nativeRecoverySessionId, retryNowMs)
-                ?: NativeEngineRecoveryPolicy.remainingDelayMs(retryNowMs, nextNativeRetryAtMs)
-            " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
+            val remainingMs = recoveryState?.remainingDelayMs(SystemClock.elapsedRealtime())
+            if (remainingMs == null) " · Native retry coordinator unavailable"
+            else " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
         } else ""
         val levelLabel = NativeEngineSelectionPolicy.thinkingLevelLabel(thinkingLevel)
         // Native Full is authoritative for every Full/Maximum/Ultra selection.
@@ -687,9 +646,6 @@ class StockfishUciEngine(private val context: Context) {
         ensureStarted(nativeEngineVersion, hashMbOverride)
 
     private fun clearNativeFailureState() {
-        nativeFailed = false
-        nativeFailureStreak = 0
-        nextNativeRetryAtMs = 0L
         lastNativeFailureDetail = null
         lastNativeLaunchFailure = null
         RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
@@ -701,14 +657,15 @@ class StockfishUciEngine(private val context: Context) {
 
     private fun recordNativeFailure(reason: String, error: Throwable?) {
         val nowElapsedMs = SystemClock.elapsedRealtime()
-        val fallbackStreak = (nativeFailureStreak + 1).coerceAtMost(6)
         val rustState = RustChessCore.recordNativeEngineFailure(nativeRecoverySessionId, nowElapsedMs)
-        val streak = rustState?.getOrNull(0)?.toInt()?.coerceIn(1, 6) ?: fallbackStreak
-        val retryAt = rustState?.getOrNull(1) ?: (nowElapsedMs + NativeEngineRecoveryPolicy.retryDelayMs(streak))
-        val delayMs = (retryAt - nowElapsedMs).coerceAtLeast(0L)
-        nativeFailureStreak = streak
-        nextNativeRetryAtMs = retryAt
-        nativeFailed = true
+        if (rustState == null) {
+            lastNativeFailureDetail = "$reason: Rust recovery coordinator unavailable"
+            activeBackendStatus = "Native Full failed · Rust recovery coordinator unavailable"
+            Log.e("DuckChessEngine", activeBackendStatus, error)
+            return
+        }
+        val streak = rustState.failureCount
+        val delayMs = rustState.remainingDelayMs(nowElapsedMs)
         lastNativeFailureDetail = "$reason: ${error?.message ?: lastNativeLaunchFailure ?: "no additional error detail"}"
         ChessPlusStorage.recordEvent(
             context, "engine_failure",
@@ -721,7 +678,7 @@ class StockfishUciEngine(private val context: Context) {
                 .put("retry_delay_ms", delayMs)
                 .put("native_engine", activeNativeEngineName)
                 .put("thinking_level", SettingsStore.get(context).settings.thinkingLevel)
-                .put("generation", generation.get())
+                .put("generation", latestAsyncRequest?.generation ?: 0L)
         )
         if (error == null) Log.w("DuckChessEngine", "$reason; retry in ${delayMs}ms")
         else Log.e("DuckChessEngine", "$reason; retry in ${delayMs}ms", error)
@@ -749,9 +706,11 @@ class StockfishUciEngine(private val context: Context) {
      * Any newer board request cancels this scheduled retry and always wins.
      */
     private fun scheduleNativeRecovery(expectedGeneration: Long, expectedFen: String) {
+        val state = nativeRecoveryState() ?: return
+        if (state.failureCount == 0) return
         val request = latestAsyncRequest ?: return
         if (request.generation != expectedGeneration || request.position.toFen() != expectedFen) return
-        val delayMs = (nextNativeRetryAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(250L)
+        val delayMs = state.remainingDelayMs(SystemClock.elapsedRealtime()).coerceAtLeast(250L)
         synchronized(nativeRecoveryLock) {
             nativeRecoveryFuture?.cancel(false)
             nativeRecoveryFuture = try {
@@ -793,20 +752,12 @@ class StockfishUciEngine(private val context: Context) {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val effectiveHashOverride = hashMbOverride.takeUnless { level == "maximum" || level == "ultra" }
         val (threads, hashMb) = resourceProfile(effectiveHashOverride)
-        if (threads != configuredNativeThreads) {
-            if (!NativeStockfishTransport.write(handle, "setoption name Threads value $threads")) return false
-            configuredNativeThreads = threads
-        }
-        // Hash is set once. Free RAM moves constantly and resizing mid-game stalls the device,
-        // so only a settings change or a system low-memory signal may change it.
         val key = "$level/$effectiveHashOverride"
-        val mustShrink = hashMb < configuredNativeHashMb && systemLowOnMemory()
-        if ((key != appliedHashKey || mustShrink) && hashMb != configuredNativeHashMb) {
-            if (!NativeStockfishTransport.write(handle, "setoption name Hash value $hashMb")) return false
-            configuredNativeHashMb = hashMb
-        }
-        appliedHashKey = key
-        return true
+        // Android supplies only the low-memory signal; Rust owns option-change policy and
+        // the process's authoritative configured Threads/Hash values.
+        return NativeStockfishTransport.applyResourceProfile(
+            handle, threads, hashMb, key, systemLowOnMemory()
+        ) != null
     }
 
     private fun systemLowOnMemory(): Boolean {
@@ -821,9 +772,10 @@ class StockfishUciEngine(private val context: Context) {
         val existing = synchronized(processLock) { nativeProcessHandle }
         if (existing != null) {
             val ready = NativeStockfishTransport.isAlive(existing)
-            if (ready) {
-                if (applyResourceProfile(existing, hashMbOverride)) {
-                    Log.i("DuckChessEngine", "native_process_reused warmReadyMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} threads=${configuredNativeThreads} hashMb=${configuredNativeHashMb}")
+            if (ready && applyResourceProfile(existing, hashMbOverride)) {
+                val applied = NativeStockfishTransport.resourceProfile(existing)
+                if (applied != null) {
+                    Log.i("DuckChessEngine", "native_process_reused warmReadyMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} threads=${applied[0]} hashMb=${applied[1]}")
                     return true
                 }
             }
@@ -853,8 +805,13 @@ class StockfishUciEngine(private val context: Context) {
             Log.i("DuckChessEngine", "Starting native Stockfish: path=${bin.absolutePath}, bytes=${bin.length()}, sdk=${Build.VERSION.SDK_INT}, abis=${Build.SUPPORTED_ABIS.joinToString()}")
             val handle = nativeRecoverySessionId
             val profile = resourceProfile(hashMbOverride)
+            val settings = SettingsStore.get(context).settings
+            val effectiveHashOverride = hashMbOverride.takeUnless {
+                settings.thinkingLevel == "maximum" || settings.thinkingLevel == "ultra"
+            }
+            val hashKey = "${settings.thinkingLevel}/$effectiveHashOverride"
             val startup = NativeStockfishTransport.start(
-                handle, bin.absolutePath, profile.first, profile.second
+                handle, bin.absolutePath, hashKey, profile.first, profile.second
             )
             synchronized(processLock) {
                 nativeProcessHandle = handle
@@ -863,16 +820,12 @@ class StockfishUciEngine(private val context: Context) {
                 ?: "Unidentified Stockfish native"
             activeNativeEvalFile = startup.optString("eval_file").takeIf { it.isNotBlank() } ?: "not reported"
             activeNativeEvalFileSmall = startup.optString("eval_file_small").takeIf { it.isNotBlank() } ?: "not reported"
-            configuredNativeThreads = startup.optInt("threads", profile.first)
-            configuredNativeHashMb = startup.optInt("hash_mb", profile.second)
-            val startLevel = SettingsStore.get(context).settings.thinkingLevel
-            appliedHashKey = "$startLevel/${hashMbOverride.takeUnless { startLevel == "maximum" || startLevel == "ultra" }}"
-            Log.i("DuckChessEngine", "native_process_started_rust launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()} threads=${configuredNativeThreads} hashMb=${configuredNativeHashMb}")
+            val startedThreads = startup.optInt("threads", profile.first)
+            val startedHashMb = startup.optInt("hash_mb", profile.second)
+            Log.i("DuckChessEngine", "native_process_started_rust launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()} threads=${startedThreads} hashMb=${startedHashMb}")
             val startedEngineName = activeNativeEngineName
             val startedEvalFile = activeNativeEvalFile
             val startedEvalFileSmall = activeNativeEvalFileSmall
-            val startedThreads = configuredNativeThreads
-            val startedHashMb = configuredNativeHashMb
             ChessPlusStorage.recordEventDeferred(context, "engine_start") {
                 JSONObject()
                     .put("backend", "native_full")
@@ -907,19 +860,18 @@ class StockfishUciEngine(private val context: Context) {
         val handle = synchronized(processLock) {
             nativeProcessHandle ?: throw IOException("Native Stockfish process unavailable")
         }
-        val profile = configuredNativeThreads to configuredNativeHashMb
-        if (profile.first !in 1..16 || profile.second < 32) {
-            throw IOException("Native Stockfish resource profile was not initialized")
+        val configuredProfile = NativeStockfishTransport.resourceProfile(handle)
+            ?: throw IOException("Rust native Stockfish resource profile was not initialized")
+        val profile = configuredProfile[0] to configuredProfile[1]
+        if (profile.first !in 1..16 || profile.second !in 16..1_024) {
+            throw IOException("Rust native Stockfish resource profile is invalid")
         }
         activeBackendStatus = nativeBackendLabel(profile)
         val fullStrengthLevel = SettingsStore.get(context).settings.thinkingLevel == "maximum" ||
             SettingsStore.get(context).settings.thinkingLevel == "ultra"
-        // Maximum and Ultra always use one principal variation; generating every legal
-        // move solely to clamp an unused MultiPV setting adds avoidable work per position.
-        val searchPv = if (fullStrengthLevel) 1 else {
-            val legalCount = pos.legalMoves().size
-            multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
-        }
+        // Rust clamps ordinary MultiPV against the legal-move count from the exact search FEN.
+        // Maximum and Ultra remain fixed to one principal variation.
+        val searchPv = if (fullStrengthLevel) 1 else multipv.coerceIn(1, MAX_MULTIPV)
         val safePositionCommand = positionCommand
             ?.takeIf { it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN }
             ?: "position fen ${pos.toFen()}"
@@ -933,59 +885,44 @@ class StockfishUciEngine(private val context: Context) {
             return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
         }
 
-            val pvMap = HashMap<Int, EngineLine>()
-            var firstInfoLogged = false
-            var sawMateZero = false
-            var lastUpdateAt = 0L
-            val infoCallback = java.util.function.Consumer<String> { line ->
-                if (line.startsWith("info ")) {
-                    if (NativeLivePipeline.uciLineReportsMateZero(line)) sawMateZero = true
-                    if (line.contains(" pv ")) {
-                        val parsed = parseInfoLine(pos, line)
-                        if (parsed != null) {
-                            pvMap[parsed.rank] = parsed
-                            if (!firstInfoLogged) {
-                                firstInfoLogged = true
-                                Log.i(
-                                    "DuckChessEngine",
-                                    "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - searchStartedAtMs} depth=${parsed.depth}"
-                                )
-                            }
-                            val now = System.currentTimeMillis()
-                            if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS &&
-                                isCurrentRequest(reqGen)) {
-                                lastUpdateAt = now
-                                onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
-                            }
-                        }
+        var firstInfoLogged = false
+        val infoCallback = java.util.function.Consumer<String> { payload ->
+            if (isCurrentRequest(reqGen)) {
+                runCatching {
+                    val snapshot = decodeNativeAnalysisSnapshot(pos, payload)
+                    if (!firstInfoLogged && snapshot.depth > 0) {
+                        firstInfoLogged = true
+                        Log.i(
+                            "DuckChessEngine",
+                            "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - searchStartedAtMs} depth=${snapshot.depth}"
+                        )
                     }
+                    onUpdate?.invoke(snapshot)
+                }.onFailure { error ->
+                    Log.w("DuckChessEngine", "native_analysis_snapshot_decode_failed generation=${reqGen}", error)
                 }
             }
-            val bestLine = NativeStockfishTransport.search(
-                handle = handle,
-                positionCommand = safePositionCommand,
-                movetimeMs = clampedMovetime.toLong(),
-                multipv = searchPv,
-                elo = elo,
-                continuous = continuous,
-                onInfo = infoCallback
-            )
-            val parts = bestLine.trim().split(Regex("\\s+"))
-            if (parts.firstOrNull() != "bestmove") {
-                throw IOException("Rust Stockfish controller returned an invalid bestmove response")
-            }
-            val noLegalBestMove = parts.getOrNull(1) == "(none)"
-            val bestMove = parts.getOrNull(1)
-                ?.takeIf { it != "(none)" }
-                ?.let { pos.parseUciMove(it)?.uci() }
-            val gotBestMove = true
-            val baseSnapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
-            val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
-                baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
-            } else baseSnapshot
-            if (isCurrentRequest(reqGen) && snapshot.bestMove != null) {
-                putCachedAnalysis(cacheKey, snapshot)
-            }
+        }
+        val snapshotPayload = NativeStockfishTransport.search(
+            handle = handle,
+            positionCommand = safePositionCommand,
+            fen = pos.toFen(),
+            movetimeMs = clampedMovetime.toLong(),
+            multipv = searchPv,
+            elo = elo,
+            continuous = continuous,
+            streamUpdates = onUpdate != null,
+            onInfo = infoCallback
+        )
+        val snapshot = try {
+            decodeNativeAnalysisSnapshot(pos, snapshotPayload)
+        } catch (error: Exception) {
+            throw IOException("Rust Stockfish returned an invalid final analysis snapshot", error)
+        }
+        if (!isCurrentRequest(reqGen)) {
+            return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+        }
+        if (snapshot.bestMove != null) putCachedAnalysis(cacheKey, snapshotPayload)
         return snapshot
     }
 
@@ -1020,8 +957,6 @@ class StockfishUciEngine(private val context: Context) {
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         positionCommand: String? = null
     ): AnalysisSnapshot {
-        val legalCount = pos.legalMoves().size
-
         // Drain any pending bestmove from a previously interrupted search BEFORE sending isready
         if (pendingWasmBestMoves > 0) {
             wasmEngine.sendCommand("stop")
@@ -1053,19 +988,18 @@ class StockfishUciEngine(private val context: Context) {
         // stockfish.wasm supports Skill Level (0..20), NOT UCI_LimitStrength / UCI_Elo
         // Stockfish.js Lite and Full expose the same Skill Level range (0..20).
         // The UI maps its approximate 200..3150 strength scale onto that range.
-        val targetSkill = if (elo == null) {
-            20
-        } else {
-            (((elo.coerceIn(200, 3150) - 200) * 20) / (3150 - 200)).coerceIn(0, 20)
-        }
+        val targetSkill = RustChessCore.wasmSkillLevel(elo)
+            ?: throw IOException("Rust WASM skill policy is unavailable")
         if (targetSkill != configuredWasmSkill) {
             wasmEngine.sendCommand("setoption name Skill Level value $targetSkill")
             configuredWasmSkill = targetSkill
         }
 
         wasmEngine.sendCommand("setoption name UCI_ShowWDL value true")
-        val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
-        val wasmHashMb = resourceProfile().second.coerceAtMost(128)
+        val searchPv = RustChessCore.clampUciMultiPv(pos.toFen(), multipv)
+            ?: throw IOException("Rust WASM MultiPV policy is unavailable")
+        val wasmHashMb = RustChessCore.wasmHashMb(resourceProfile().second)
+            ?: throw IOException("Rust WASM Hash policy is unavailable")
         if (wasmHashMb != configuredWasmHashMb) {
             wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
             configuredWasmHashMb = wasmHashMb
@@ -1076,10 +1010,19 @@ class StockfishUciEngine(private val context: Context) {
                 ?: "position fen ${pos.toFen()}"
             wasmEngine.sendCommand(safePositionCommand)
         val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
+        val searchStartedAtMs = SystemClock.elapsedRealtime()
         wasmSearchActive = true
         var sentStop = false
         var stopRequestedAtMs = 0L
+        var wasmAccumulatorStarted = false
         try {
+            if (!RustChessCore.beginWasmUciAccumulator(
+                    nativeRecoverySessionId, reqGen, pos.toFen(), searchPv
+                )
+            ) {
+                throw IOException("Rust WASM UCI accumulator could not be initialized")
+            }
+            wasmAccumulatorStarted = true
             pendingWasmBestMoves++
             wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
             // Mirror the native stop-before-go guard for the WASM engine path.
@@ -1089,14 +1032,12 @@ class StockfishUciEngine(private val context: Context) {
                 stopRequestedAtMs = System.currentTimeMillis()
             }
 
-            val pvMap = HashMap<Int, EngineLine>()
             var bestMove: String? = null
             var gotBestMove = false
             var noLegalBestMove = false
-            var sawMateZero = false
+            var firstInfoLogged = false
             val timeoutAt = if (continuous) Long.MAX_VALUE else System.currentTimeMillis() + clampedMovetime + 2800L
 
-            var lastUpdateAt = 0L
             var lastEngineActivityAt = System.currentTimeMillis()
             while (continuous || System.currentTimeMillis() < timeoutAt) {
                 if (!sentStop && !isCurrentRequest(reqGen)) {
@@ -1123,16 +1064,22 @@ class StockfishUciEngine(private val context: Context) {
                     is WebViewStockfishEngine.EngineEvent.UciLine -> {
                         val line = ev.text
                         if (line.startsWith("info ")) {
-                            if (NativeLivePipeline.uciLineReportsMateZero(line)) sawMateZero = true
-                            if (line.contains(" pv ")) {
-                                val parsed = parseInfoLine(pos, line)
-                                if (parsed != null) {
-                                    pvMap[parsed.rank] = parsed
-                                    val now = System.currentTimeMillis()
-                                    if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && isCurrentRequest(reqGen)) {
-                                        lastUpdateAt = now
-                                        onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
+                            val payload = RustChessCore.accumulateWasmUciInfo(
+                                nativeRecoverySessionId, reqGen, line, onUpdate != null
+                            )
+                            if (payload != null && isCurrentRequest(reqGen)) {
+                                runCatching {
+                                    val snapshot = decodeNativeAnalysisSnapshot(pos, payload)
+                                    if (!firstInfoLogged && snapshot.depth > 0) {
+                                        firstInfoLogged = true
+                                        Log.i(
+                                            "DuckChessEngine",
+                                            "wasm_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - searchStartedAtMs} depth=${snapshot.depth}"
+                                        )
                                     }
+                                    onUpdate?.invoke(snapshot)
+                                }.onFailure { error ->
+                                    Log.w("DuckChessEngine", "wasm_analysis_snapshot_decode_failed generation=${reqGen}", error)
                                 }
                             }
                         } else if (line.startsWith("bestmove ")) {
@@ -1141,7 +1088,7 @@ class StockfishUciEngine(private val context: Context) {
                             val parts = line.split(Regex("\\s+"))
                             noLegalBestMove = parts.getOrNull(1) == "(none)"
                             if (parts.size >= 2 && parts[1] != "(none)") {
-                                bestMove = pos.parseUciMove(parts[1])?.uci()
+                                bestMove = parts[1].takeIf { it.length in 4..5 }
                             }
                             break
                         }
@@ -1149,70 +1096,120 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
 
-            if (!gotBestMove && (pvMap.isEmpty() || continuous)) {
-                throw IOException("WASM Stockfish ended continuous search before a clean bestmove")
+            val snapshotPayload = RustChessCore.finishWasmUciAccumulator(
+                nativeRecoverySessionId, reqGen, bestMove, noLegalBestMove
+            ) ?: throw IOException("Rust WASM UCI accumulator did not return a final snapshot")
+            wasmAccumulatorStarted = false
+            val snapshot = decodeNativeAnalysisSnapshot(pos, snapshotPayload)
+            if (!gotBestMove && (snapshot.bestMove == null || continuous)) {
+                throw IOException("WASM Stockfish ended search before a clean bestmove")
             }
-
-            val baseSnapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
-            val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
-                baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
-            } else baseSnapshot
             if (!sentStop && gotBestMove && isCurrentRequest(reqGen) && snapshot.bestMove != null) {
-                putCachedAnalysis(cacheKey, snapshot)
+                putCachedAnalysis(cacheKey, snapshotPayload)
             }
             return snapshot
         } finally {
+            if (wasmAccumulatorStarted) {
+                RustChessCore.clearWasmUciAccumulator(nativeRecoverySessionId, reqGen)
+            }
             wasmSearchActive = false
         }
     }
 
-        private fun buildSnapshotFromPvMap(
-        pos: ChessPosition,
-        pvMap: Map<Int, EngineLine>,
-        bestMove: String?,
-        multipv: Int
+    private fun decodeNativeAnalysisSnapshot(
+        position: ChessPosition,
+        payload: String
     ): AnalysisSnapshot {
-        val ordered = pvMap.entries.sortedBy { it.key }.map { it.value }
-        val suggestions = NativeLivePipeline.classifyEngineLines(
-            pos.toFen(), ordered, multipv.coerceIn(1, MAX_MULTIPV)
-        ).orEmpty()
-        val top = ordered.firstOrNull()
-        val validatedBestMoveObj = bestMove?.let { pos.parseUciMove(it) }
-            ?: top?.move?.let { pos.parseUciMove(it) }
-        val chosenBest = validatedBestMoveObj?.uci()
-        val chosenSan = validatedBestMoveObj?.let { pos.toSan(it) }
-        return AnalysisSnapshot(
-            fen = pos.toFen(),
-            bestMove = chosenBest,
-            bestSan = chosenSan,
-            evaluation = top?.evaluation,
-            depth = top?.depth ?: 0,
-            suggestions = suggestions,
-            telemetry = top?.telemetry
-        )
-    }
-
-    private fun parseInfoLine(pos: ChessPosition, line: String): EngineLine? {
-        if (line.length > MAX_UCI_LINE_LEN) return null
-        // Rust is the sole UCI parser and validates the complete principal variation.
-        val native = NativeLivePipeline.parseUciInfo(pos.toFen(), line) ?: return null
-        val nativeMove = pos.parseUciMove(native.move) ?: return null
-        val evalType = when (native.scoreType) {
-            "MATE" -> EvalType.MATE
-            "CP" -> EvalType.CP
-            else -> null
+        require(payload.isNotBlank() && payload.length <= 65_536) {
+            "Rust Stockfish analysis snapshot is empty or oversized"
         }
-        val evaluation = if (evalType != null && native.scoreValue != null) {
-            EvalScore(evalType, native.scoreValue, native.whiteExpectedScore)
-        } else null
-        return EngineLine(
-            rank = native.rank,
-            move = nativeMove.uci(),
-            san = pos.toSan(nativeMove),
+        val json = JSONObject(payload)
+        val expectedFen = position.toFen()
+        val fen = json.optString("fen")
+        require(fen == expectedFen) { "Rust Stockfish snapshot FEN does not match the searched position" }
+
+        val evaluationJson = json.optJSONObject("evaluation")
+        val evaluation = evaluationJson?.let { value ->
+            val type = when (value.optString("type")) {
+                "CP" -> EvalType.CP
+                "MATE" -> EvalType.MATE
+                else -> null
+            }
+            val score = if (type == null || !value.has("value") || value.isNull("value")) null
+                else value.optInt("value")
+            if (type != null && score != null) {
+                val expected = value.optDouble("whiteExpectedScore", Double.NaN)
+                    .takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f)
+                EvalScore(type, score, expected)
+            } else null
+        }
+
+        val suggestionsJson = json.optJSONArray("suggestions")
+        val suggestions = ArrayList<MoveSuggestion>(suggestionsJson?.length() ?: 0)
+        if (suggestionsJson != null) {
+            require(suggestionsJson.length() <= MAX_MULTIPV) {
+                "Rust Stockfish returned too many candidate suggestions"
+            }
+            for (index in 0 until suggestionsJson.length()) {
+                val item = suggestionsJson.optJSONObject(index) ?: continue
+                val move = item.optString("move")
+                val san = item.optString("san")
+                if (move.length !in 4..5 || san.isBlank()) continue
+                val scoreType = when (item.optString("evaluation_type")) {
+                    "CP" -> EvalType.CP
+                    "MATE" -> EvalType.MATE
+                    else -> null
+                }
+                val scoreValue = if (scoreType == null || !item.has("evaluation_value") ||
+                    item.isNull("evaluation_value")) null else item.optInt("evaluation_value")
+                val suggestionEvaluation = if (scoreType != null && scoreValue != null) {
+                    EvalScore(scoreType, scoreValue)
+                } else null
+                suggestions.add(
+                    MoveSuggestion(
+                        move = move,
+                        san = san,
+                        category = com.duckchess.live.model.MoveCategory.fromWireName(
+                            item.optString("category")
+                        ),
+                        evaluation = suggestionEvaluation,
+                        depth = item.optInt("depth").coerceAtLeast(0),
+                        lossCp = item.optInt("loss_cp"),
+                        reason = item.optString("reason").takeIf {
+                            it.isNotBlank() && it != "null"
+                        }
+                    )
+                )
+            }
+        }
+
+        val telemetryJson = json.optJSONObject("telemetry")
+        val telemetry = telemetryJson?.let { value ->
+            com.duckchess.live.model.EngineTelemetry(
+                selDepth = value.optInt("selDepth").coerceAtLeast(0),
+                nodes = value.optLong("nodes").coerceAtLeast(0L),
+                nodesPerSecond = value.optLong("nodesPerSecond").coerceAtLeast(0L),
+                hashFullPermille = value.optInt("hashFullPermille").coerceIn(0, 1_000),
+                tablebaseHits = value.optLong("tablebaseHits").coerceAtLeast(0L),
+                elapsedMs = value.optLong("elapsedMs").coerceAtLeast(0L)
+            )
+        }
+
+        // Rust has already validated this UCI move against the exact searched FEN.
+        // Kotlin validates only the wire shape; it must not regenerate legal moves here.
+        val bestMove = json.optString("bestMove").takeIf { it.length in 4..5 }
+        val bestSan = json.optString("bestSan").takeIf {
+            bestMove != null && it.isNotBlank() && it != "null"
+        }
+        return AnalysisSnapshot(
+            fen = fen,
+            bestMove = bestMove,
+            bestSan = bestSan,
             evaluation = evaluation,
-            depth = native.depth,
-            pv = native.pv,
-            telemetry = native.telemetry
+            depth = json.optInt("depth").coerceAtLeast(0),
+            suggestions = suggestions,
+            isCheckmate = json.optBoolean("isCheckmate"),
+            telemetry = telemetry
         )
     }
 
@@ -1221,8 +1218,6 @@ class StockfishUciEngine(private val context: Context) {
             val current = nativeProcessHandle
             if (expectedHandle != null && current != expectedHandle) return
             nativeProcessHandle = null
-            configuredNativeThreads = -1
-            configuredNativeHashMb = -1
             current
         }
         handle?.let(NativeStockfishTransport::destroy)
@@ -1234,6 +1229,8 @@ class StockfishUciEngine(private val context: Context) {
         wasmEngine.destroy()
         RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
         RustChessCore.clearEngineRequest(nativeRecoverySessionId)
+        RustChessCore.clearEngineSelection(nativeRecoverySessionId)
+        RustChessCore.clearEngineAnalysisCache(nativeRecoverySessionId)
         executor.shutdownNow()
         watchdog.shutdownNow()
     }
@@ -1242,10 +1239,7 @@ class StockfishUciEngine(private val context: Context) {
         private val NEXT_NATIVE_RECOVERY_SESSION_ID = AtomicLong(1L)
         private const val ENGINE_WORKER_THREAD_NAME = "duckchess-stockfish"
         private const val CONTINUOUS_IDLE_TIMEOUT_MS = 120_000L
-        private const val LIVE_UPDATE_INTERVAL_MS = 40L
-        private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_UCI_CMD_LEN = 8_192
-        private const val MAX_UCI_LINE_LEN = 4096
         private const val MAX_MULTIPV = 6
     }
 }

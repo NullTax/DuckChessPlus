@@ -3,7 +3,7 @@ use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlo
 use jni::JNIEnv;
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 const CORE_LOG_CAPACITY: usize = 6000;
 static CORE_LOG_BUFFER: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
@@ -25,11 +25,151 @@ fn core_log(event: &str) {
 }
 
 
+const NATIVE_ANALYSIS_CACHE_CAPACITY: usize = 64;
+
+#[derive(Default)]
+struct NativeAnalysisCache {
+    entries: HashMap<String, String>,
+    lru: VecDeque<String>,
+}
+
+static NATIVE_ANALYSIS_CACHES: OnceLock<Mutex<HashMap<i64, NativeAnalysisCache>>> = OnceLock::new();
+
+fn native_analysis_caches() -> &'static Mutex<HashMap<i64, NativeAnalysisCache>> {
+    NATIVE_ANALYSIS_CACHES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn native_analysis_cache_key(
+    fen: &str,
+    movetime_ms: i32,
+    multipv: i32,
+    elo: i32,
+    thinking_level: &str,
+    position_command: &str,
+) -> Option<String> {
+    if fen.is_empty() || fen.len() > 160 || !fen.is_ascii() ||
+        !(50..=120_000).contains(&movetime_ms) || !(1..=6).contains(&multipv) ||
+        thinking_level.is_empty() || thinking_level.len() > 16 || !thinking_level.is_ascii() ||
+        position_command.len() > 8_192 || !position_command.starts_with("position fen ") ||
+        !position_command.is_ascii() || position_command.bytes().any(|byte| !(0x20..=0x7e).contains(&byte)) {
+        return None;
+    }
+    serde_json::to_string(&(
+        fen, movetime_ms, multipv, elo, thinking_level, position_command
+    )).ok()
+}
+
+fn get_native_engine_analysis_cache(
+    session_id: i64,
+    fen: &str,
+    movetime_ms: i32,
+    multipv: i32,
+    elo: i32,
+    thinking_level: &str,
+    position_command: &str,
+) -> Option<String> {
+    if session_id <= 0 { return None; }
+    let key = native_analysis_cache_key(
+        fen, movetime_ms, multipv, elo, thinking_level, position_command
+    )?;
+    let mut caches = native_analysis_caches().lock().ok()?;
+    let cache = caches.get_mut(&session_id)?;
+    let payload = cache.entries.get(&key)?.clone();
+    cache.lru.retain(|existing| existing != &key);
+    cache.lru.push_back(key);
+    Some(payload)
+}
+
+fn put_native_engine_analysis_cache(
+    session_id: i64,
+    fen: &str,
+    movetime_ms: i32,
+    multipv: i32,
+    elo: i32,
+    thinking_level: &str,
+    position_command: &str,
+    payload: &str,
+) -> bool {
+    if session_id <= 0 || payload.is_empty() || payload.len() > 65_536 { return false; }
+    let Some(key) = native_analysis_cache_key(
+        fen, movetime_ms, multipv, elo, thinking_level, position_command
+    ) else { return false; };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else { return false; };
+    if value.get("fen").and_then(serde_json::Value::as_str) != Some(fen) ||
+        value.get("bestMove").and_then(serde_json::Value::as_str).is_none() ||
+        value.get("final").and_then(serde_json::Value::as_bool) != Some(true) {
+        return false;
+    }
+    let Some(position) = crate::live::position::Position::parse(fen) else { return false; };
+    let Some(best_move) = value.get("bestMove").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    if position.apply_uci(best_move).is_none() { return false; }
+
+    let Ok(mut caches) = native_analysis_caches().lock() else { return false; };
+    let cache = caches.entry(session_id).or_default();
+    cache.entries.insert(key.clone(), payload.to_owned());
+    cache.lru.retain(|existing| existing != &key);
+    cache.lru.push_back(key);
+    while cache.entries.len() > NATIVE_ANALYSIS_CACHE_CAPACITY {
+        let Some(oldest) = cache.lru.pop_front() else { break; };
+        cache.entries.remove(&oldest);
+    }
+    true
+}
+
+fn clear_native_engine_analysis_cache(session_id: i64) -> bool {
+    if session_id <= 0 { return false; }
+    let Ok(mut caches) = native_analysis_caches().lock() else { return false; };
+    caches.remove(&session_id);
+    true
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeGetEngineAnalysisCache(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, fen: JString<'_>,
+    movetime_ms: jint, multipv: jint, elo: jint, thinking_level: JString<'_>,
+    position_command: JString<'_>,
+) -> jstring {
+    if session_id <= 0 { return std::ptr::null_mut(); }
+    let fen: String = match env.get_string(&fen) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let thinking_level: String = match env.get_string(&thinking_level) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let position_command: String = match env.get_string(&position_command) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+    let Some(payload) = get_native_engine_analysis_cache(
+        session_id, &fen, movetime_ms, multipv, elo, &thinking_level, &position_command
+    ) else { return std::ptr::null_mut(); };
+    env.new_string(payload).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePutEngineAnalysisCache(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, fen: JString<'_>,
+    movetime_ms: jint, multipv: jint, elo: jint, thinking_level: JString<'_>,
+    position_command: JString<'_>, payload: JString<'_>,
+) -> jboolean {
+    if session_id <= 0 { return JNI_FALSE; }
+    let fen: String = match env.get_string(&fen) { Ok(value) => value.into(), Err(_) => return JNI_FALSE };
+    let thinking_level: String = match env.get_string(&thinking_level) { Ok(value) => value.into(), Err(_) => return JNI_FALSE };
+    let position_command: String = match env.get_string(&position_command) { Ok(value) => value.into(), Err(_) => return JNI_FALSE };
+    let payload: String = match env.get_string(&payload) { Ok(value) => value.into(), Err(_) => return JNI_FALSE };
+    if put_native_engine_analysis_cache(
+        session_id, &fen, movetime_ms, multipv, elo,
+        &thinking_level, &position_command, &payload
+    ) { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClearEngineAnalysisCache(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+) -> jboolean {
+    if clear_native_engine_analysis_cache(session_id) { JNI_TRUE } else { JNI_FALSE }
+}
+
 mod native_stockfish {
 use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::Ordering;
@@ -38,7 +178,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-const MAX_UCI_LINE_BYTES: usize = 4096;
+pub(super) const MAX_UCI_LINE_BYTES: usize = 4096;
 const MAX_UCI_COMMAND_BYTES: usize = 8192;
 
 enum ReadEvent { Line(String), Eof, Error(String) }
@@ -64,60 +204,214 @@ struct SearchCallbackMetrics {
     piece_count: usize,
     started: std::time::Instant,
     info_lines: u64,
+    info_processing_total_us: u64,
+    callback_calls: u64,
     callback_total_us: u64,
     callback_max_us: u64,
     callback_failures: u64,
 }
 
 impl SearchCallbackMetrics {
-    fn new(handle: u64, position_command: &str) -> Self {
-        let piece_count = position_command
-            .split_whitespace()
-            .nth(2)
+    fn new(handle: u64, fen: &str) -> Self {
+        let piece_count = fen.split_whitespace().next()
             .map(|placement| placement.bytes().filter(|byte| byte.is_ascii_alphabetic()).count())
             .unwrap_or(0);
         Self {
-            handle,
-            piece_count,
-            started: std::time::Instant::now(),
-            info_lines: 0,
-            callback_total_us: 0,
-            callback_max_us: 0,
-            callback_failures: 0,
+            handle, piece_count, started: std::time::Instant::now(),
+            info_lines: 0, info_processing_total_us: 0, callback_calls: 0,
+            callback_total_us: 0, callback_max_us: 0, callback_failures: 0,
         }
+    }
+
+    fn record_info_line(&mut self, elapsed: std::time::Duration) {
+        self.info_lines = self.info_lines.saturating_add(1);
+        self.info_processing_total_us = self.info_processing_total_us.saturating_add(
+            elapsed.as_micros().min(u64::MAX as u128) as u64
+        );
     }
 
     fn record_callback(&mut self, elapsed: std::time::Duration, failed: bool) {
         let elapsed_us = elapsed.as_micros().min(u64::MAX as u128) as u64;
-        self.info_lines = self.info_lines.saturating_add(1);
+        self.callback_calls = self.callback_calls.saturating_add(1);
         self.callback_total_us = self.callback_total_us.saturating_add(elapsed_us);
         self.callback_max_us = self.callback_max_us.max(elapsed_us);
-        if failed {
-            self.callback_failures = self.callback_failures.saturating_add(1);
-        }
+        if failed { self.callback_failures = self.callback_failures.saturating_add(1); }
     }
 }
 
 impl Drop for SearchCallbackMetrics {
     fn drop(&mut self) {
         let elapsed_ms = self.started.elapsed().as_millis();
-        let average_us = if self.info_lines == 0 {
-            0
-        } else {
-            self.callback_total_us / self.info_lines
+        let average_us = if self.callback_calls == 0 { 0 } else {
+            self.callback_total_us / self.callback_calls
         };
         super::core_log(&format!(
-            "stockfish.search.callback_metrics handle={} piece_count={} info_lines={} callback_total_us={} callback_avg_us={} callback_max_us={} callback_failures={} elapsed_ms={}",
-            self.handle,
-            self.piece_count,
-            self.info_lines,
-            self.callback_total_us,
-            average_us,
-            self.callback_max_us,
-            self.callback_failures,
-            elapsed_ms
+            "stockfish.search.callback_metrics handle={} piece_count={} info_lines={} info_processing_total_us={} callback_calls={} callback_total_us={} callback_avg_us={} callback_max_us={} callback_failures={} elapsed_ms={}",
+            self.handle, self.piece_count, self.info_lines, self.info_processing_total_us,
+            self.callback_calls, self.callback_total_us, average_us,
+            self.callback_max_us, self.callback_failures, elapsed_ms
         ));
     }
+}
+
+pub(super) struct NativeUciInfoAccumulator {
+    fen: String,
+    position: crate::live::position::Position,
+    pub(super) lines: BTreeMap<usize, serde_json::Value>,
+    pub(super) mate_zero: bool,
+    last_published_at: Option<std::time::Instant>,
+}
+
+impl NativeUciInfoAccumulator {
+    pub(super) fn new(fen: &str) -> Option<Self> {
+        Self::with_max_suggestions(fen, 6)
+    }
+
+    pub(super) fn with_max_suggestions(
+        fen: &str,
+        max_suggestions: usize,
+    ) -> Option<Self> {
+        let position = crate::live::position::Position::parse(fen)?;
+        Some(Self::from_position(fen, position, max_suggestions))
+    }
+
+    fn from_position(
+        fen: &str,
+        position: crate::live::position::Position,
+        max_suggestions: usize,
+    ) -> Self {
+        Self {
+            fen: fen.to_owned(),
+            position,
+            lines: BTreeMap::new(),
+            mate_zero: false,
+            max_suggestions: max_suggestions.clamp(1, 6),
+            last_published_at: None,
+        }
+    }
+
+    pub(super) fn ingest(&mut self, line: &str) -> bool {
+        self.mate_zero |= super::uci_line_reports_mate_zero(line);
+        if !line.contains(" pv ") { return false; }
+        let Some(encoded) = super::parse_uci_info_json(&self.fen, line) else { return false; };
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&encoded) else { return false; };
+        let Some(rank) = value.get("rank").and_then(serde_json::Value::as_u64).map(|v| v as usize) else {
+            return false;
+        };
+        let Some(movement) = value.get("move").and_then(serde_json::Value::as_str) else {
+            return false;
+        };
+        let Some(san) = super::san_for_uci(&self.position, movement) else { return false; };
+        value["san"] = serde_json::Value::String(san);
+        self.lines.insert(rank, value);
+        true
+    }
+
+    pub(super) fn should_publish(&self, enabled: bool, now: std::time::Instant) -> bool {
+        enabled && !self.lines.is_empty() && self.last_published_at.map_or(true, |last| {
+            now.duration_since(last) >= Duration::from_millis(40)
+        })
+    }
+
+    pub(super) fn snapshot_payload(
+        &mut self,
+        best_move: Option<&str>,
+        no_legal_best_move: bool,
+        final_result: bool,
+    ) -> String {
+        self.last_published_at = Some(std::time::Instant::now());
+        let lines_value = serde_json::Value::Array(self.lines.values().cloned().collect());
+        let lines_json = lines_value.to_string();
+        let suggestions = crate::live::quality::classify_engine_lines_json(
+            &self.fen, &lines_json, self.max_suggestions
+        ).and_then(|encoded| serde_json::from_str::<serde_json::Value>(&encoded).ok())
+            .and_then(|value| value.get("suggestions").cloned())
+            .filter(serde_json::Value::is_array)
+            .unwrap_or_else(|| serde_json::json!([]));
+
+        let top = self.lines.get(&1).or_else(|| self.lines.values().next());
+        let validated_best = best_move.and_then(|movement| {
+            super::san_for_uci(&self.position, movement)
+                .map(|san| (movement.to_owned(), san))
+        });
+        let selected_move = validated_best.as_ref().map(|(movement, _)| movement.clone())
+            .or_else(|| top.and_then(|line| line.get("move").and_then(serde_json::Value::as_str).map(str::to_owned)));
+        let selected_san = validated_best.as_ref().map(|(_, san)| san.clone())
+            .or_else(|| top.and_then(|line| line.get("san").and_then(serde_json::Value::as_str).map(str::to_owned)));
+
+        let evaluation = if self.mate_zero && no_legal_best_move {
+            Some(serde_json::json!({
+                "type": "MATE",
+                "value": 0,
+                "whiteExpectedScore": null
+            }))
+        } else {
+            top.and_then(|line| {
+                let score_type = line.get("score_type")?.as_str()?;
+                if score_type != "CP" && score_type != "MATE" { return None; }
+                let score_value = line.get("score_value")?.as_i64()?;
+                let expected = line.get("white_expected_score")
+                    .and_then(serde_json::Value::as_f64)
+                    .filter(|value| value.is_finite());
+                Some(serde_json::json!({
+                    "type": score_type,
+                    "value": score_value,
+                    "whiteExpectedScore": expected
+                }))
+            })
+        };
+        let telemetry = top.map(|line| serde_json::json!({
+            "selDepth": line.get("sel_depth").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "nodes": line.get("nodes").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "nodesPerSecond": line.get("nodes_per_second").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "hashFullPermille": line.get("hash_full_permille").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "tablebaseHits": line.get("tablebase_hits").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "elapsedMs": line.get("elapsed_ms").and_then(serde_json::Value::as_i64).unwrap_or(0)
+        }));
+        serde_json::json!({
+            "fen": self.fen,
+            "bestMove": selected_move,
+            "bestSan": selected_san,
+            "evaluation": evaluation,
+            "depth": top.and_then(|line| line.get("depth").and_then(serde_json::Value::as_i64)).unwrap_or(0),
+            "suggestions": suggestions,
+            "isCheckmate": self.mate_zero && no_legal_best_move,
+            "telemetry": telemetry,
+            "final": final_result
+        }).to_string()
+    }
+}
+
+fn notify_analysis_callback(
+    env: &mut JNIEnv<'_>,
+    callback: &JObject<'_>,
+    payload: &str,
+    metrics: &mut SearchCallbackMetrics,
+) {
+    let callback_started = std::time::Instant::now();
+    let mut callback_failed = false;
+    match env.new_string(payload) {
+        Ok(value) => {
+            let object = JObject::from(value);
+            if env.call_method(
+                callback, "accept", "(Ljava/lang/Object;)V",
+                &[JValue::Object(&object)]
+            ).is_err() {
+                callback_failed = true;
+            }
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+                callback_failed = true;
+            }
+            // JNI local references otherwise accumulate until nativeSearch returns;
+            // continuous Maximum/Ultra searches can keep that frame alive for a long time.
+            let _ = env.delete_local_ref(object);
+        }
+        Err(_) => {
+            callback_failed = true;
+        }
+    }
+    metrics.record_callback(callback_started.elapsed(), callback_failed);
 }
 
 struct NativeProcess {
@@ -132,6 +426,9 @@ struct NativeProcess {
     closing: Arc<std::sync::atomic::AtomicBool>,
     configured_elo: Option<i32>,
     configured_multipv: i32,
+    configured_threads: i32,
+    configured_hash_mb: i32,
+    applied_hash_key: Option<String>,
 }
 
 static PROCESSES: OnceLock<Mutex<HashMap<u64, Arc<Mutex<NativeProcess>>>>> = OnceLock::new();
@@ -239,6 +536,10 @@ fn parse_uci_info_json(fen: &str, line: &str) -> Option<String> {
         "nodes_per_second": nps, "hash_full_permille": hash_full,
         "tablebase_hits": tablebase_hits, "elapsed_ms": elapsed_ms
     }).to_string())
+}
+
+fn clamp_stockfish_multipv(requested: i32, legal_move_count: usize) -> i32 {
+    requested.clamp(1, 6).min(legal_move_count.clamp(1, 6) as i32)
 }
 
 fn uci_options_changed(
@@ -399,35 +700,22 @@ fn terminate_entry(entry: &Arc<Mutex<NativeProcess>>) {
 
 
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeParseUciInfo(
-    mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>, line: JString<'_>
-) -> jstring {
-    let (Some(fen), Some(line)) = (
-        read_java_string(&mut env, &fen), read_java_string(&mut env, &line)
-    ) else { return std::ptr::null_mut(); };
-    let Some(parsed) = parse_uci_info_json(&fen, &line) else { return std::ptr::null_mut(); };
-    return_java_string(&mut env, &parsed)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_nativeUciLineReportsMateZero(
-    mut env: JNIEnv<'_>, _class: JClass<'_>, line: JString<'_>
-) -> jboolean {
-    let Some(line) = read_java_string(&mut env, &line) else { return JNI_FALSE; };
-    if uci_line_reports_mate_zero(&line) { JNI_TRUE } else { JNI_FALSE }
-}
-
-#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeStart(
     mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, path: JString<'_>,
-    threads: jint, hash_mb: jint
+    hash_key: JString<'_>, threads: jint, hash_mb: jint
 ) -> jstring {
-    if handle <= 0 || !(1..=16).contains(&threads) || !(32..=8192).contains(&hash_mb) {
+    if handle <= 0 || !(1..=16).contains(&threads) || !(16..=8192).contains(&hash_mb) {
         return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish startup profile");
     }
     let Some(path) = read_java_string(&mut env, &path) else {
         return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish executable path");
     };
+    let Some(hash_key) = read_java_string(&mut env, &hash_key) else {
+        return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish resource key");
+    };
+    if hash_key.is_empty() || hash_key.len() > 128 || !hash_key.is_ascii() {
+        return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish resource key");
+    }
     super::core_log(&format!("stockfish.start handle={} threads={} hash_mb={} executable={}", handle, threads, hash_mb, path));
     let (child, stdin, receiver) = match start_process(&path) {
         Ok(process) => process,
@@ -441,7 +729,9 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         go_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         search_lock: Arc::new(Mutex::new(())),
         closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        configured_elo: Some(-1), configured_multipv: 1
+        configured_elo: Some(-1), configured_multipv: 1,
+        configured_threads: threads, configured_hash_mb: hash_mb,
+        applied_hash_key: Some(hash_key),
     }));
     let receiver = match entry.lock() {
         Ok(process) => process.receiver.clone(),
@@ -558,6 +848,91 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     JNI_TRUE
 }
 
+fn should_apply_native_hash_update(
+    current_hash_mb: i32,
+    requested_hash_mb: i32,
+    key_changed: bool,
+    allow_shrink: bool,
+) -> bool {
+    (key_changed || (requested_hash_mb < current_hash_mb && allow_shrink))
+        && requested_hash_mb != current_hash_mb
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeApplyResourceProfile(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    threads: jint, hash_mb: jint, hash_key: JString<'_>, allow_hash_shrink: jboolean,
+) -> jintArray {
+    if handle <= 0 || !(1..=16).contains(&threads) || !(16..=1_024).contains(&hash_mb) {
+        return std::ptr::null_mut();
+    }
+    let hash_key: String = match env.get_string(&hash_key) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if hash_key.is_empty() || hash_key.len() > 128 || !hash_key.is_ascii() {
+        return std::ptr::null_mut();
+    }
+    let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
+    let Some(entry) = entry else { return std::ptr::null_mut(); };
+    let values = {
+        let Ok(mut process) = entry.lock() else { return std::ptr::null_mut(); };
+        if process.closing.load(Ordering::Acquire) ||
+            !matches!(process.child.try_wait(), Ok(None)) {
+            return std::ptr::null_mut();
+        }
+        if process.configured_threads != threads {
+            let command = format!("setoption name Threads value {threads}");
+            if process.stdin.write_all(command.as_bytes()).is_err() ||
+                process.stdin.write_all(b"\n").is_err() ||
+                process.stdin.flush().is_err() {
+                return std::ptr::null_mut();
+            }
+            process.configured_threads = threads;
+            super::core_log(&format!("stockfish.profile.threads handle={} threads={}", handle, threads));
+        }
+        let key_changed = process.applied_hash_key.as_deref() != Some(hash_key.as_str());
+        let allow_shrink = allow_hash_shrink == JNI_TRUE;
+        if should_apply_native_hash_update(
+            process.configured_hash_mb, hash_mb, key_changed, allow_shrink
+        ) {
+            let command = format!("setoption name Hash value {hash_mb}");
+            if process.stdin.write_all(command.as_bytes()).is_err() ||
+                process.stdin.write_all(b"\n").is_err() ||
+                process.stdin.flush().is_err() {
+                return std::ptr::null_mut();
+            }
+            process.configured_hash_mb = hash_mb;
+            super::core_log(&format!("stockfish.profile.hash handle={} hash_mb={}", handle, hash_mb));
+        }
+        process.applied_hash_key = Some(hash_key);
+        [process.configured_threads, process.configured_hash_mb]
+    };
+    let output = match env.new_int_array(2) { Ok(array) => array, Err(_) => return std::ptr::null_mut() };
+    if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeGetResourceProfile(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+) -> jintArray {
+    if handle <= 0 { return std::ptr::null_mut(); }
+    let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
+    let Some(entry) = entry else { return std::ptr::null_mut(); };
+    let values = {
+        let Ok(process) = entry.lock() else { return std::ptr::null_mut(); };
+        if process.closing.load(Ordering::Acquire) ||
+            !matches!(process.child.try_wait(), Ok(None)) {
+            return std::ptr::null_mut();
+        }
+        [process.configured_threads, process.configured_hash_mb]
+    };
+    let output = match env.new_int_array(2) { Ok(array) => array, Err(_) => return std::ptr::null_mut() };
+    if env.set_int_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeDestroy(
     _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong
@@ -608,17 +983,27 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeSearch(
     mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
-    position_command: JString<'_>, movetime_ms: jlong, multipv: jint,
-    elo: jint, continuous: jboolean, callback: JObject<'_>
+    position_command: JString<'_>, fen: JString<'_>, movetime_ms: jlong, multipv: jint,
+    elo: jint, continuous: jboolean, stream_updates: jboolean, callback: JObject<'_>
 ) -> jstring {
     if handle <= 0 || movetime_ms < 0 { return return_java_string(&mut env, "\0ERROR:Invalid native search arguments"); }
     let Some(position_command) = read_java_string(&mut env, &position_command) else {
         return return_java_string(&mut env, "\0ERROR:Invalid UCI position command");
     };
+    let Some(fen) = read_java_string(&mut env, &fen) else {
+        return return_java_string(&mut env, "\0ERROR:Invalid search FEN");
+    };
     if !position_command.starts_with("position fen ") || position_command.len() > MAX_UCI_COMMAND_BYTES ||
-        !position_command.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
-        return return_java_string(&mut env, "\0ERROR:Unsafe UCI position command");
+        !position_command.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) ||
+        fen.len() > 160 || !fen.is_ascii() {
+        return return_java_string(&mut env, "\0ERROR:Unsafe UCI position command or invalid FEN");
     }
+    let search_position = match crate::live::position::Position::parse(&fen) {
+        Some(position) => position,
+        None => return return_java_string(&mut env, "\0ERROR:Invalid Stockfish search FEN"),
+    };
+    // Maximum/Ultra always request one PV; do not generate all legal moves for those searches.
+    let legal_move_count = if multipv > 1 { search_position.legal_uci().len() } else { 1 };
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return return_java_string(&mut env, "\0ERROR:Native Stockfish process unavailable"); };
     // Serialize the complete UCI transaction in Rust, including position/go/read
@@ -679,7 +1064,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     // The previous search returns only after its bestmove has been consumed, so the
     // engine is already idle. Avoid an isready round-trip on every position. A barrier
     // is needed only when UCI options actually change.
-    let pv = multipv.clamp(1, 6);
+    let pv = clamp_stockfish_multipv(multipv, legal_move_count);
     let desired_elo = if elo < 0 { -1 } else { elo.clamp(1320, 3190) };
     let (configured_elo, configured_multipv) = match entry.lock() {
         Ok(process) => (process.configured_elo, process.configured_multipv),
@@ -754,7 +1139,10 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     go_sent.store(true, Ordering::Release);
     // Aggregate synchronous JNI/Kotlin callback cost for this position. This is
     // intentionally observational: it does not throttle, skip, or reorder info lines.
-    let mut callback_metrics = SearchCallbackMetrics::new(handle as u64, &position_command);
+    let mut callback_metrics = SearchCallbackMetrics::new(handle as u64, &fen);
+    let mut info_accumulator = NativeUciInfoAccumulator::from_position(
+        &fen, search_position, pv as usize
+    );
     let mut stop_sent_at = None;
     if stop_requested.swap(false, Ordering::AcqRel) {
         if let Err(error) = write("stop") {
@@ -817,27 +1205,20 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         match read(wait) {
             Ok(Some(line)) if line.starts_with("info ") => {
                 last_output_at = std::time::Instant::now();
-                let callback_started = std::time::Instant::now();
-                let mut callback_failed = false;
-                match env.new_string(&line) {
-                    Ok(java_line) => {
-                        let object = JObject::from(java_line);
-                        if env.call_method(
-                            &callback, "accept", "(Ljava/lang/Object;)V",
-                            &[JValue::Object(&object)]
-                        ).is_err() {
-                            callback_failed = true;
-                        }
-                        if env.exception_check().unwrap_or(false) {
-                            let _ = env.exception_clear();
-                            callback_failed = true;
-                        }
-                    }
-                    Err(_) => {
-                        callback_failed = true;
-                    }
+                let processing_started = std::time::Instant::now();
+                let has_valid_pv = info_accumulator.ingest(&line);
+                let payload = if has_valid_pv && info_accumulator.should_publish(
+                    stream_updates == JNI_TRUE, std::time::Instant::now()
+                ) {
+                    Some(info_accumulator.snapshot_payload(None, false, false))
+                } else {
+                    None
+                };
+                // Includes parsing, PV aggregation and snapshot serialization, but not JNI callback time.
+                callback_metrics.record_info_line(processing_started.elapsed());
+                if let Some(payload) = payload {
+                    notify_analysis_callback(&mut env, &callback, &payload, &mut callback_metrics);
                 }
-                callback_metrics.record_callback(callback_started.elapsed(), callback_failed);
             }
             Ok(Some(line)) if line.starts_with("bestmove ") => {
                 search_active.store(false, Ordering::Release);
@@ -845,7 +1226,13 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 stop_requested.store(false, Ordering::Release);
                 stop_sent.store(false, Ordering::Release);
                 super::core_log(&format!("stockfish.search.bestmove handle={} result={}", handle, line));
-                return return_java_string(&mut env, &line);
+                let result_parts = line.split_whitespace().collect::<Vec<_>>();
+                let no_legal_best_move = result_parts.get(1) == Some(&"(none)");
+                let best_move = result_parts.get(1).copied().filter(|value| *value != "(none)");
+                let payload = info_accumulator.snapshot_payload(
+                    best_move, no_legal_best_move, true
+                );
+                return return_java_string(&mut env, &payload);
             }
             Ok(Some(_)) => { last_output_at = std::time::Instant::now(); }
             Ok(None) => {}
@@ -873,6 +1260,23 @@ mod uci_option_cache_tests {
     fn changed_elo_or_multipv_requires_readiness_synchronization() {
         assert!(uci_options_changed(Some(-1), 1, 1800, 1));
         assert!(uci_options_changed(Some(-1), 1, -1, 3));
+    }
+
+    #[test]
+    fn native_hash_policy_matches_settings_key_and_low_memory_shrink_rules() {
+        assert!(!super::should_apply_native_hash_update(512, 512, true, true));
+        assert!(!super::should_apply_native_hash_update(512, 256, false, false));
+        assert!(super::should_apply_native_hash_update(512, 256, false, true));
+        assert!(super::should_apply_native_hash_update(512, 768, true, false));
+        assert!(!super::should_apply_native_hash_update(512, 768, false, true));
+    }
+
+    #[test]
+    fn native_stockfish_multipv_is_clamped_to_the_number_of_legal_moves() {
+        assert_eq!(super::clamp_stockfish_multipv(6, 20), 6);
+        assert_eq!(super::clamp_stockfish_multipv(6, 2), 2);
+        assert_eq!(super::clamp_stockfish_multipv(0, 1), 1);
+        assert_eq!(super::clamp_stockfish_multipv(4, 0), 1);
     }
 
     #[test]
@@ -942,6 +1346,115 @@ mod uci_info_parser_tests {
 
 
 #[cfg(test)]
+mod native_uci_info_accumulator_tests {
+    use super::native_stockfish::NativeUciInfoAccumulator;
+    use std::time::{Duration, Instant};
+
+    const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    #[test]
+    fn accumulator_keeps_latest_valid_line_for_each_multipv_rank() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(accumulator.ingest(
+            "info depth 18 multipv 1 score cp 42 nodes 123 pv e2e4 e7e5 g1f3"
+        ));
+        assert!(accumulator.ingest(
+            "info depth 17 multipv 2 score cp 31 nodes 100 pv d2d4 d7d5 c2c4"
+        ));
+        assert!(accumulator.ingest(
+            "info depth 19 multipv 1 score cp 44 nodes 150 pv e2e4 c7c5 g1f3"
+        ));
+        assert_eq!(accumulator.lines.len(), 2);
+        assert_eq!(accumulator.lines.get(&1).and_then(|line| line["depth"].as_i64()), Some(19));
+        assert_eq!(accumulator.lines.get(&1).and_then(|line| line["san"].as_str()), Some("e4"));
+        assert_eq!(accumulator.lines.get(&2).and_then(|line| line["san"].as_str()), Some("d4"));
+    }
+
+    #[test]
+    fn accumulator_tracks_mate_zero_without_requiring_a_principal_variation() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(!accumulator.ingest("info depth 0 score mate 0"));
+        assert!(accumulator.mate_zero);
+    }
+
+    #[test]
+    fn callback_publication_keeps_the_existing_forty_millisecond_interval() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(accumulator.ingest("info depth 1 score cp 12 pv e2e4"));
+        let start = Instant::now();
+        assert!(accumulator.should_publish(true, start));
+        let _ = accumulator.snapshot_payload(None, false, false);
+        let published = Instant::now();
+        assert!(!accumulator.should_publish(true, published + Duration::from_millis(39)));
+        assert!(accumulator.should_publish(true, published + Duration::from_millis(40)));
+        assert!(!accumulator.should_publish(false, published + Duration::from_millis(80)));
+    }
+
+    #[test]
+    fn native_snapshot_contains_the_complete_analysis_result() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(accumulator.ingest(
+            "info depth 18 multipv 1 score cp 42 nodes 123 nps 4567 pv e2e4 e7e5 g1f3"
+        ));
+        let payload = accumulator.snapshot_payload(Some("e2e4"), false, true);
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["fen"], START);
+        assert_eq!(value["final"], true);
+        assert_eq!(value["bestMove"], "e2e4");
+        assert_eq!(value["bestSan"], "e4");
+        assert_eq!(value["evaluation"]["type"], "CP");
+        assert_eq!(value["evaluation"]["value"], 42);
+        assert_eq!(value["depth"], 18);
+        assert_eq!(value["suggestions"][0]["move"], "e2e4");
+        assert_eq!(value["suggestions"][0]["category"], "best");
+        assert_eq!(value["telemetry"]["nodes"], 123);
+        assert_eq!(value["telemetry"]["nodesPerSecond"], 4567);
+        assert_eq!(value["isCheckmate"], false);
+    }
+
+    #[test]
+    fn native_snapshot_respects_the_requested_multipv_suggestion_count() {
+        let mut accumulator = NativeUciInfoAccumulator::with_max_suggestions(START, 2).unwrap();
+        assert!(accumulator.ingest(
+            "info depth 18 multipv 1 score cp 42 pv e2e4 e7e5"
+        ));
+        assert!(accumulator.ingest(
+            "info depth 17 multipv 2 score cp 31 pv d2d4 d7d5"
+        ));
+        assert!(accumulator.ingest(
+            "info depth 16 multipv 3 score cp 22 pv g1f3 g8f6"
+        ));
+        let payload = accumulator.snapshot_payload(None, false, false);
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["suggestions"].as_array().unwrap().len(), 2);
+        assert_eq!(value["suggestions"][0]["move"], "e2e4");
+        assert_eq!(value["suggestions"][1]["move"], "d2d4");
+    }
+
+    #[test]
+    fn native_snapshot_marks_mate_zero_only_when_bestmove_has_no_legal_move() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(!accumulator.ingest("info depth 0 score mate 0"));
+        assert!(accumulator.mate_zero);
+        let payload = accumulator.snapshot_payload(None, true, true);
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["isCheckmate"], true);
+        assert_eq!(value["evaluation"]["type"], "MATE");
+        assert_eq!(value["evaluation"]["value"], 0);
+    }
+
+    #[test]
+    fn non_checkmate_native_snapshot_does_not_promote_mate_zero_without_no_legal_bestmove() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(!accumulator.ingest("info depth 0 score mate 0"));
+        let payload = accumulator.snapshot_payload(None, false, true);
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["isCheckmate"], false);
+        assert!(value["evaluation"].is_null());
+    }
+}
+
+#[cfg(test)]
 mod reader_queue_tests {
     use super::{enqueue_reader_event, ReadEvent};
     use std::sync::mpsc;
@@ -984,6 +1497,204 @@ mod stop_ack_timeout_tests {
 }
 
 }
+
+
+type SharedUciInfoAccumulator = Arc<Mutex<native_stockfish::NativeUciInfoAccumulator>>;
+static WASM_UCI_INFO_ACCUMULATORS: OnceLock<
+    Mutex<HashMap<(i64, u64), SharedUciInfoAccumulator>>
+> = OnceLock::new();
+
+fn wasm_uci_info_accumulators() -> &'static Mutex<HashMap<(i64, u64), SharedUciInfoAccumulator>> {
+    WASM_UCI_INFO_ACCUMULATORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn begin_wasm_uci_info_accumulator(
+    session_id: i64, request_generation: u64, fen: &str, multipv: usize
+) -> bool {
+    if session_id <= 0 || request_generation == 0 || fen.len() > 160 || fen.is_empty() {
+        return false;
+    }
+    let Some(accumulator) =
+        native_stockfish::NativeUciInfoAccumulator::with_max_suggestions(fen, multipv)
+    else { return false; };
+    let Ok(mut states) = wasm_uci_info_accumulators().lock() else { return false; };
+    // A new request supersedes any unfinished analysis accumulator in this session.
+    states.retain(|(existing_session, _), _| *existing_session != session_id);
+    states.insert((session_id, request_generation), Arc::new(Mutex::new(accumulator)));
+    true
+}
+
+fn record_wasm_uci_info_line(
+    session_id: i64, request_generation: u64, line: &str, stream_updates: bool
+) -> Option<String> {
+    if session_id <= 0 || request_generation == 0 || line.len() > native_stockfish::MAX_UCI_LINE_BYTES {
+        return None;
+    }
+    let shared_accumulator = {
+        let states = wasm_uci_info_accumulators().lock().ok()?;
+        states.get(&(session_id, request_generation))?.clone()
+    };
+    let Ok(mut accumulator) = shared_accumulator.lock() else { return None; };
+    let accepted = accumulator.ingest(line);
+    if accepted && accumulator.should_publish(stream_updates, std::time::Instant::now()) {
+        Some(accumulator.snapshot_payload(None, false, false))
+    } else {
+        None
+    }
+}
+
+fn finish_wasm_uci_info_accumulator(
+    session_id: i64, request_generation: u64, best_move: &str, no_legal_best_move: bool
+) -> Option<String> {
+    if session_id <= 0 || request_generation == 0 || best_move.len() > 5 {
+        return None;
+    }
+    let shared_accumulator = {
+        let mut states = wasm_uci_info_accumulators().lock().ok()?;
+        states.remove(&(session_id, request_generation))?
+    };
+    let mut accumulator = shared_accumulator.lock().ok()?;
+    Some(accumulator.snapshot_payload(
+        (!best_move.is_empty()).then_some(best_move),
+        no_legal_best_move,
+        true
+    ))
+}
+
+fn clear_wasm_uci_info_accumulator(session_id: i64, request_generation: u64) {
+    if session_id <= 0 || request_generation == 0 { return; }
+    if let Ok(mut states) = wasm_uci_info_accumulators().lock() {
+        states.remove(&(session_id, request_generation));
+    }
+}
+
+fn clamp_uci_multipv_for_fen(fen: &str, requested: i32) -> Option<i32> {
+    if fen.len() > 160 || fen.is_empty() { return None; }
+    let position = crate::live::position::Position::parse(fen)?;
+    let legal_count = position.legal_uci().len().clamp(1, 6) as i32;
+    Some(requested.clamp(1, 6).min(legal_count))
+}
+
+fn wasm_skill_level_for_elo(elo: i32) -> i32 {
+    if elo < 0 { return 20; }
+    (((elo.clamp(200, 3_150) - 200) * 20) / (3_150 - 200)).clamp(0, 20)
+}
+
+fn wasm_hash_mb_for_profile(configured_hash_mb: i32) -> i32 {
+    configured_hash_mb.clamp(16, 1_024).min(128)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClampUciMultiPv(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>, requested: jint,
+) -> jint {
+    let fen: String = match env.get_string(&fen) {
+        Ok(value) => value.into(),
+        Err(_) => return 0,
+    };
+    clamp_uci_multipv_for_fen(&fen, requested).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeWasmSkillLevel(
+    _env: JNIEnv<'_>, _class: JClass<'_>, elo: jint,
+) -> jint {
+    wasm_skill_level_for_elo(elo)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeWasmHashMb(
+    _env: JNIEnv<'_>, _class: JClass<'_>, configured_hash_mb: jint,
+) -> jint {
+    wasm_hash_mb_for_profile(configured_hash_mb)
+}
+
+#[cfg(test)]
+mod wasm_engine_option_policy_tests {
+    use super::*;
+
+    #[test]
+    fn wasm_multipv_is_clamped_by_rust_legal_move_count() {
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let mate = "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1";
+        assert_eq!(clamp_uci_multipv_for_fen(start, 6), Some(6));
+        assert_eq!(clamp_uci_multipv_for_fen(start, 0), Some(1));
+        assert_eq!(clamp_uci_multipv_for_fen(mate, 6), Some(1));
+        assert_eq!(clamp_uci_multipv_for_fen("bad fen", 6), None);
+    }
+
+    #[test]
+    fn wasm_skill_level_mapping_matches_the_existing_200_to_3150_scale() {
+        assert_eq!(wasm_skill_level_for_elo(-1), 20);
+        assert_eq!(wasm_skill_level_for_elo(200), 0);
+        assert_eq!(wasm_skill_level_for_elo(1_675), 10);
+        assert_eq!(wasm_skill_level_for_elo(3_150), 20);
+        assert_eq!(wasm_skill_level_for_elo(9_999), 20);
+    }
+
+    #[test]
+    fn wasm_hash_cap_remains_128_mb() {
+        assert_eq!(wasm_hash_mb_for_profile(16), 16);
+        assert_eq!(wasm_hash_mb_for_profile(512), 128);
+        assert_eq!(wasm_hash_mb_for_profile(1_024), 128);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBeginWasmUciAccumulator(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    request_generation: jlong, fen: JString<'_>, multipv: jint,
+) -> jboolean {
+    let fen: String = match env.get_string(&fen) {
+        Ok(value) => value.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if request_generation <= 0 || begin_wasm_uci_info_accumulator(
+        session_id, request_generation as u64, &fen, multipv.clamp(1, 6) as usize
+    ) { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAccumulateWasmUciInfo(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    request_generation: jlong, line: JString<'_>, stream_updates: jboolean,
+) -> jstring {
+    let line: String = match env.get_string(&line) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if request_generation <= 0 { return std::ptr::null_mut(); }
+    let Some(payload) = record_wasm_uci_info_line(
+        session_id, request_generation as u64, &line, stream_updates == JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
+    env.new_string(payload).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFinishWasmUciAccumulator(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    request_generation: jlong, best_move: JString<'_>, no_legal_best_move: jboolean,
+) -> jstring {
+    let best_move: String = match env.get_string(&best_move) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if request_generation <= 0 { return std::ptr::null_mut(); }
+    let Some(payload) = finish_wasm_uci_info_accumulator(
+        session_id, request_generation as u64, &best_move, no_legal_best_move == JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
+    env.new_string(payload).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClearWasmUciAccumulator(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, request_generation: jlong,
+) {
+    if request_generation > 0 {
+        clear_wasm_uci_info_accumulator(session_id, request_generation as u64);
+    }
+}
+
 
 #[derive(Default)]
 struct VisionPerformance {
@@ -13253,6 +13964,84 @@ fn record_native_engine_failure(state: &mut NativeEngineRecoveryState, now_elaps
     (state.failure_count, state.retry_at_ms)
 }
 
+fn native_engine_selection_key(
+    configured_mode: &str,
+    engine_version: &str,
+    thinking_level: &str,
+) -> Option<String> {
+    if configured_mode.len() > 16 || engine_version.is_empty() || engine_version.len() > 32 ||
+        thinking_level.len() > 16 || !configured_mode.is_ascii() || !engine_version.is_ascii() ||
+        !thinking_level.is_ascii() {
+        return None;
+    }
+    let (selected_mode, _, _, _) =
+        native_engine_selection_policy(configured_mode, thinking_level, -1);
+    let mut key = format!("{selected_mode}:{engine_version}");
+    match thinking_level {
+        "maximum" => key.push_str(":maximum"),
+        "ultra" => key.push_str(":ultra"),
+        _ => {}
+    }
+    Some(key)
+}
+
+fn update_native_engine_selection_state(
+    states: &mut HashMap<i64, String>,
+    session_id: i64,
+    configured_mode: &str,
+    engine_version: &str,
+    thinking_level: &str,
+) -> Option<bool> {
+    if session_id <= 0 { return None; }
+    let key = native_engine_selection_key(configured_mode, engine_version, thinking_level)?;
+    let changed = states.get(&session_id).map_or(true, |current| current != &key);
+    states.insert(session_id, key);
+    Some(changed)
+}
+
+fn native_engine_selection_states() -> &'static Mutex<HashMap<i64, String>> {
+    static STATES: OnceLock<Mutex<HashMap<i64, String>>> = OnceLock::new();
+    STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdateEngineSelection(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    configured_mode: JString<'_>, engine_version: JString<'_>, thinking_level: JString<'_>,
+) -> jint {
+    if session_id <= 0 { return -1; }
+    let configured_mode: String = match env.get_string(&configured_mode) {
+        Ok(value) => value.into(),
+        Err(_) => return -1,
+    };
+    let engine_version: String = match env.get_string(&engine_version) {
+        Ok(value) => value.into(),
+        Err(_) => return -1,
+    };
+    let thinking_level: String = match env.get_string(&thinking_level) {
+        Ok(value) => value.into(),
+        Err(_) => return -1,
+    };
+    let Ok(mut states) = native_engine_selection_states().lock() else { return -1; };
+    match update_native_engine_selection_state(
+        &mut states, session_id, &configured_mode, &engine_version, &thinking_level
+    ) {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClearEngineSelection(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+) -> jboolean {
+    if session_id <= 0 { return JNI_FALSE; }
+    let Ok(mut states) = native_engine_selection_states().lock() else { return JNI_FALSE; };
+    states.remove(&session_id);
+    JNI_TRUE
+}
+
 fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,_requested_hash_mb:i32)->(String,bool,String,i32) {
     let mode=if configured_mode=="full" {"full"} else {"lite"};
     let uses_history=thinking_level=="ultra";
@@ -13263,6 +14052,138 @@ fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,_requ
         "maximum"=>Some(878),"ultra"=>Some(1_024),_=>None
     }.unwrap_or(-1);
     (mode.to_owned(),uses_history,label.to_owned(),ceiling)
+}
+
+fn native_resource_profile_for_level(
+    thinking_level: &str, total_ram_mb: i32, available_ram_mb: i32,
+    available_cores: i32, low_memory: bool, power_save: bool, thermal_status: i32
+) -> (i32, i32) {
+    match thinking_level {
+        "fast" => (1, 16),
+        "maximum" | "ultra" => {
+            let (threads, hash) = compute_native_engine_resource_profile(
+                total_ram_mb, available_ram_mb, available_cores,
+                low_memory, power_save, thermal_status
+            );
+            (threads, cap_native_engine_hash_mb(thinking_level, -1, hash))
+        }
+        _ => (available_cores.clamp(1, 16).min(2), 32),
+    }
+}
+
+#[cfg(test)]
+mod engine_resource_profile_policy_tests {
+    use super::*;
+
+    #[test]
+    fn fast_and_balanced_preserve_their_fixed_profiles_in_rust() {
+        let cores = 8;
+        assert_eq!(native_resource_profile_for_level(
+            "fast", 8_192, 8_192, cores, false, false, 0
+        ), (1, 16));
+        assert_eq!(native_resource_profile_for_level(
+            "balanced", 8_192, 8_192, cores, false, false, 0
+        ), (2, 32));
+        assert_eq!(native_resource_profile_for_level(
+            "balanced", 8_192, 8_192, 1, false, false, 0
+        ), (1, 32));
+    }
+}
+
+#[cfg(test)]
+mod engine_selection_state_tests {
+    use super::*;
+
+    #[test]
+    fn rust_owns_engine_selection_identity_and_reports_only_real_changes() {
+        let mut states = HashMap::new();
+        assert_eq!(update_native_engine_selection_state(&mut states, 7, "full", "stable", "balanced"), Some(true));
+        assert_eq!(update_native_engine_selection_state(&mut states, 7, "full", "stable", "balanced"), Some(false));
+        assert_eq!(update_native_engine_selection_state(&mut states, 7, "full", "pr", "balanced"), Some(true));
+        assert_eq!(update_native_engine_selection_state(&mut states, 7, "full", "pr", "ultra"), Some(true));
+        assert_eq!(update_native_engine_selection_state(&mut states, 8, "lite", "stable", "balanced"), Some(true));
+        assert_eq!(states.get(&7).map(String::as_str), Some("full:pr:ultra"));
+        assert_eq!(states.get(&8).map(String::as_str), Some("lite:stable"));
+        assert_eq!(update_native_engine_selection_state(&mut states, 0, "full", "stable", "maximum"), None);
+    }
+}
+
+#[cfg(test)]
+mod native_engine_analysis_cache_tests {
+    use super::*;
+
+    fn test_fen(halfmove: usize) -> String {
+        format!("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - {halfmove} 1")
+    }
+
+    fn cache_put(session: i64, fen: &str, move_time: i32, payload: &str) -> bool {
+        let command = format!("position fen {fen}");
+        put_native_engine_analysis_cache(
+            session, fen, move_time, 1, -1, "balanced", &command, payload
+        )
+    }
+
+    fn cache_get(session: i64, fen: &str, move_time: i32) -> Option<String> {
+        let command = format!("position fen {fen}");
+        get_native_engine_analysis_cache(
+            session, fen, move_time, 1, -1, "balanced", &command
+        )
+    }
+
+    fn snapshot(fen: &str, movement: &str) -> String {
+        serde_json::json!({
+            "fen": fen, "bestMove": movement, "bestSan": "e4",
+            "evaluation": {"type":"CP","value":20,"whiteExpectedScore":0.52},
+            "depth": 20, "suggestions": [], "isCheckmate": false,
+            "telemetry": null, "final": true
+        }).to_string()
+    }
+
+    #[test]
+    fn cache_is_scoped_by_session_and_complete_search_key() {
+        let first = test_fen(0);
+        let second = test_fen(1);
+        assert!(cache_put(81, &first, 500, &snapshot(&first, "e2e4")));
+        assert!(cache_put(82, &first, 500, &snapshot(&first, "d2d4")));
+        assert!(cache_get(81, &first, 500).is_some());
+        assert!(cache_get(82, &first, 500).is_some());
+        assert!(cache_get(81, &second, 500).is_none());
+        assert!(cache_get(81, &first, 501).is_none());
+        assert!(clear_native_engine_analysis_cache(81));
+        assert!(cache_get(81, &first, 500).is_none());
+        assert!(cache_get(82, &first, 500).is_some());
+    }
+
+    #[test]
+    fn cache_rejects_mismatched_or_non_final_snapshots_and_illegal_best_moves() {
+        let fen = test_fen(0);
+        let other = test_fen(1);
+        assert!(!cache_put(83, &fen, 500, &snapshot(&other, "e2e4")));
+        let mut unfinished: serde_json::Value = serde_json::from_str(&snapshot(&fen, "e2e4")).unwrap();
+        unfinished["final"] = serde_json::Value::Bool(false);
+        assert!(!cache_put(83, &fen, 500, &unfinished.to_string()));
+        assert!(!cache_put(83, &fen, 500, &snapshot(&fen, "e2e5")));
+    }
+
+    #[test]
+    fn cache_uses_lru_eviction_at_the_existing_sixty_four_entry_limit() {
+        let _ = clear_native_engine_analysis_cache(84);
+        let fens = (0..=NATIVE_ANALYSIS_CACHE_CAPACITY)
+            .map(test_fen)
+            .collect::<Vec<_>>();
+        for fen in fens.iter().take(NATIVE_ANALYSIS_CACHE_CAPACITY) {
+            assert!(cache_put(84, fen, 500, &snapshot(fen, "e2e4")));
+        }
+        assert!(cache_get(84, &fens[0], 500).is_some());
+        assert!(cache_put(
+            84, &fens[NATIVE_ANALYSIS_CACHE_CAPACITY], 500,
+            &snapshot(&fens[NATIVE_ANALYSIS_CACHE_CAPACITY], "e2e4")
+        ));
+        assert!(cache_get(84, &fens[0], 500).is_some());
+        assert!(cache_get(84, &fens[1], 500).is_none());
+        assert!(cache_get(84, &fens[NATIVE_ANALYSIS_CACHE_CAPACITY], 500).is_some());
+        let _ = clear_native_engine_analysis_cache(84);
+    }
 }
 
 #[cfg(test)]
@@ -13346,6 +14267,24 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRecordE
     };
     let values = [count as jlong, retry_at as jlong];
     let output = match env.new_long_array(2) { Ok(a) => a, Err(_) => return std::ptr::null_mut() };
+    if env.set_long_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeGetEngineRecoveryState(
+    mut env: JNIEnv<'_>, _class: JClass, session_id: jlong,
+) -> jlongArray {
+    if session_id <= 0 { return std::ptr::null_mut(); }
+    let (failure_count, retry_at_ms) = {
+        let states = native_engine_recovery_states().lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        states.get(&session_id)
+            .map(|state| (state.failure_count, state.retry_at_ms))
+            .unwrap_or((0, 0))
+    };
+    let values = [failure_count as jlong, retry_at_ms as jlong];
+    let output = match env.new_long_array(2) { Ok(array) => array, Err(_) => return std::ptr::null_mut() };
     if env.set_long_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
     output.into_raw()
 }
@@ -13447,10 +14386,13 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCompute
     available_cores: jint, low_memory: jboolean, power_save: jboolean, thermal_status: jint,
     thinking_level: JString<'_>, requested_hash_mb: jint,
 ) -> jintArray {
-    let level: String = env.get_string(&thinking_level).map(|value| value.into()).unwrap_or_default();
-    let (threads, mut hash_mb) = compute_native_engine_resource_profile(
-        total_ram_mb, available_ram_mb, available_cores, low_memory == JNI_TRUE,
-        power_save == JNI_TRUE, thermal_status,
+    let level: String = match env.get_string(&thinking_level) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let (threads, mut hash_mb) = native_resource_profile_for_level(
+        &level, total_ram_mb, available_ram_mb, available_cores,
+        low_memory == JNI_TRUE, power_save == JNI_TRUE, thermal_status,
     );
     hash_mb = cap_native_engine_hash_mb(&level, requested_hash_mb, hash_mb);
     let values = [threads as jint, hash_mb as jint];
@@ -15410,394 +16352,6 @@ fn keep_single_alien_arrow(position:&crate::live::position::Position,has_suggest
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeShouldKeepAlienSingleArrow(
-    mut env:JNIEnv<'_>,_class:JClass,fen:JString,has_suggestions:jboolean
-)->jboolean {
-    let fen:String=match env.get_string(&fen){Ok(value)=>value.into(),Err(_)=>return JNI_FALSE};
-    if fen.len()>160 {return JNI_FALSE;}
-    let Some(position)=crate::live::position::Position::parse(&fen) else{return JNI_FALSE;};
-    if keep_single_alien_arrow(&position,has_suggestions==JNI_TRUE) {JNI_TRUE} else {JNI_FALSE}
-}
-
-
-fn opening_catalogue_lines(white:bool,key:&str)->Option<&'static str> {
-    match (white,key) {
-        (true, "italian") => Some("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 g8f6 e1g1\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d3 f8c5 c2c3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5\ne2e4 e7e5 g1f3 d7d6 f1c4 f8e7 d2d4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8e7 d2d4"),
-        (true, "ruy_lopez") => Some("e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1\ne2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 d7d6 c2c3\ne2e4 e7e5 g1f3 b8c6 f1b5 g8f6 e1g1 f6e4 d2d4\ne2e4 e7e5 g1f3 b8c6 f1b5 d7d6 d2d4\ne2e4 e7e5 g1f3 b8c6 f1b5 f8c5 c2c3"),
-        (true, "queens_gambit") => Some("d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3\nd2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c4d5 e6d5 c1g5\nd2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3\nd2d4 d7d5 c2c4 c7c6 b1c3 g8f6 g1f3\nd2d4 d7d5 c2c4 d5c4 g1f3 g8f6 e2e3\nd2d4 d7d5 c2c4 d5c4 e2e3 g8f6 f1c4\nd2d4 g8f6 c2c4 e7e6 b1c3\nd2d4 g8f6 c2c4 g7g6 b1c3"),
-        (true, "london") => Some("d2d4 d7d5 c1f4 g8f6 e2e3 e7e6 g1f3 f8d6 f4g3\nd2d4 d7d5 c1f4 c7c5 e2e3 b8c6 c2c3\nd2d4 d7d5 c1f4 c7c5 c2c3 b8c6 e2e3\nd2d4 g8f6 c1f4 g7g6 e2e3 f8g7 g1f3\nd2d4 g8f6 c1f4 e7e6 e2e3 d7d5 g1f3\nd2d4 g8f6 c1f4 d7d5 e2e3"),
-        (true, "english") => Some("c2c4 e7e5 b1c3 g8f6 g2g3 f8b4 f1g2\nc2c4 e7e5 b1c3 b8c6 g2g3 g7g6 f1g2\nc2c4 c7c5 b1c3 b8c6 g2g3 g7g6 f1g2\nc2c4 g8f6 b1c3 e7e6 g1f3\nc2c4 e7e6 b1c3 d7d5 d2d4"),
-        (true, "vienna") => Some("e2e4 e7e5 b1c3 g8f6 f1c4 f6e4 d1h5\ne2e4 e7e5 b1c3 g8f6 f2f4 d7d5 f4e5\ne2e4 e7e5 b1c3 b8c6 f1c4 f8c5 d1g4\ne2e4 e7e5 b1c3 f8c5 f1c4 g8f6 d2d3"),
-        (true, "scotch") => Some("e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 f8c5 c1e3\ne2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 f8c5 d4c6\ne2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6"),
-        (true, "kings_gambit") => Some("e2e4 e7e5 f2f4 e5f4 g1f3 g7g5\ne2e4 e7e5 f2f4 e5f4 f1c4 g8f6"),
-        (true, "evans_gambit") => Some("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4 c5b4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4 c5b6 d2d4"),
-        (true, "four_knights") => Some("e2e4 e7e5 g1f3 b8c6 b1c3 g8f6 f1b5 f8b4\ne2e4 e7e5 g1f3 b8c6 b1c3 g8f6 d2d4 e5d4"),
-        (true, "ponziani") => Some("e2e4 e7e5 g1f3 b8c6 c2c3 g8f6\ne2e4 e7e5 g1f3 b8c6 c2c3 f8c5"),
-        (true, "alapin") => Some("e2e4 c7c5 c2c3 g8f6 e4e5 f6d5\ne2e4 c7c5 c2c3 d7d5 e4d5 d8d5"),
-        (true, "smith_morra") => Some("e2e4 c7c5 d2d4 c5d4 c2c3 d4c3 b1c3 b8c6\ne2e4 c7c5 d2d4 c5d4 c2c3 d4c3 b1c3 d7d6"),
-        (true, "grand_prix") => Some("e2e4 c7c5 b1c3 d7d6 f2f4 g8f6\ne2e4 c7c5 b1c3 b8c6 f2f4 g7g6"),
-        (true, "catalan") => Some("d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 f8e7\nd2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 d5c4"),
-        (true, "jobava_london") => Some("d2d4 g8f6 b1c3 d7d5 c1f4 c7c6\nd2d4 g8f6 b1c3 e7e6 c1f4 d7d5"),
-        (true, "trompowsky") => Some("d2d4 g8f6 c1g5 d7d5 e2e3 c7c5\nd2d4 g8f6 c1g5 f6e4 g5h4 d7d5"),
-        (true, "reti") => Some("g1f3 d7d5 c2c4 d5d4 b2b4 g8f6\ng1f3 d7d5 c2c4 e7e6 g2g3 g8f6"),
-        (true, "kia") => Some("g1f3 d7d5 g2g3 g8f6 f1g2 e7e6\ng1f3 g8f6 g2g3 g7g6 f1g2 f8g7"),
-        (true, "nimzo_larsen") => Some("b2b3 d7d5 c1b2 g8f6 g1f3 e7e6\nb2b3 e7e5 c1b2 b8c6 g1f3 f8d6"),
-        (true, "colle_system") => Some("d2d4 d7d5 g1f3 g8f6 e2e3 e7e6 f1d3 c7c5 c2c3 b8c6 b1d2\nd2d4 g8f6 g1f3 d7d5 e2e3 c7c5 c2c3 b8c6 f1d3\nd2d4 d7d5 g1f3 c7c5 e2e3 b8c6 c2c3 g8f6 f1d3"),
-        (true, "alien_gambit") => Some("e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 e7e6 f1c4 c6c5 f3e5 f7g8 e1g1 b8c6 e5g6 c5d4 f1e1 f8d6 e1e6 c8e6 c4e6 g8h7 d1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 e7e6 f1c4 f8d6 e1g1 h8e8 f3e5 f7g8 f1e1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 e7e6 f1c4 b8d7 e1g1 f8d6 f1e1 h8e8 f3e5 f7g8 c1f4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8g4 f3e5 f7g8 e5g4 f6g4 d1g4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8g4 f3e5 f7e8 e5g4 f6g4 d1g4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8g4 f3e5 f7e6 f1c4 f6d5 d1g4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 e7e6 g2g4 f5e4 c4e6 g8h7 g4g5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 e7e6 g2g4 f5h7 c4e6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 g8h7 d1d3 d8c8 c4f7\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 f6d5 e1g1 e7e6 d1h5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7e8 f1c4 e7e6 g2g4 f5h7 c4e6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7e6 f1c4 f6d5 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 b8d7 f1d3 e7e6 e1g1 f8d6 f1e1 h8f8 f3e5 f7g8 c2c4 d6e5 d4e5 f6d5 d1h5 d8e8 c1h6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 b8d7 f1d3 e7e6 e1g1 f8d6 f1e1 h8e8 f3e5 f7g8 c2c4 d6e5 d4e5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f7g8 f1c4 e7e6 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f7g8 f1c4 f6d5 f3e5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f7e8 f3e5 b8d7 f1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 g7g6 f3e5 f7g7 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 d8d5 f3e5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c6c5 f1c4 e7e6 f3e5 f7g8 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8e6 f3e5 f7g8 f1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c8f5 g5f7 e8f7 g1f3 b8d7 f1c4 e7e6 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c8g4 g5f7 g4d1 f7d8 e8d8 e1d1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c8g4 g5f7 e8f7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 e7e6 g5f7 e8f7 g1f3 f8d6 f1d3 h8e8 f3e5 f7g8 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 b8d7 g5f7 e8f7 g1f3 e7e6 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 g7g6 g5f7 e8f7 f1c4 f7g7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c6c5 g5f7 e8f7 f1c4 e7e6 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 d8d5 g5f7 d5f7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 d8a5 c1d2 a5d5 g5f7 d5f7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 d8a5 c1d2 h7h6 g5f7 e8f7 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 h7h6 g5f7 e8f7 g1f3 b8d7 f1c4 e7e6 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 g8f6 g5f7 e8f7 g1f3 e7e6 f3e5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 e7e6 g5f7 e8f7 g1f3 g8f6 f3e5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 b8d7 g5f7 e8f7 f1c4 e7e6 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 f5g6 g5f7 g6f7 g1f3 g8f6 f1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 g8f6 g5f7 e8f7 g1f3 e7e6 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 h7h6 g5e6 f7e6 d1h5 g7g6 h5g6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 e7e6 g5f7 e8f7 g1f3 g8f6 f3g5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1d2 d5e4 d2e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3\ne2e4 e7e6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f8d6 f1d3\ne2e4 e7e6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 g8f6 g5f7 e8f7 g1f3\ne2e4 e7e6 d2d4 d7d5 b1c3 g8f6 e4e5 f6d7 g1f3 c7c5 f3g5 h7h6 g5f7 e8f7 f1d3\ne2e4 e7e6 d2d4 d7d5 b1c3 f8b4 g1f3 d5e4 f3g5 g8f6 g5f7 e8f7 f1c4\ne2e4 e7e6 d2d4 d7d5 b1c3 f8b4 g1f3 g8f6 f3g5 h7h6 g5f7 e8f7 f1d3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 f6d5 g5f7 e8f7 d1f3 f7e6 b1c3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 c6a5 g5f7 e8f7 c4b3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 f8c5 g5f7 c5f2 e1f2 f6e4 f2g1\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 h7h6 g5f7 d8e7 f7h8\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 g8f6 f3g5 e8g8 g5f7 f8f7 c4f7 g8f7\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 d7d6 f3g5 g8h6 g5f7 h6f7 c4f7 e8f7\ne2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f7 e8f7 f1c4 c8e6 c4e6 f7e6 d2d4\ne2e4 e7e5 g1f3 g8f6 f3e5 b8c6 e5f7 e8f7 f1c4\ne2e4 e7e5 g1f3 g8f6 f3e5 f6e4 e5f7 d8e7 f7h8\ne2e4 e7e5 g1f3 d7d6 d2d4 e5d4 f3g5 g8f6 g5f7 e8f7 f1c4\ne2e4 e7e5 g1f3 d7d6 d2d4 g8f6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3g5 h7h6 g5f7 e8f7 f1c4 e7e6 e1g1\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3g5 g8f6 g5f7 e8f7 f1c4 e7e6 e1g1\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3g5 e7e6 g5f7 e8f7 f1d3\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3g5 g8f6 g5f7 e8f7 f1c4 e7e6 e1g1\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3g5 h7h6 g5f7 e8f7 f1d3\ne2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3g5 g8f6 g5f7 e8f7 f1d3\ne2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c7c6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 d7d5 e4d5 d8d5 b1c3 d5d8 d2d4 g8f6 g1f3 c7c6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 d7d5 e4d5 g8f6 b1c3 f6d5 g1f3 c8f5 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 g7g6 d2d4 f8g7 g1f3 d7d6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 g8f6 b1c3 d7d5 e4d5 f6d5 g1f3 c8f5 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 b8c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3"),
-        (true, "bongcloud") => Some("e2e4 e7e5 e1e2\ne2e4 c7c5 e1e2\ne2e4 e7e6 e1e2\ne2e4 c7c6 e1e2\ne2e4 d7d5 e1e2\ne2e4 g8f6 e1e2\ne2e4 b8c6 e1e2\ne2e4 g7g6 e1e2\ne2e4 d7d6 e1e2\ne2e4 e7e5 e1e2 b8c6 e2e3 g8f6 d2d3\ne2e4 e7e5 e1e2 g8f6 e2e3 b8c6 d2d3\ne2e4 e7e5 e1e2 d7d5 e4d5 d8d5 e2e1"),
-        (true, "dog_gambit") => Some("c2c3 e7e5 b1a3\nc2c3 d7d5 b1a3\nc2c3 c7c5 b1a3\nc2c3 e7e6 b1a3\nc2c3 c7c6 b1a3\nc2c3 g8f6 b1a3\nc2c3 g7g6 b1a3\nc2c3 d7d6 b1a3\nc2c3 b8c6 b1a3\nc2c3 e7e5 b1a3 d7d5 a3c2 g8f6 d2d4\nc2c3 e7e5 b1a3 g8f6 a3c2 b8c6 d2d4\nc2c3 e7e5 b1a3 b8c6 a3c2 g8f6 d2d4\nc2c3 d7d5 b1a3 e7e5 a3c2 g8f6 d2d4\nc2c3 d7d5 b1a3 g8f6 a3c2 c7c5 d2d4\nc2c3 c7c5 b1a3 b8c6 a3c2 g8f6 d2d4\nc2c3 g8f6 b1a3 d7d5 a3c2 c7c5 d2d4\nc2c3 g8f6 b1a3 e7e5 a3c2 b8c6 d2d4"),
-        (false, "sicilian") => Some("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6\ne2e4 c7c5 b1c3 b8c6 g2g3 g7g6"),
-        (false, "french") => Some("e2e4 e7e6 d2d4 d7d5 b1c3 g8f6\ne2e4 e7e6 d2d4 d7d5 e4e5 c7c5\ne2e4 e7e6 d2d4 d7d5 e4d5 e6d5"),
-        (false, "caro_kann") => Some("e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5\ne2e4 c7c6 d2d4 d7d5 e4e5 c8f5\ne2e4 c7c6 d2d4 d7d5 e4d5 c6d5"),
-        (false, "kings_indian") => Some("d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8\nc2c4 g8f6 b1c3 g7g6 d2d4 f8g7"),
-        (false, "queens_gambit_declined") => Some("d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8\nd2d4 d7d5 g1f3 g8f6 c2c4 e7e6"),
-        (false, "scandinavian") => Some("e2e4 d7d5 e4d5 d8d5 b1c3 d5a5\ne2e4 d7d5 e4d5 g8f6"),
-        (false, "pirc") => Some("e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7"),
-        (false, "sicilian_najdorf") => Some("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 e7e5"),
-        (false, "sicilian_dragon") => Some("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 c1e3 f8g7\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 f1e2 f8g7"),
-        (false, "accelerated_dragon") => Some("e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g7g6 b1c3 f8g7\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g7g6 c2c4 f8g7"),
-        (false, "petrov") => Some("e2e4 e7e5 g1f3 g8f6 f3e5 d7d6\ne2e4 e7e5 g1f3 g8f6 f3e5 d8e7"),
-        (false, "philidor") => Some("e2e4 e7e5 g1f3 d7d6 d2d4 e5d4\ne2e4 e7e5 g1f3 d7d6 f1c4 c7c6"),
-        (false, "stafford") => Some("e2e4 e7e5 g1f3 g8f6 f3e5 b8c6 e5c6 d7c6\ne2e4 e7e5 g1f3 g8f6 f3e5 b8c6 d2d4 d7d6"),
-        (false, "alekhine") => Some("e2e4 g8f6 e4e5 f6d5 d2d4 d7d6\ne2e4 g8f6 e4e5 f6d5 g1f3 d7d6"),
-        (false, "modern") => Some("e2e4 g7g6 d2d4 f8g7 b1c3 d7d6\ne2e4 g7g6 d2d4 f8g7 g1f3 d7d6"),
-        (false, "slav") => Some("d2d4 d7d5 c2c4 c7c6 g1f3 g8f6\nd2d4 d7d5 c2c4 c7c6 b1c3 g8f6"),
-        (false, "queens_gambit_accepted") => Some("d2d4 d7d5 c2c4 d5c4 e2e3 g8f6\nd2d4 d7d5 c2c4 d5c4 g1f3 g8f6"),
-        (false, "nimzo_indian") => Some("d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8\nd2d4 g8f6 c2c4 e7e6 b1c3 f8b4 a2a3 b4c3"),
-        (false, "grunfeld") => Some("d2d4 g8f6 c2c4 g7g6 b1c3 d7d5 c4d5 f6d5\nd2d4 g8f6 c2c4 g7g6 b1c3 d7d5 e2e4 d5e4"),
-        (false, "dutch") => Some("d2d4 f7f5 c2c4 g8f6 b1c3 e7e6\nd2d4 f7f5 g1f3 g8f6 g2g3 e7e6"),
-        (false, "budapest") => Some("d2d4 g8f6 c2c4 e7e5 d4e5 f6g4\nd2d4 g8f6 c2c4 e7e5 d4e5 f6e4"),
-        _ => None,
-    }
-}
-
-static OPENING_BOOK_CACHE: OnceLock<Mutex<HashMap<String, HashMap<String, String>>>> = OnceLock::new();
-
-fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
-    use crate::live::position::Position;
-    if lines.len()>1_000_000 { return None; }
-    let current=Position::parse(fen)?;
-    let target=format!("{} {}",current.placement(),if current.white_to_move {"w"} else {"b"});
-    let cache=OPENING_BOOK_CACHE.get_or_init(||Mutex::new(HashMap::new()));
-    let mut books=cache.lock().ok()?;
-    if !books.contains_key(lines) {
-        let mut book=HashMap::new();
-        for line in lines.lines().take(512) {
-            let mut pos=Position::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")?;
-            for movement in line.split_whitespace().take(128) {
-                let key=format!("{} {}",pos.placement(),if pos.white_to_move {"w"} else {"b"});
-                let Some(next)=pos.apply_uci(movement) else { break; };
-                book.entry(key).or_insert_with(||movement.to_owned());
-                pos=next;
-            }
-        }
-        books.insert(lines.to_owned(),book);
-    }
-    let movement=books.get(lines)?.get(&target)?.clone();
-    current.apply_uci(&movement).map(|_|movement)
-}
-
-fn move_quality_tracking_decision(
-    user_move_index:i32,move_count:usize,analysis_matches_position:bool,has_evaluation:bool,
-    board_changed:bool,duckfusion_correction:bool,status:&str,pending_after_matches:bool,
-    submitted_generation_matches:bool
-)->(bool,bool) {
-    let user_made_move=user_move_index>=0;
-    let should_start=user_made_move && move_count==1 && user_move_index==0 &&
-        analysis_matches_position && has_evaluation;
-    let preserve_pending=!user_made_move && !duckfusion_correction && board_changed &&
-        status=="ACCEPTED_MOVE" && move_count==1 && pending_after_matches &&
-        submitted_generation_matches;
-    (should_start,preserve_pending)
-}
-
-#[cfg(test)]
-mod move_quality_tracking_tests {
-    use super::*;
-    #[test]
-    fn rust_move_quality_tracking_starts_only_for_single_confirmed_player_move() {
-        assert_eq!(move_quality_tracking_decision(0,1,true,true,true,false,"ACCEPTED_MOVE",false,false),(true,false));
-        assert_eq!(move_quality_tracking_decision(1,2,true,true,true,false,"ACCEPTED_MOVE",false,false),(false,false));
-        assert_eq!(move_quality_tracking_decision(0,1,false,true,true,false,"ACCEPTED_MOVE",false,false),(false,false));
-        assert_eq!(move_quality_tracking_decision(0,1,true,false,true,false,"ACCEPTED_MOVE",false,false),(false,false));
-    }
-
-    #[test]
-    fn rust_move_quality_tracking_preserves_only_one_matching_opponent_reply() {
-        assert_eq!(move_quality_tracking_decision(-1,1,false,false,true,false,"ACCEPTED_MOVE",true,true),(false,true));
-        assert_eq!(move_quality_tracking_decision(-1,2,false,false,true,false,"ACCEPTED_MOVE",true,true),(false,false));
-        assert_eq!(move_quality_tracking_decision(-1,1,false,false,true,true,"ACCEPTED_MOVE",true,true),(false,false));
-        assert_eq!(move_quality_tracking_decision(-1,1,false,false,true,false,"ACCEPTED_DUCKFUSION_CORRECTION",true,true),(false,false));
-    }
-}
-
-fn accepted_position_status(white_to_move:bool,player_is_white:bool,thinking_level:&str)->String {
-    let player_turn=white_to_move==player_is_white;
-    let live=thinking_level=="maximum" || thinking_level=="ultra";
-    if !player_turn {
-        if live {"Opponent's turn · Live search".to_owned()} else {"Opponent's turn · Monitoring".to_owned()}
-    } else if live {"Live search".to_owned()} else {"Analyzing".to_owned()}
-}
-
-fn classify_user_move_ownership(previous_fen:&str,moves:&str,player_side:&str,orientation:&str,duckfusion_correction:bool)->Option<(bool,i32)> {
-    if moves.len()>2048 || !moves.is_ascii() {return None;}
-    let previous=crate::live::position::Position::parse(previous_fen)?;
-    let player_is_white=match player_side {
-        "white"=>true,
-        "black"=>false,
-        _=>orientation!="black"
-    };
-    let mut mover_is_white=previous.white_to_move;
-    let mut user_move_index=-1;
-    if !duckfusion_correction {
-        for (index,move_uci) in moves.split_whitespace().enumerate().take(128) {
-            if move_uci.len()!=4 && move_uci.len()!=5 {return None;}
-            if user_move_index<0 && mover_is_white==player_is_white {
-                user_move_index=index as i32;
-            }
-            mover_is_white=!mover_is_white;
-        }
-    }
-    Some((player_is_white,user_move_index))
-}
-
-#[cfg(test)]
-mod live_user_move_ownership_tests {
-    use super::*;
-    #[test]
-    fn rust_accepted_position_status_preserves_turn_and_thinking_level_rules() {
-        assert_eq!(accepted_position_status(true,true,"balanced"),"Analyzing");
-        assert_eq!(accepted_position_status(true,true,"ultra"),"Live search");
-        assert_eq!(accepted_position_status(false,true,"maximum"),"Opponent's turn · Live search");
-        assert_eq!(accepted_position_status(false,true,"fast"),"Opponent's turn · Monitoring");
-    }
-
-    #[test]
-    fn rust_classifies_player_moves_for_manual_and_auto_sides() {
-        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","white","white",false),Some((true,0)));
-        assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","black","white",false),Some((false,1)));
-        assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","auto","black",false),Some((false,1)));
-        assert_eq!(classify_user_move_ownership(start,"e2e4 e7e5","white","white",true),Some((true,-1)));
-    }
-}
-
-fn is_valid_chess_position(board:&str,white_to_move:bool)->bool {
-    if board.len()!=64 || !board.is_ascii() {return false;}
-    let mut cells=[b'.';64];cells.copy_from_slice(board.as_bytes());
-    if cells.iter().filter(|p|**p==b'K').count()!=1 || cells.iter().filter(|p|**p==b'k').count()!=1 {return false;}
-    if cells[..8].iter().chain(cells[56..].iter()).any(|p|*p==b'P'||*p==b'p') {return false;}
-    let opponent_king=if white_to_move {b'k'} else {b'K'};
-    let Some(square)=cells.iter().position(|p|*p==opponent_king) else{return false;};
-    crate::attack_map(&cells,white_to_move)&(1u64<<square)==0
-}
-
-#[cfg(test)]
-mod position_validity_tests {
-    use super::*;
-    #[test]
-    fn rust_position_validity_checks_kings_back_rank_pawns_and_previous_check() {
-        let start="RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
-        assert!(is_valid_chess_position(start,true));
-        let checked=crate::live::position::Position::parse(
-            "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1"
-        ).unwrap();
-        let checked_board=String::from_utf8(checked.board.to_vec()).unwrap();
-        assert!(!is_valid_chess_position(&checked_board,true));
-        let no_black_king="RNBQKBNRPPPPPPPP................................pppppppprnbq.bnr";
-        assert!(!is_valid_chess_position(no_black_king,true));
-    }
-}
-
-fn format_fen_from_board(board:&str,white:bool,castling:i32,ep_square:i32,halfmove:i32,fullmove:i32)->Option<String> {
-    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p|b".PNBRQKpnbrqk".contains(&p)) {return None;}
-    let mut cells=[b'.';64];
-    cells.copy_from_slice(board.as_bytes());
-    let position=crate::live::position::Position {
-        board:cells,
-        white_to_move:white,
-        castling:castling&15,
-        ep_square:if (0..64).contains(&ep_square) {ep_square} else {-1},
-        halfmove:halfmove.clamp(0,1000),
-        fullmove:fullmove.clamp(1,10000)
-    };
-    Some(position.fen())
-}
-
-fn position_key_from_board(board:&str,white:bool)->Option<String> {
-    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p| b".PNBRQKpnbrqk".contains(&p)) { return None; }
-    let bytes=board.as_bytes();
-    let mut placement=String::new();
-    for rank in (0..8).rev() {
-        if rank!=7 { placement.push('/'); }
-        let mut empty=0usize;
-        for file in 0..8 {
-            let piece=bytes[rank*8+file];
-            if piece==b'.' { empty+=1; }
-            else {
-                if empty>0 { placement.push(char::from(b'0'+empty as u8)); empty=0; }
-                placement.push(piece as char);
-            }
-        }
-        if empty>0 { placement.push(char::from(b'0'+empty as u8)); }
-    }
-    placement.push(' ');
-    placement.push(if white {'w'} else {'b'});
-    Some(placement)
-}
-
-#[cfg(test)]
-mod opening_lookup_tests {
-    use super::*;
-    #[test]
-    fn rust_opening_lookup_replays_lines_and_checks_current_legality() {
-        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        assert_eq!(preferred_opening_move(start,"e2e4 e7e5\ne2e4 c7c5"),Some("e2e4".to_owned()));
-        let after="rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2";
-        assert_eq!(preferred_opening_move(after,"e2e4 e7e5 g1f3"),Some("g1f3".to_owned()));
-        assert_eq!(preferred_opening_move(start,"e2e5"),None);
-    }
-
-    #[test]
-    fn rust_opening_classification_preserves_alien_sacrifice_labels() {
-        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        let position=crate::live::position::Position::parse(start).unwrap();
-        assert_eq!(classify_opening_guidance(&position,"e2e4","alien_gambit"),
-            (false,"Alien Gambit guidance".to_owned()));
-        assert_eq!(classify_opening_guidance(&position,"e2e4","italian"),
-            (false,"In opening book".to_owned()));
-        let mut after=position;
-        for uci in ["e2e4","c7c6","d2d4","d7d5","b1c3","d5e4","c3e4","g8f6","e4g5","h7h6"] {
-            after=after.apply_uci(uci).unwrap();
-        }
-        assert_eq!(classify_opening_guidance(&after,"g5f7","alien_gambit"),
-            (true,"Alien Gambit · Forced Knight Sacrifice!!".to_owned()));
-    }
-
-    #[test]
-    fn alien_gambit_rust_guidance_launches_and_forces_the_knight_sacrifice() {
-        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        let mut position=crate::live::position::Position::parse(start).unwrap();
-        for uci in ["e2e4","c7c6","d2d4","d7d5","b1c3","d5e4","c3e4","g8f6"] {
-            position=position.apply_uci(uci).unwrap();
-        }
-        let launch=alien_guidance(&position).expect("Alien Gambit launch guidance");
-        assert_eq!(launch.0,"e4g5");
-        position=position.apply_uci("e4g5").unwrap();
-        position=position.apply_uci("h7h6").unwrap();
-        let sacrifice=alien_guidance(&position).expect("mandatory sacrifice guidance");
-        assert_eq!(sacrifice.0,"g5f7");
-        assert!(sacrifice.1);
-    }
-
-    #[test]
-    fn rust_san_formats_basic_moves_and_checkmate() {
-        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        let position=crate::live::position::Position::parse(start).unwrap();
-        assert_eq!(san_for_uci(&position,"e2e4").as_deref(),Some("e4"));
-        let after_e4=position.apply_uci("e2e4").unwrap();
-        assert_eq!(san_for_uci(&after_e4,"e7e5").as_deref(),Some("e5"));
-        let mut fool=position;
-        for uci in ["f2f3","e7e5","g2g4"] {fool=fool.apply_uci(uci).unwrap();}
-        assert_eq!(san_for_uci(&fool,"d8h4").as_deref(),Some("Qh4#"));
-    }
-
-    #[test]
-    fn rust_quiescence_preserves_checkmate_at_the_search_horizon() {
-        let checkmate=crate::live::position::Position::parse(
-            "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1"
-        ).unwrap();
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(1);
-        assert_eq!(fallback_quiesce(&checkmate, -100_000, 100_000, 0, deadline), -95_000);
-    }
-
-    #[test]
-    fn rust_tactical_fallback_recognizes_rule_draw_positions() {
-        let bare_kings=crate::live::position::Position::parse(
-            "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
-        ).unwrap();
-        assert!(fallback_insufficient_material(&bare_kings));
-        let bishop_same_colour=crate::live::position::Position::parse(
-            "4k3/8/8/8/8/8/2B5/4K3 w - - 0 1"
-        ).unwrap();
-        assert!(fallback_insufficient_material(&bishop_same_colour));
-        let two_knights=crate::live::position::Position::parse(
-            "4k3/8/8/8/8/8/2N1N3/4K3 w - - 0 1"
-        ).unwrap();
-        assert!(!fallback_insufficient_material(&two_knights));
-        let fifty_move=crate::live::position::Position::parse(
-            "4k3/8/8/8/8/8/8/4K3 w - - 100 51"
-        ).unwrap();
-        assert!(fallback_is_rule_draw(&fifty_move));
-        let checkmate=crate::live::position::Position::parse(
-            "7k/6Q1/6K1/8/8/8/8/8 b - - 100 51"
-        ).unwrap();
-        assert!(fallback_position_in_check(&checkmate));
-        assert!(checkmate.legal_uci().is_empty());
-        assert!(!fallback_is_rule_draw(&checkmate));
-    }
-
-    #[test]
-    fn rust_quiescence_searches_quiet_check_evasions_instead_of_stand_pat() {
-        let checked=crate::live::position::Position::parse(
-            "4k3/8/8/8/8/8/4R3/4K3 b - - 0 1"
-        ).unwrap();
-        assert!(fallback_position_in_check(&checked));
-        let evasions=fallback_quiescence_moves(&checked);
-        assert!(!evasions.is_empty());
-        assert!(evasions.iter().all(|uci| {
-            let to=crate::live::position::parse_square(&uci[2..4]).unwrap();
-            checked.board[to as usize]==b'.' && uci.len()==4
-        }));
-        assert_eq!(evasions.len(),checked.legal_uci().len());
-    }
-
-    #[test]
-    fn rust_tactical_fallback_returns_legal_ranked_lines() {
-        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        let raw=fallback_tactical_search_json(start,100,2).unwrap();
-        let result:serde_json::Value=serde_json::from_str(&raw).unwrap();
-        let lines=result["lines"].as_array().unwrap();
-        assert!(!lines.is_empty());
-        assert!(lines.len()<=2);
-        let position=crate::live::position::Position::parse(start).unwrap();
-        for line in lines {
-            let movement=line["move"].as_str().unwrap();
-            assert!(position.apply_uci(movement).is_some());
-            assert!(!line["san"].as_str().unwrap().is_empty());
-        }
-    }
-
-    #[test]
-    fn rust_catalogue_preserves_every_white_and_black_opening_line_as_legal() {
-        let start="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        let white_keys=["italian","ruy_lopez","queens_gambit","london","english","vienna","scotch","kings_gambit","evans_gambit","four_knights","ponziani","alapin","smith_morra","grand_prix","catalan","jobava_london","trompowsky","reti","kia","nimzo_larsen","colle_system","alien_gambit","bongcloud","dog_gambit"];
-        let black_keys=["sicilian","french","caro_kann","kings_indian","queens_gambit_declined","scandinavian","pirc","sicilian_najdorf","sicilian_dragon","accelerated_dragon","petrov","philidor","stafford","alekhine","modern","slav","queens_gambit_accepted","nimzo_indian","grunfeld","dutch","budapest"];
-        assert_eq!(white_keys.len(),24);
-        assert_eq!(black_keys.len(),21);
-        let white_line_count:usize=white_keys.iter().map(|key|
-            opening_catalogue_lines(true,key).unwrap().lines().count()).sum();
-        let black_line_count:usize=black_keys.iter().map(|key|
-            opening_catalogue_lines(false,key).unwrap().lines().count()).sum();
-        assert_eq!(white_line_count,165);
-        assert_eq!(black_line_count,44);
-        for (white,keys) in [(true,white_keys.as_slice()),(false,black_keys.as_slice())] {
-            for key in keys {
-                let lines=opening_catalogue_lines(white,key).expect("catalogue key");
-                assert!(!lines.is_empty(),"empty catalogue for {key}");
-                for line in lines.lines() {
-                    let mut position=crate::live::position::Position::parse(start).unwrap();
-                    for uci in line.split_whitespace() {
-                        position=position.apply_uci(uci).unwrap_or_else(||panic!("illegal {uci} in {key}"));
-                    }
-                }
-            }
-        }
-    }
-}
-
-
-#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFallbackTacticalSearch(
     mut env:JNIEnv<'_>,_class:JClass,fen:JString,movetime_ms:jint,multipv:jint
 )->jstring {
@@ -15822,29 +16376,86 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSanForM
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassifyOpeningGuidance(
-    mut env:JNIEnv<'_>,_class:JClass,fen:JString,uci:JString,opening_key:JString
-)->jstring {
-    let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
-    let uci:String=match env.get_string(&uci){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
-    let key:String=match env.get_string(&opening_key){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
-    if fen.len()>160 || !uci.is_ascii() || (uci.len()!=4 && uci.len()!=5) || key.len()>64 {return std::ptr::null_mut();}
-    let Some(position)=crate::live::position::Position::parse(&fen) else{return std::ptr::null_mut();};
-    let (brilliant,reason)=classify_opening_guidance(&position,&uci,&key);
-    env.new_string(format!("{}\n{}",if brilliant {"BRILLIANT"} else {"BEST"},reason))
-        .map_or(std::ptr::null_mut(),|value|value.into_raw())
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpeningEntries(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, white: jboolean
+) -> jstring {
+    env.new_string(opening_display_entries_json(white == JNI_TRUE))
+        .map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+fn opening_preference_payload(
+    fen: &str,
+    opening_key: &str,
+    mode: &str,
+    has_suggestions: bool,
+) -> Option<String> {
+    use crate::live::position::Position;
+    if fen.len() > 160 || opening_key.len() > 64 || !fen.is_ascii() || !opening_key.is_ascii() ||
+        (mode != "candidate" && mode != "apply") {
+        return None;
+    }
+    let position = Position::parse(fen)?;
+    let candidate_mode = mode == "candidate";
+    let mut movement: Option<String> = None;
+    let mut brilliant = false;
+    let mut reason: Option<String> = None;
+
+    if !opening_key.is_empty() && position.fullmove <= 16 {
+        if let Some(lines) = opening_catalogue_lines(position.white_to_move, opening_key) {
+            if let Some(book_move) = preferred_opening_move(fen, lines) {
+                let (is_brilliant, guidance_reason) =
+                    classify_opening_guidance(&position, &book_move, opening_key);
+                movement = Some(book_move);
+                brilliant = is_brilliant;
+                reason = Some(guidance_reason);
+            }
+        }
+    }
+
+    if movement.is_none() && opening_key == "alien_gambit" && position.white_to_move &&
+        (!candidate_mode || position.fullmove <= 16) {
+        if let Some((guided_move, is_brilliant, guidance_reason)) = alien_guidance(&position) {
+            movement = Some(guided_move);
+            brilliant = is_brilliant;
+            reason = Some(guidance_reason);
+        }
+    }
+
+    let force_single = !candidate_mode && movement.is_none() &&
+        opening_key == "alien_gambit" &&
+        keep_single_alien_arrow(&position, has_suggestions);
+    let san = movement.as_deref().and_then(|uci| san_for_uci(&position, uci));
+
+    Some(serde_json::json!({
+        "move": movement,
+        "san": san,
+        "brilliant": brilliant,
+        "reason": reason,
+        "force_single": force_single
+    }).to_string())
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAlienGambitGuidance(
-    mut env:JNIEnv<'_>,_class:JClass,fen:JString
-)->jstring {
-    let fen:String=match env.get_string(&fen){Ok(v)=>v.into(),Err(_)=>return std::ptr::null_mut()};
-    if fen.len()>160 {return std::ptr::null_mut();}
-    let Some(position)=crate::live::position::Position::parse(&fen) else{return std::ptr::null_mut();};
-    let Some((uci,brilliant,reason))=alien_guidance(&position) else{return std::ptr::null_mut();};
-    let encoded=format!("{}\n{}\n{}",uci,if brilliant {"BRILLIANT"} else {"BEST"},reason);
-    env.new_string(encoded).map_or(std::ptr::null_mut(),|value|value.into_raw())
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpeningPreference(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>,
+    opening_key: JString<'_>, mode: JString<'_>, has_suggestions: jboolean
+) -> jstring {
+    let fen: String = match env.get_string(&fen) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let opening_key: String = match env.get_string(&opening_key) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let mode: String = match env.get_string(&mode) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let Some(payload) = opening_preference_payload(
+        &fen, &opening_key, &mode, has_suggestions == JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
+    env.new_string(payload).map_or(std::ptr::null_mut(), |value| value.into_raw())
 }
 
 #[no_mangle]
@@ -15941,6 +16552,55 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
     }
     let Some(key)=position_key_from_board(&board,white==JNI_TRUE) else { return std::ptr::null_mut(); };
     env.new_string(key).map_or(std::ptr::null_mut(),|value|value.into_raw())
+}
+
+#[cfg(test)]
+mod opening_preference_tests {
+    use super::opening_preference_payload;
+
+    const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    #[test]
+    fn opening_display_metadata_is_rust_owned_and_preserves_the_android_menu() {
+        let white: serde_json::Value =
+            serde_json::from_str(&super::opening_display_entries_json(true)).unwrap();
+        let black: serde_json::Value =
+            serde_json::from_str(&super::opening_display_entries_json(false)).unwrap();
+        assert_eq!(white.as_array().unwrap().len(), 25);
+        assert_eq!(black.as_array().unwrap().len(), 22);
+        assert_eq!(white[1]["key"], "italian");
+        assert_eq!(white[22]["key"], "alien_gambit");
+        assert_eq!(black[1]["key"], "sicilian");
+        assert_eq!(black[0]["label"], "None (Default)");
+        let warnings = white.as_array().unwrap().iter()
+            .chain(black.as_array().unwrap().iter())
+            .filter(|entry| entry["warning"] == true)
+            .map(|entry| entry["key"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(warnings, vec!["alien_gambit", "bongcloud", "dog_gambit"]);
+    }
+
+    #[test]
+    fn opening_preference_returns_the_native_book_move() {
+        let payload = opening_preference_payload(START, "italian", "apply", false).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["move"], "e2e4");
+        assert_eq!(value["reason"], "In opening book");
+        assert_eq!(value["force_single"], false);
+    }
+
+    #[test]
+    fn empty_opening_has_no_native_preference() {
+        let payload = opening_preference_payload(START, "", "apply", true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert!(value["move"].is_null());
+        assert_eq!(value["force_single"], false);
+    }
+
+    #[test]
+    fn invalid_fen_is_rejected_instead_of_using_a_kotlin_decision_path() {
+        assert!(opening_preference_payload("not-a-fen", "italian", "apply", true).is_none());
+    }
 }
 
 #[cfg(test)]
@@ -18014,6 +18674,19 @@ mod tests {
         assert_eq!(record_native_engine_failure(&mut second, 5_000), (1, 6_000));
         assert_eq!(second.failure_count, 1);
         assert_eq!(first.failure_count, 6);
+    }
+
+    #[test]
+    fn engine_recovery_state_is_session_scoped_and_reports_retry_deadline() {
+        let mut first = NativeEngineRecoveryState::default();
+        let mut second = NativeEngineRecoveryState::default();
+        assert_eq!(first.failure_count, 0);
+        assert_eq!(first.retry_at_ms, 0);
+        assert_eq!(record_native_engine_failure(&mut first, 5_000), (1, 6_000));
+        assert_eq!((first.failure_count, first.retry_at_ms), (1, 6_000));
+        assert_eq!((second.failure_count, second.retry_at_ms), (0, 0));
+        assert!(6_000 >= first.retry_at_ms);
+        assert!(5_999 < first.retry_at_ms);
     }
 
     #[test]
@@ -20299,6 +20972,45 @@ pub extern "system" fn JNI_OnLoad(
 ) -> jni::sys::jint {
     install_rust_crash_reporting();
     jni::sys::JNI_VERSION_1_6
+}
+
+#[cfg(test)]
+mod wasm_uci_accumulator_tests {
+    use super::*;
+
+    const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    #[test]
+    fn wasm_accumulator_aggregates_and_finishes_the_same_rust_snapshot_contract() {
+        assert!(begin_wasm_uci_info_accumulator(901, 7, START, 2));
+        assert!(record_wasm_uci_info_line(
+            901, 7, "info depth 18 multipv 1 score cp 42 nodes 100 pv e2e4 e7e5", false
+        ).is_none());
+        assert!(record_wasm_uci_info_line(
+            901, 7, "info depth 17 multipv 2 score cp 31 nodes 80 pv d2d4 d7d5", false
+        ).is_none());
+        let payload = finish_wasm_uci_info_accumulator(901, 7, "e2e4", false).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["fen"], START);
+        assert_eq!(value["bestMove"], "e2e4");
+        assert_eq!(value["bestSan"], "e4");
+        assert_eq!(value["suggestions"].as_array().unwrap().len(), 2);
+        assert_eq!(value["final"], true);
+        assert!(finish_wasm_uci_info_accumulator(901, 7, "", true).is_none());
+    }
+
+    #[test]
+    fn wasm_accumulator_is_generation_scoped_and_new_requests_replace_old_ones() {
+        assert!(begin_wasm_uci_info_accumulator(902, 1, START, 1));
+        assert!(begin_wasm_uci_info_accumulator(902, 2, START, 1));
+        assert!(finish_wasm_uci_info_accumulator(902, 1, "", false).is_none());
+        assert!(record_wasm_uci_info_line(
+            902, 2, "info depth 1 score cp 12 pv e2e4", false
+        ).is_none());
+        let payload = finish_wasm_uci_info_accumulator(902, 2, "e2e4", false).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["bestMove"], "e2e4");
+    }
 }
 
 #[cfg(test)]

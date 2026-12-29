@@ -33,12 +33,29 @@ internal data class RustMotionTrack(
     val confidence: Float
 )
 
-data class RustAlienGuidance(val uci: String, val brilliant: Boolean, val reason: String)
-data class RustGuidanceClassification(val brilliant: Boolean, val reason: String)
+data class RustOpeningPreference(
+    val move: String?,
+    val san: String?,
+    val brilliant: Boolean,
+    val reason: String?,
+    val forceSingle: Boolean
+)
+data class RustOpeningEntry(
+    val key: String,
+    val label: String,
+    val warning: Boolean
+)
 data class RustEngineSelectionPolicy(
     val selectedMode: String, val usesConfirmedMoveHistory: Boolean,
     val thinkingLevelLabel: String, val hashCeilingMb: Int?
 )
+data class RustEngineRecoveryState(
+    val failureCount: Int,
+    val retryAtElapsedMs: Long
+) {
+    fun retryDue(nowElapsedMs: Long): Boolean = failureCount == 0 || nowElapsedMs >= retryAtElapsedMs
+    fun remainingDelayMs(nowElapsedMs: Long): Long = (retryAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
+}
 
 internal data class ChessTalScanResult(
     val fen: String,
@@ -143,27 +160,25 @@ object RustChessCore {
         catch (_: SecurityException) { "Rust diagnostic logger access denied" }
     }
 
-    fun recordNativeEngineFailure(sessionId: Long, nowElapsedMs: Long): LongArray? {
+    private fun parseEngineRecoveryState(values: LongArray?): RustEngineRecoveryState? {
+        if (values == null || values.size != 2 || values[0] !in 0L..6L ||
+            values[1] < 0L || (values[0] > 0L && values[1] == 0L)) return null
+        return RustEngineRecoveryState(values[0].toInt(), values[1])
+    }
+
+    fun recordNativeEngineFailure(sessionId: Long, nowElapsedMs: Long): RustEngineRecoveryState? {
         if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
         return try {
-            nativeRecordEngineRecoveryFailure(sessionId, nowElapsedMs)
-                ?.takeIf { it.size == 2 && it[0] in 1L..6L && it[1] >= nowElapsedMs }
+            parseEngineRecoveryState(nativeRecordEngineRecoveryFailure(sessionId, nowElapsedMs))
+                ?.takeIf { it.failureCount in 1..6 && it.retryAtElapsedMs >= nowElapsedMs }
         } catch (_: NullPointerException) { null }
           catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
     }
 
-    fun shouldRetryNativeEngine(sessionId: Long, nowElapsedMs: Long): Boolean? {
-        if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
-        return try { nativeShouldRetryEngine(sessionId, nowElapsedMs) }
-        catch (_: NullPointerException) { null }
-        catch (_: UnsatisfiedLinkError) { null }
-        catch (_: SecurityException) { null }
-    }
-
-    fun remainingNativeEngineRetryMs(sessionId: Long, nowElapsedMs: Long): Long? {
-        if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
-        return try { nativeRemainingEngineRetryMs(sessionId, nowElapsedMs).coerceAtLeast(0L) }
+    fun nativeEngineRecoveryState(sessionId: Long): RustEngineRecoveryState? {
+        if (!available || sessionId <= 0L) return null
+        return try { parseEngineRecoveryState(nativeGetEngineRecoveryState(sessionId)) }
         catch (_: NullPointerException) { null }
         catch (_: UnsatisfiedLinkError) { null }
         catch (_: SecurityException) { null }
@@ -192,7 +207,7 @@ object RustChessCore {
             nativeComputeEngineResourceProfile(
                 totalRamMb, availableRamMb, availableCores, lowMemory, powerSave,
                 thermalStatus, thinkingLevel, requestedHashMb
-            )?.takeIf { it.size == 2 && it[0] in 1..16 && it[1] in 32..1024 }
+            )?.takeIf { it.size == 2 && it[0] in 1..16 && it[1] in 16..1024 }
         } catch (_: NullPointerException) { null }
         catch (_: UnsatisfiedLinkError) { null }
         catch (_: SecurityException) { null }
@@ -769,35 +784,189 @@ object RustChessCore {
         }
     }
 
-    fun classifyOpeningGuidance(fen: String, uci: String, openingKey: String): RustGuidanceClassification? {
-        if (!available || fen.length > 160 || uci.length !in 4..5 || openingKey.length > 64) return null
+    fun clampUciMultiPv(fen: String, requested: Int): Int? {
+        if (!available || fen.isBlank() || fen.length > 160 || requested !in 1..6) return null
         return try {
-            val fields = nativeClassifyOpeningGuidance(fen, uci, openingKey).split('\n', limit = 2)
-            if (fields.size != 2 || fields[0] !in setOf("BEST", "BRILLIANT") || fields[1].isBlank()) null
-            else RustGuidanceClassification(fields[0] == "BRILLIANT", fields[1])
-        } catch (_: NullPointerException) { null }
-          catch (_: UnsatisfiedLinkError) { null }
+            nativeClampUciMultiPv(fen, requested).takeIf { it in 1..6 }
+        } catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
     }
 
-    fun alienGambitGuidance(fen: String): RustAlienGuidance? {
-        if (!available || fen.length > 160) return null
+    fun wasmSkillLevel(elo: Int?): Int? {
+        if (!available) return null
         return try {
-            val fields = nativeAlienGambitGuidance(fen).split('\n', limit = 3)
-            if (fields.size != 3 || fields[0].length !in 4..5 ||
-                fields[1] !in setOf("BEST", "BRILLIANT") || fields[2].isBlank()) null
-            else RustAlienGuidance(fields[0], fields[1] == "BRILLIANT", fields[2])
-        } catch (_: NullPointerException) { null }
-          catch (_: UnsatisfiedLinkError) { null }
+            nativeWasmSkillLevel(elo ?: -1).takeIf { it in 0..20 }
+        } catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
     }
 
-    fun shouldKeepAlienSingleArrow(fen: String, hasSuggestions: Boolean): Boolean {
-        if (!available || fen.length > 160 || !hasSuggestions) return false
-        return try { nativeShouldKeepAlienSingleArrow(fen, hasSuggestions) }
-        catch (_: NullPointerException) { false }
+    fun wasmHashMb(configuredHashMb: Int): Int? {
+        if (!available || configuredHashMb !in 16..1_024) return null
+        return try {
+            nativeWasmHashMb(configuredHashMb).takeIf { it in 16..128 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun getEngineAnalysisCache(
+        sessionId: Long,
+        fen: String,
+        movetimeMs: Int,
+        multipv: Int,
+        elo: Int?,
+        thinkingLevel: String,
+        positionCommand: String
+    ): String? {
+        if (!available || sessionId <= 0L || fen.isBlank() || fen.length > 160 ||
+            movetimeMs !in 50..120_000 || multipv !in 1..6 ||
+            thinkingLevel.length > 16 || positionCommand.length > 8_192) return null
+        return try {
+            nativeGetEngineAnalysisCache(
+                sessionId, fen, movetimeMs, multipv, elo ?: -1,
+                thinkingLevel, positionCommand
+            )?.takeIf { it.isNotBlank() && it.length <= 65_536 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun putEngineAnalysisCache(
+        sessionId: Long,
+        fen: String,
+        movetimeMs: Int,
+        multipv: Int,
+        elo: Int?,
+        thinkingLevel: String,
+        positionCommand: String,
+        payload: String
+    ): Boolean {
+        if (!available || sessionId <= 0L || fen.isBlank() || fen.length > 160 ||
+            movetimeMs !in 50..120_000 || multipv !in 1..6 ||
+            thinkingLevel.length > 16 || positionCommand.length > 8_192 ||
+            payload.isBlank() || payload.length > 65_536) return false
+        return try {
+            nativePutEngineAnalysisCache(
+                sessionId, fen, movetimeMs, multipv, elo ?: -1,
+                thinkingLevel, positionCommand, payload
+            )
+        } catch (_: UnsatisfiedLinkError) { false }
+          catch (_: SecurityException) { false }
+          catch (_: RuntimeException) { false }
+    }
+
+    fun clearEngineAnalysisCache(sessionId: Long): Boolean {
+        if (!available || sessionId <= 0L) return false
+        return try { nativeClearEngineAnalysisCache(sessionId) }
         catch (_: UnsatisfiedLinkError) { false }
         catch (_: SecurityException) { false }
+        catch (_: RuntimeException) { false }
+    }
+
+    fun beginWasmUciAccumulator(
+        sessionId: Long,
+        requestGeneration: Long,
+        fen: String,
+        multipv: Int
+    ): Boolean {
+        if (!available || sessionId <= 0L || requestGeneration <= 0L ||
+            fen.isBlank() || fen.length > 160 || multipv !in 1..6) return false
+        return try {
+            nativeBeginWasmUciAccumulator(sessionId, requestGeneration, fen, multipv)
+        } catch (_: UnsatisfiedLinkError) { false }
+          catch (_: SecurityException) { false }
+          catch (_: RuntimeException) { false }
+    }
+
+    fun accumulateWasmUciInfo(
+        sessionId: Long,
+        requestGeneration: Long,
+        line: String,
+        streamUpdates: Boolean
+    ): String? {
+        if (!available || sessionId <= 0L || requestGeneration <= 0L ||
+            line.isBlank() || line.length > 4096) return null
+        return try {
+            nativeAccumulateWasmUciInfo(sessionId, requestGeneration, line, streamUpdates)
+                ?.takeIf { it.isNotBlank() && it.length <= 65_536 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun finishWasmUciAccumulator(
+        sessionId: Long,
+        requestGeneration: Long,
+        bestMove: String?,
+        noLegalBestMove: Boolean
+    ): String? {
+        if (!available || sessionId <= 0L || requestGeneration <= 0L ||
+            (bestMove?.length ?: 0) > 5) return null
+        return try {
+            nativeFinishWasmUciAccumulator(
+                sessionId, requestGeneration, bestMove.orEmpty(), noLegalBestMove
+            )?.takeIf { it.isNotBlank() && it.length <= 65_536 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun clearWasmUciAccumulator(sessionId: Long, requestGeneration: Long) {
+        if (!available || sessionId <= 0L || requestGeneration <= 0L) return
+        try { nativeClearWasmUciAccumulator(sessionId, requestGeneration) }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
+        catch (_: RuntimeException) { }
+    }
+
+    fun openingEntries(white: Boolean): List<RustOpeningEntry>? {
+        if (!available) return null
+        return try {
+            val raw = nativeOpeningEntries(white)
+            if (raw.isBlank() || raw.length > 32_768) return null
+            val array = org.json.JSONArray(raw)
+            if (array.length() !in 1..64) return null
+            val entries = ArrayList<RustOpeningEntry>(array.length())
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: return null
+                val key = item.optString("key")
+                val label = item.optString("label")
+                if (key.length > 64 || label.isBlank() || label.length > 256) return null
+                entries.add(RustOpeningEntry(key, label, item.optBoolean("warning")))
+            }
+            entries
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun openingPreference(
+        fen: String,
+        openingKey: String,
+        mode: String,
+        hasSuggestions: Boolean
+    ): RustOpeningPreference? {
+        if (!available || fen.length > 160 || openingKey.length > 64 ||
+            mode !in setOf("candidate", "apply")) return null
+        return try {
+            val raw = nativeOpeningPreference(fen, openingKey, mode, hasSuggestions)
+            if (raw.isBlank() || raw.length > 4096) return null
+            val json = org.json.JSONObject(raw)
+            val move = if (json.isNull("move")) null else json.optString("move")
+                .takeIf { it.length in 4..5 }
+            val san = if (json.isNull("san")) null else json.optString("san")
+                .takeIf { it.isNotBlank() && it.length <= 32 }
+            val brilliant = json.optBoolean("brilliant")
+            val reason = if (json.isNull("reason")) null else json.optString("reason")
+                .takeIf { it.isNotBlank() && it.length <= 160 }
+            RustOpeningPreference(move, san, brilliant, reason, json.optBoolean("force_single"))
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
     }
 
     fun beginEngineRequest(sessionId: Long, fen: String, minimumGeneration: Long): Long? {
@@ -831,6 +1000,35 @@ object RustChessCore {
         catch (_: NullPointerException) { null }
         catch (_: UnsatisfiedLinkError) { null }
         catch (_: SecurityException) { null }
+    }
+
+    fun updateEngineSelection(
+        sessionId: Long,
+        configuredEngineMode: String,
+        engineVersion: String,
+        thinkingLevel: String
+    ): Boolean? {
+        if (!available || sessionId <= 0L || configuredEngineMode.length > 16 ||
+            engineVersion.isBlank() || engineVersion.length > 32 || thinkingLevel.length > 16) return null
+        return try {
+            when (nativeUpdateEngineSelection(
+                sessionId, configuredEngineMode, engineVersion, thinkingLevel
+            )) {
+                1 -> true
+                0 -> false
+                else -> null
+            }
+        } catch (_: NullPointerException) { null }
+          catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+    }
+
+    fun clearEngineSelection(sessionId: Long): Boolean {
+        if (!available || sessionId <= 0L) return false
+        return try { nativeClearEngineSelection(sessionId) }
+        catch (_: NullPointerException) { false }
+        catch (_: UnsatisfiedLinkError) { false }
+        catch (_: SecurityException) { false }
     }
 
     fun engineSelectionPolicy(
@@ -1338,13 +1536,54 @@ object RustChessCore {
     ): IntArray
 
     @JvmStatic
-    private external fun nativeClassifyOpeningGuidance(fen: String, uci: String, openingKey: String): String
+    private external fun nativeClampUciMultiPv(fen: String, requested: Int): Int
 
     @JvmStatic
-    private external fun nativeAlienGambitGuidance(fen: String): String
+    private external fun nativeWasmSkillLevel(elo: Int): Int
 
     @JvmStatic
-    private external fun nativeShouldKeepAlienSingleArrow(fen: String, hasSuggestions: Boolean): Boolean
+    private external fun nativeWasmHashMb(configuredHashMb: Int): Int
+
+    @JvmStatic
+    private external fun nativeGetEngineAnalysisCache(
+        sessionId: Long, fen: String, movetimeMs: Int, multipv: Int,
+        elo: Int, thinkingLevel: String, positionCommand: String
+    ): String?
+
+    @JvmStatic
+    private external fun nativePutEngineAnalysisCache(
+        sessionId: Long, fen: String, movetimeMs: Int, multipv: Int,
+        elo: Int, thinkingLevel: String, positionCommand: String, payload: String
+    ): Boolean
+
+    @JvmStatic
+    private external fun nativeClearEngineAnalysisCache(sessionId: Long): Boolean
+
+    @JvmStatic
+    private external fun nativeBeginWasmUciAccumulator(
+        sessionId: Long, requestGeneration: Long, fen: String, multipv: Int
+    ): Boolean
+
+    @JvmStatic
+    private external fun nativeAccumulateWasmUciInfo(
+        sessionId: Long, requestGeneration: Long, line: String, streamUpdates: Boolean
+    ): String?
+
+    @JvmStatic
+    private external fun nativeFinishWasmUciAccumulator(
+        sessionId: Long, requestGeneration: Long, bestMove: String, noLegalBestMove: Boolean
+    ): String?
+
+    @JvmStatic
+    private external fun nativeClearWasmUciAccumulator(sessionId: Long, requestGeneration: Long)
+
+    @JvmStatic
+    private external fun nativeOpeningEntries(white: Boolean): String
+
+    @JvmStatic
+    private external fun nativeOpeningPreference(
+        fen: String, openingKey: String, mode: String, hasSuggestions: Boolean
+    ): String
 
     @JvmStatic
     private external fun nativeBeginEngineRequest(sessionId: Long, fen: String, minimumGeneration: Long): Long
@@ -1357,6 +1596,14 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeClearEngineRequest(sessionId: Long)
+
+    @JvmStatic
+    private external fun nativeUpdateEngineSelection(
+        sessionId: Long, configuredEngineMode: String, engineVersion: String, thinkingLevel: String
+    ): Int
+
+    @JvmStatic
+    private external fun nativeClearEngineSelection(sessionId: Long): Boolean
 
     @JvmStatic
     private external fun nativeEngineSelectionPolicy(
@@ -1464,10 +1711,7 @@ object RustChessCore {
     private external fun nativeRecordEngineRecoveryFailure(sessionId: Long, nowElapsedMs: Long): LongArray?
 
     @JvmStatic
-    private external fun nativeShouldRetryEngine(sessionId: Long, nowElapsedMs: Long): Boolean
-
-    @JvmStatic
-    private external fun nativeRemainingEngineRetryMs(sessionId: Long, nowElapsedMs: Long): Long
+    private external fun nativeGetEngineRecoveryState(sessionId: Long): LongArray?
 
     @JvmStatic
     private external fun nativeResetEngineRecovery(sessionId: Long)

@@ -22,10 +22,10 @@ jobs:
       - name: Configure Git default branch
         run: git config --global init.defaultBranch main
 
-      - name: Checkout DuckChessPlus main branch
+      - name: Checkout selected DuckChessPlus ref
         uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ github.ref }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -70,6 +70,8 @@ jobs:
       - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v4
         with:
+          # Pin the current SDK parser to avoid reading newer SDK XML with older tooling.
+          cmdline-tools-version: 15859902
           accept-android-sdk-licenses: false
           # Package installation is handled below by the supported Android CLI.
           packages: ""
