@@ -92,6 +92,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     private var chessPlusStoragePromptShown = false
     private var chessPlusStorageInitialized = false
     private var accessibilityPromptShownThisActivity = false
+    private var crashReportStartupChecks = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,7 +120,16 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
     private fun showPendingCrashReport() {
         if (isFinishing || isDestroyed) return
-        val pending = ChessPlusStorage.pendingCrashReport(this) ?: return
+        val pending = ChessPlusStorage.pendingCrashReport(this)
+        if (pending == null) {
+            // Native exits are recovered asynchronously from Android's historical
+            // process-exit records. Retry briefly rather than missing that report.
+            if (crashReportStartupChecks < 10) {
+                crashReportStartupChecks += 1
+                window.decorView.postDelayed({ showPendingCrashReport() }, 500L)
+            }
+            return
+        }
         val (reportPath, preview) = pending
         AlertDialog.Builder(this)
             .setTitle("DuckChess+ Crashed")
