@@ -6392,11 +6392,13 @@ pub mod live {
                     }
                 }
                 let mut candidates = Vec::new();
-                for from in &emptied {
+                'candidate_search: for from in &emptied {
                     for to in &filled {
                         if previous[*from] == current[*to] {
                             self.candidate_pairs = self.candidate_pairs.saturating_add(1);
-                            let confidence = confidences[*to].clamp(0.0, 1.0);
+                            let confidence = if confidences[*to].is_finite() {
+                                confidences[*to].clamp(0.0, 1.0)
+                            } else { 0.0 };
                             candidates.push(VCachePieceMovement {
                                 from_square: *from as u8,
                                 to_square: *to as u8,
@@ -6405,6 +6407,9 @@ pub mod live {
                                 sequence,
                                 corroborated: confidence >= 0.85,
                             });
+                            // Motion memory is a hint, not a move solver. Bound its
+                            // worst-case work when a noisy frame changes many squares.
+                            if candidates.len() >= 64 { break 'candidate_search; }
                         }
                     }
                 }
@@ -7627,6 +7632,7 @@ pub mod live {
             ) {
                 workspace.cache.entries.iter_mut().for_each(Vec::clear);
                 workspace.cache.bytes = 0;
+                vision_performance().square_cache_bytes.store(0, Ordering::Relaxed);
             }
             if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
                 workspace.cache.prune_stale(scan_sequence);
