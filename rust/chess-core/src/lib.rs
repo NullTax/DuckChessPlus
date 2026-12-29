@@ -5431,35 +5431,15 @@ pub mod live {
 
                 let needed = image.data.len();
                 if self.entries[index].len() >= SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE {
-                    if let Some(victim) = self.entries[index].iter()
-                        .enumerate()
-                        .min_by_key(|(_, entry)| {
-                            // Prefer evicting cold entries; recency breaks ties.
-                            (entry.hit_count, entry.last_used_sequence)
-                        })
-                        .map(|(slot, _)| slot) {
-                        let old = self.entries[index].remove(victim);
-                        self.bytes = self.bytes.saturating_sub(old.pixels.len());
-                        vision_performance().square_cache_evictions.fetch_add(1, Ordering::Relaxed);
+                    if !self.remove_ranked_victim(Some(index), sequence) {
+                        return;
                     }
                 }
 
                 while self.bytes.saturating_add(needed) > SQUARE_CACHE_MAX_BYTES {
-                    let mut victim: Option<(usize, usize, u32, u64)> = None;
-                    for (square, bucket) in self.entries.iter().enumerate() {
-                        for (slot, entry) in bucket.iter().enumerate() {
-                            let rank = (entry.hit_count, entry.last_used_sequence);
-                            if victim.map_or(true, |(_, _, best_hits, best_used)| {
-                                rank < (best_hits, best_used)
-                            }) {
-                                victim = Some((square, slot, entry.hit_count, entry.last_used_sequence));
-                            }
-                        }
+                    if !self.remove_ranked_victim(None, sequence) {
+                        break;
                     }
-                    let Some((square, slot, _, _)) = victim else { break; };
-                    let old = self.entries[square].remove(slot);
-                    self.bytes = self.bytes.saturating_sub(old.pixels.len());
-                    vision_performance().square_cache_evictions.fetch_add(1, Ordering::Relaxed);
                 }
 
                 if self.bytes.saturating_add(needed) <= SQUARE_CACHE_MAX_BYTES {

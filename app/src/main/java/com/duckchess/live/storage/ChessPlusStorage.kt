@@ -212,6 +212,14 @@ object ChessPlusStorage {
                 }
             }
         }
+        // The synchronous JVM handler may already have persisted this same
+        // process crash. Keep the Android historical trace only when it adds a
+        // distinct report, avoiding duplicate startup dialogs for one incident.
+        val matchingCrashAlreadySaved = root.listFiles()?.any { file ->
+            file.isFile && file.name.startsWith("crash-") &&
+                kotlin.math.abs(file.lastModified() - exit.timestamp) <= 15_000L
+        } == true
+        if (matchingCrashAlreadySaved) return
         val target = File(root, "previous-exit-${exit.timestamp}-$reason.txt")
         writeTextFile(target, report.toString())
         root.listFiles()?.filter { it.isFile && it.name.startsWith("previous-exit-") }
