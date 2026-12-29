@@ -7299,6 +7299,23 @@ pub mod live {
             cache_confidence_mean: f32,
         }
 
+        impl VCacheTemporalDiagnostics {
+            fn has_useful_history(&self) -> bool {
+                self.observations > 1 && self.board_history_len > 1
+            }
+
+            fn appearance_hit_rate(&self) -> f32 {
+                let total = self.appearance_matches.saturating_add(self.appearance_misses);
+                if total == 0 { 0.0 } else { self.appearance_matches as f32 / total as f32 }
+            }
+
+            fn uncertainty_rate(&self) -> f32 {
+                if self.observations == 0 { 0.0 } else {
+                    self.uncertain_observations as f32 / (self.observations as f32 * 64.0)
+                }
+            }
+        }
+
         fn board_fingerprint(board: &[u8; 64]) -> u64 {
             board.iter().fold(0xcbf29ce484222325u64, |hash, piece| {
                 (hash ^ u64::from(*piece)).wrapping_mul(0x100000001b3)
