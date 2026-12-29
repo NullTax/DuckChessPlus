@@ -19956,6 +19956,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEnsureS
             return JNI_FALSE;
         }
     }
+    configure_rust_crash_directory(&root.join("Crash"));
     JNI_TRUE
 }
 
@@ -19969,7 +19970,8 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEnsureS
 // replacing it would risk losing debuggerd tombstones and ApplicationExitInfo.
 const RUST_CRASH_REPORT_MAX_BYTES: usize = 96 * 1024;
 const RUST_CRASH_REPORT_MAX_FILES: usize = 50;
-static RUST_CRASH_DIRECTORY: OnceLock<std::path::PathBuf> = OnceLock::new();
+static RUST_CRASH_DIRECTORY: OnceLock<Mutex<std::path::PathBuf>> = OnceLock::new();
+static RUST_CRASH_PRIVATE_DIRECTORY: OnceLock<std::path::PathBuf> = OnceLock::new();
 static RUST_CRASH_REPORT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static LAST_SLOW_VISION_LOG_UNIX_MS: AtomicU64 = AtomicU64::new(0);
 static RUST_CRASH_REPORTING_INSTALL: std::sync::Once = std::sync::Once::new();
@@ -20020,6 +20022,36 @@ fn resolve_rust_private_crash_directory() -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+fn configure_rust_crash_directory(directory: &std::path::Path) {
+    if !directory.is_dir() {
+        return;
+    }
+    if let Some(current) = RUST_CRASH_DIRECTORY.get() {
+        match current.try_lock() {
+            Ok(mut configured) => *configured = directory.to_path_buf(),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                *poisoned.into_inner() = directory.to_path_buf();
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                core_log("crash.directory_update_deferred_lock_busy");
+            }
+        }
+    }
+}
+
+fn current_rust_crash_directory() -> Option<std::path::PathBuf> {
+    if let Some(current) = RUST_CRASH_DIRECTORY.get() {
+        match current.try_lock() {
+            Ok(configured) => return Some(configured.clone()),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                return Some(poisoned.into_inner().clone());
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+    }
+    RUST_CRASH_PRIVATE_DIRECTORY.get().cloned()
 }
 
 fn trim_rust_crash_reports(directory: &std::path::Path) {
@@ -20155,7 +20187,8 @@ fn format_rust_panic_report(info: &std::panic::PanicHookInfo<'_>) -> String {
 fn install_rust_crash_reporting() {
     RUST_CRASH_REPORTING_INSTALL.call_once(|| {
         if let Some(directory) = resolve_rust_private_crash_directory() {
-            let _ = RUST_CRASH_DIRECTORY.set(directory.clone());
+            let _ = RUST_CRASH_PRIVATE_DIRECTORY.set(directory.clone());
+            let _ = RUST_CRASH_DIRECTORY.set(Mutex::new(directory.clone()));
             core_log("crash.rust_reporter_initialized");
             trim_rust_crash_reports(&directory);
         } else {
@@ -20163,11 +20196,11 @@ fn install_rust_crash_reporting() {
         }
 
         std::panic::set_hook(Box::new(|info| {
-            let Some(directory) = RUST_CRASH_DIRECTORY.get() else {
+            let Some(directory) = current_rust_crash_directory() else {
                 return;
             };
             let report = format_rust_panic_report(info);
-            let _ = write_rust_crash_report(directory, report.as_bytes());
+            let _ = write_rust_crash_report(&directory, report.as_bytes());
         }));
     });
 }
