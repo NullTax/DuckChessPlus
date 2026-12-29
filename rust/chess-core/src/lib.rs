@@ -5296,8 +5296,13 @@ pub mod live {
                 .map_err(|e| e.to_string())).as_ref().ok()
         }
 
-        const SQUARE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
-        const SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE: usize = 4;
+        // V Cache is a persistent-per-session recognition memory, not a tiny
+        // one-frame memoization table. The larger fixed pool is bounded and does
+        // not perform runtime/adaptive memory-budget calculations.
+        const SQUARE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+        const SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE: usize = 8;
+        const SQUARE_CACHE_STALE_AFTER_SCANS: u64 = 900;
+        const SQUARE_CACHE_MAINTENANCE_INTERVAL: u64 = 120;
         // Bump these independently when the model/class mapping or tile preprocessing changes.
         const SQUARE_RECOGNITION_MODEL_VERSION: u32 = 1;
         const SQUARE_RECOGNITION_PREPROCESS_VERSION: u32 = 3;
@@ -5331,6 +5336,8 @@ pub mod live {
             result: (Option<char>, f32, f32),
             sequence: u64,
             last_used_sequence: u64,
+            hit_count: u32,
+            last_verified_sequence: u64,
         }
 
         struct SquareRecognitionCache {
@@ -5372,6 +5379,8 @@ pub mod live {
                     vision_performance().square_cache_exact_checks.fetch_add(1, Ordering::Relaxed);
                     if entry.pixels.as_slice() == image.data.as_slice() {
                         entry.last_used_sequence = entry.last_used_sequence.max(sequence);
+                        entry.last_verified_sequence = sequence;
+                        entry.hit_count = entry.hit_count.saturating_add(1);
                         return Some(entry.result);
                     }
                 }
@@ -5421,7 +5430,10 @@ pub mod live {
                 if self.entries[index].len() >= SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE {
                     if let Some(victim) = self.entries[index].iter()
                         .enumerate()
-                        .min_by_key(|(_, entry)| entry.last_used_sequence)
+                        .min_by_key(|(_, entry)| {
+                            // Prefer evicting cold entries; recency breaks ties.
+                            (entry.hit_count, entry.last_used_sequence)
+                        })
                         .map(|(slot, _)| slot) {
                         let old = self.entries[index].remove(victim);
                         self.bytes = self.bytes.saturating_sub(old.pixels.len());
@@ -5430,15 +5442,18 @@ pub mod live {
                 }
 
                 while self.bytes.saturating_add(needed) > SQUARE_CACHE_MAX_BYTES {
-                    let mut victim: Option<(usize, usize, u64)> = None;
+                    let mut victim: Option<(usize, usize, u32, u64)> = None;
                     for (square, bucket) in self.entries.iter().enumerate() {
                         for (slot, entry) in bucket.iter().enumerate() {
-                            if victim.map_or(true, |(_, _, used)| entry.last_used_sequence < used) {
-                                victim = Some((square, slot, entry.last_used_sequence));
+                            let rank = (entry.hit_count, entry.last_used_sequence);
+                            if victim.map_or(true, |(_, _, best_hits, best_used)| {
+                                rank < (best_hits, best_used)
+                            }) {
+                                victim = Some((square, slot, entry.hit_count, entry.last_used_sequence));
                             }
                         }
                     }
-                    let Some((square, slot, _)) = victim else { break; };
+                    let Some((square, slot, _, _)) = victim else { break; };
                     let old = self.entries[square].remove(slot);
                     self.bytes = self.bytes.saturating_sub(old.pixels.len());
                     vision_performance().square_cache_evictions.fetch_add(1, Ordering::Relaxed);
@@ -5456,10 +5471,49 @@ pub mod live {
                         result,
                         sequence,
                         last_used_sequence: sequence,
+                        hit_count: 0,
+                        last_verified_sequence: sequence,
                     });
                     self.bytes += needed;
                 }
                 vision_performance().square_cache_bytes.store(self.bytes as u64, Ordering::Relaxed);
+            }
+        }
+
+        impl SquareRecognitionCache {
+            /// Periodic maintenance removes entries that have not been reused for
+            /// a long time. It is intentionally amortized and never runs per square.
+            fn prune_stale(&mut self, sequence: u64) -> usize {
+                let mut removed = 0usize;
+                for bucket in &mut self.entries {
+                    let before = bucket.len();
+                    bucket.retain(|entry| {
+                        sequence.saturating_sub(entry.last_used_sequence)
+                            <= SQUARE_CACHE_STALE_AFTER_SCANS
+                    });
+                    removed = removed.saturating_add(before.saturating_sub(bucket.len()));
+                }
+                if removed > 0 {
+                    self.bytes = self.entries.iter().flatten()
+                        .map(|entry| entry.pixels.len())
+                        .sum();
+                    vision_performance().square_cache_evictions
+                        .fetch_add(removed as u64, Ordering::Relaxed);
+                    vision_performance().square_cache_bytes
+                        .store(self.bytes as u64, Ordering::Relaxed);
+                }
+                removed
+            }
+
+            /// Reports the current number of variants without exposing cache storage.
+            fn variant_count(&self) -> usize {
+                self.entries.iter().map(Vec::len).sum()
+            }
+
+            /// Returns the number of cached bytes, maintained during insertion and
+            /// recomputed after maintenance to guard against accounting drift.
+            fn byte_count(&self) -> usize {
+                self.bytes
             }
         }
 
@@ -5607,7 +5661,7 @@ pub mod live {
         pub(super) fn cache_diagnostics() -> String {
             let perf = vision_performance();
             format!(
-                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} boardCacheBypass={} pieceCacheBypass={} overlayMaskBypass={} workspaceBypass={} frameBufferBypass={} captureBufferBypass={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={}",
+                "trackHit={} fullLocate={} squareHit={} squareMiss={} fingerprintReject={} exactChecks={} geometryInvalidations={} boardCacheBypass={} pieceCacheBypass={} overlayMaskBypass={} workspaceBypass={} frameBufferBypass={} captureBufferBypass={} cacheLookupUs={} cnnUs={} cacheEvict={} cacheKB={} fullRecognition={} jniCopyUs={} captureBufferWaitUs={} workspaceWaitUs={} locateUs={} prepareUs={} overlayUs={} classifyUs={} aprCandidates={} aprAccepted={} aprFallbacks={} aprUs={} vCacheVariants={} vCacheCapacityKB={}",
                 perf.board_track_hits.load(Ordering::Relaxed),
                 perf.board_track_full_searches.load(Ordering::Relaxed),
                 perf.square_cache_hits.load(Ordering::Relaxed),
@@ -5636,7 +5690,12 @@ pub mod live {
                 perf.apr_candidates.load(Ordering::Relaxed),
                 perf.apr_accepted.load(Ordering::Relaxed),
                 perf.apr_fallbacks.load(Ordering::Relaxed),
-                perf.last_apr_us.load(Ordering::Relaxed)
+                perf.last_apr_us.load(Ordering::Relaxed),
+                // Global diagnostics are supplemented by per-workspace cache values
+                // in the frame result; these global fields remain zero when no
+                // workspace snapshot is available.
+                0usize,
+                SQUARE_CACHE_MAX_BYTES / 1024
             )
         }
         
@@ -5778,6 +5837,9 @@ pub mod live {
                 width.checked_mul(height).ok_or("frame_size_overflow")? != argb.len() || argb.len() > 16_000_000 { return Err("invalid_frame_dimensions"); }
             workspace.scan_sequence = workspace.scan_sequence.wrapping_add(1).max(1);
             let scan_sequence = workspace.scan_sequence;
+            if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
+                workspace.cache.prune_stale(scan_sequence);
+            }
             let locate_started = Instant::now();
             let located = crate::locate_board_tracked_rust(argb, width, height)
                 .filter(|(left, top, side, _)| {
