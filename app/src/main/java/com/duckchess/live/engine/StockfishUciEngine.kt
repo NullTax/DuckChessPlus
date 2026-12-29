@@ -321,11 +321,10 @@ class StockfishUciEngine(private val context: Context) {
         try {
             executor.execute {
                 if (nativeProcessHandle != null || nativeRecoveryFailed()) return@execute
-                val selectionChanged = RustChessCore.updateEngineSelection(
+                if (RustChessCore.updateEngineSelection(
                     nativeRecoverySessionId, settings.engineMode,
                     settings.nativeEngineVersion, settings.thinkingLevel
-                )
-                if (selectionChanged == null) {
+                ) == null) {
                     activeBackendStatus = "Rust engine selection coordinator unavailable"
                     Log.e("DuckChessEngine", "native_warmup_rejected reason=rust_selection_state_unavailable")
                     return@execute
@@ -1230,6 +1229,7 @@ class StockfishUciEngine(private val context: Context) {
         wasmEngine.destroy()
         RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
         RustChessCore.clearEngineRequest(nativeRecoverySessionId)
+        RustChessCore.clearEngineSelection(nativeRecoverySessionId)
         executor.shutdownNow()
         watchdog.shutdownNow()
     }
