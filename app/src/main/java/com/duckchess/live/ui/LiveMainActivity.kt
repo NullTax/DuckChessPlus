@@ -626,12 +626,18 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         selectedKey: String,
         onSelected: (String) -> Unit
     ): Spinner {
+        if (entries.isEmpty()) {
+            return Spinner(this).apply {
+                isEnabled = false
+                background = cardBg("#20261C", "#313C28", 8)
+            }
+        }
         val adapter = object : ArrayAdapter<OpeningEntry>(this, android.R.layout.simple_spinner_item, entries) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val tv = super.getView(position, convertView, parent) as TextView
                 val item = entries[position]
                 tv.text = item.label
-                val warn = item.key in OpeningBook.WARNING_OPENING_KEYS
+                val warn = item.warning
                 val warningIcon = if (warn) ContextCompat.getDrawable(this@LiveMainActivity, R.drawable.ic_warning)?.mutate()?.apply { setTint(Color.parseColor("#FF6B6B")) } else null
                 tv.setCompoundDrawablesWithIntrinsicBounds(warningIcon, null, null, null)
                 tv.compoundDrawablePadding = dp(5)
