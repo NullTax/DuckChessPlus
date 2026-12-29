@@ -5733,7 +5733,9 @@ pub mod live {
                         memory.last_change_sequence = sequence;
                         self.total_square_changes = self.total_square_changes.saturating_add(1);
                         memory.consecutive_same = 0;
-                    } else {
+                    } else if !first {
+                        // The first observation establishes a baseline; only later
+                        // matching frames count toward temporal stability.
                         memory.consecutive_same = memory.consecutive_same.saturating_add(1);
                     }
                     if uncertain {
@@ -8640,10 +8642,10 @@ pub mod live {
             #[test]
             fn each_square_retains_multiple_exact_crop_variants() {
                 let mut cache = SquareRecognitionCache::default();
-                let images: Vec<Image> = (1..=5)
+                let images: Vec<Image> = (1..=9)
                     .map(|value| Image { width: 2, height: 2, channels: 1, data: vec![value; 4] })
                     .collect();
-                for (index, image) in images.iter().take(4).enumerate() {
+                for (index, image) in images.iter().take(SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE).enumerate() {
                     cache.store(
                         0, image, (Some('P'), 0.90 + index as f32 * 0.01, 0.4),
                         index as u64 + 1, sampled_visual_fingerprint(image)
@@ -8651,13 +8653,13 @@ pub mod live {
                 }
                 // Refresh the oldest variant so the next store evicts the second-oldest.
                 assert!(cache.lookup(0, &images[0], sampled_visual_fingerprint(&images[0]), 10).is_some());
-                cache.store(0, &images[4], (Some('N'), 0.99, 0.5), 11, sampled_visual_fingerprint(&images[4]));
+                cache.store(0, &images[8], (Some('N'), 0.99, 0.5), 11, sampled_visual_fingerprint(&images[8]));
                 assert_eq!(cache.entries[0].len(), SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE);
                 assert!(cache.lookup(0, &images[0], sampled_visual_fingerprint(&images[0]), 12).is_some());
                 assert!(cache.lookup(0, &images[1], sampled_visual_fingerprint(&images[1]), 13).is_none());
-                assert!(cache.lookup(0, &images[2], sampled_visual_fingerprint(&images[2]), 14).is_some());
-                assert!(cache.lookup(0, &images[3], sampled_visual_fingerprint(&images[3]), 15).is_some());
-                assert!(cache.lookup(0, &images[4], sampled_visual_fingerprint(&images[4]), 16).is_some());
+                for index in 2..=8 {
+                    assert!(cache.lookup(0, &images[index], sampled_visual_fingerprint(&images[index]), 14 + index as u64).is_some());
+                }
             }
 
             #[test]
