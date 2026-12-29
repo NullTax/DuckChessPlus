@@ -16427,15 +16427,12 @@ mod opening_preference_tests {
         assert_eq!(white[22]["key"], "alien_gambit");
         assert_eq!(black[1]["key"], "sicilian");
         assert_eq!(black[0]["label"], "None (Default)");
-        for entries in [&white, &black] {
-            let warnings = entries.as_array().unwrap().iter()
-                .filter(|entry| entry["warning"] == true)
-                .map(|entry| entry["key"].as_str().unwrap())
-                .collect::<Vec<_>>();
-            assert!(warnings.contains(&"alien_gambit"));
-            assert!(warnings.contains(&"bongcloud"));
-            assert!(warnings.contains(&"dog_gambit"));
-        }
+        let warnings = white.as_array().unwrap().iter()
+            .chain(black.as_array().unwrap().iter())
+            .filter(|entry| entry["warning"] == true)
+            .map(|entry| entry["key"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(warnings, vec!["alien_gambit", "bongcloud", "dog_gambit"]);
     }
 
     #[test]
