@@ -1465,7 +1465,18 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                 syncBtn.isEnabled = false
             }
 
-            statusLabel.text = snapshot.statusMessage
+            val statusSource = (snapshot.statusMessage + " " + snapshot.engineStatus).lowercase()
+            statusLabel.text = when {
+                !snapshot.serviceRunning -> "Stopped"
+                !snapshot.hasProjection && !snapshot.inAppModeActive -> "Starting"
+                statusSource.contains("recovering") -> "Recovering"
+                statusSource.contains("unavailable") || statusSource.contains("failed") -> "Unavailable"
+                statusSource.contains("checkmate") -> "Idling · Checkmate"
+                statusSource.contains("idle") -> "Idling"
+                snapshot.boardNormRect == null && !snapshot.inAppModeActive -> "Scanning for board"
+                snapshot.analysis == null -> "Running"
+                else -> "Running"
+            }
             val side = if (snapshot.whiteToMove) "White" else "Black"
             turnLabel.text = "$side to move · Move ${snapshot.fullmoveNumber}"
             previewBoard.render(
