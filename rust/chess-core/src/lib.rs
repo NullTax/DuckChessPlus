@@ -5559,6 +5559,356 @@ pub mod live {
             scan_sequence > 0 && scan_sequence % FULL_RECOGNITION_INTERVAL == 0
         }
 
+        // ---------------------------------------------------------------------
+        // V Cache temporal memory layer.
+        //
+        // This layer records what the recognizer actually observed over time. It
+        // never substitutes a remembered label for a fresh classifier result.
+        // Its purpose is to expose stable/changed/uncertain square information to
+        // downstream validation and to make cache effectiveness measurable.
+        // ---------------------------------------------------------------------
+
+        const V_CACHE_BOARD_HISTORY: usize = 12;
+        const V_CACHE_APPEARANCE_VARIANTS: usize = 6;
+        const V_CACHE_CONFIDENCE_WINDOW: usize = 16;
+        const V_CACHE_STABLE_OBSERVATIONS: u16 = 3;
+        const V_CACHE_VARIANT_DISTANCE_LIMIT: u16 = 5;
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        struct VCacheSquareMemory {
+            last_piece: Option<char>,
+            last_confidence: f32,
+            last_margin: f32,
+            confidence_ema: f32,
+            margin_ema: f32,
+            observations: u16,
+            consecutive_same: u16,
+            consecutive_disagreement: u16,
+            change_count: u32,
+            last_seen_sequence: u64,
+            last_change_sequence: u64,
+            last_fingerprint: u64,
+            visual_descriptor: [u8; 16],
+            verified: bool,
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheSquareDelta {
+            changed: bool,
+            piece_changed: bool,
+            appearance_changed: bool,
+            stable: bool,
+            uncertain: bool,
+            consecutive_same: u16,
+            change_count: u32,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheBoardSnapshot {
+            sequence: u64,
+            board: [u8; 64],
+            fingerprint: u64,
+            changed_mask: u64,
+            uncertain_mask: u64,
+            confidence_sum_milli: u32,
+        }
+
+        impl Default for VCacheBoardSnapshot {
+            fn default() -> Self {
+                Self {
+                    sequence: 0,
+                    board: [b'.'; 64],
+                    fingerprint: 0,
+                    changed_mask: 0,
+                    uncertain_mask: 0,
+                    confidence_sum_milli: 0,
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheAppearanceVariant {
+            piece: u8,
+            descriptor: [u8; 16],
+            observations: u16,
+            last_seen_sequence: u64,
+            confidence_milli: u16,
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheConfidenceWindow {
+            values: [u16; V_CACHE_CONFIDENCE_WINDOW],
+            cursor: usize,
+            len: usize,
+            sum: u64,
+            low_count: u16,
+        }
+
+        impl VCacheConfidenceWindow {
+            fn push(&mut self, confidence: f32) {
+                let value = (confidence.clamp(0.0, 1.0) * 1000.0).round() as u16;
+                if self.len == V_CACHE_CONFIDENCE_WINDOW {
+                    let old = self.values[self.cursor];
+                    self.sum = self.sum.saturating_sub(old as u64);
+                    if old < 700 { self.low_count = self.low_count.saturating_sub(1); }
+                } else {
+                    self.len += 1;
+                }
+                self.values[self.cursor] = value;
+                self.sum = self.sum.saturating_add(value as u64);
+                if value < 700 { self.low_count = self.low_count.saturating_add(1); }
+                self.cursor = (self.cursor + 1) % V_CACHE_CONFIDENCE_WINDOW;
+            }
+
+            fn mean(&self) -> f32 {
+                if self.len == 0 { 0.0 } else {
+                    self.sum as f32 / (self.len as f32 * 1000.0)
+                }
+            }
+
+            fn low_ratio(&self) -> f32 {
+                if self.len == 0 { 0.0 } else {
+                    self.low_count as f32 / self.len as f32
+                }
+            }
+
+            fn clear(&mut self) {
+                *self = Self::default();
+            }
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheTemporalMemory {
+            squares: [VCacheSquareMemory; 64],
+            confidence: [VCacheConfidenceWindow; 64],
+            appearances: Vec<VCacheAppearanceVariant>,
+            board_history: Vec<VCacheBoardSnapshot>,
+            last_board: Option<[u8; 64]>,
+            last_sequence: u64,
+            total_observations: u64,
+            total_square_changes: u64,
+            total_uncertain_observations: u64,
+            total_appearance_matches: u64,
+            total_appearance_misses: u64,
+        }
+
+        impl Default for VCacheTemporalMemory {
+            fn default() -> Self {
+                Self {
+                    squares: [VCacheSquareMemory::default(); 64],
+                    confidence: [VCacheConfidenceWindow::default(); 64],
+                    appearances: Vec::with_capacity(12 * V_CACHE_APPEARANCE_VARIANTS),
+                    board_history: Vec::with_capacity(V_CACHE_BOARD_HISTORY),
+                    last_board: None,
+                    last_sequence: 0,
+                    total_observations: 0,
+                    total_square_changes: 0,
+                    total_uncertain_observations: 0,
+                    total_appearance_matches: 0,
+                    total_appearance_misses: 0,
+                }
+            }
+        }
+
+        impl VCacheTemporalMemory {
+            fn reset(&mut self) {
+                *self = Self::default();
+            }
+
+            fn observe(
+                &mut self,
+                classified: &[(Option<char>, f32, f32); 64],
+                images: &[Image],
+                sequence: u64,
+            ) -> [VCacheSquareDelta; 64] {
+                let mut deltas = [VCacheSquareDelta::default(); 64];
+                if sequence == 0 || sequence < self.last_sequence || images.len() != 64 {
+                    return deltas;
+                }
+                self.total_observations = self.total_observations.saturating_add(1);
+                self.last_sequence = sequence;
+                let mut board = [b'.'; 64];
+                let mut changed_mask = 0u64;
+                let mut uncertain_mask = 0u64;
+                let mut confidence_sum_milli = 0u32;
+
+                for index in 0..64 {
+                    let (piece, confidence, margin) = classified[index];
+                    let piece = piece.filter(|value| b".PNBRQKpnbrqk".contains(&(*value as u8)));
+                    let confidence = if confidence.is_finite() { confidence.clamp(0.0, 1.0) } else { 0.0 };
+                    let margin = if margin.is_finite() { margin.clamp(0.0, 1.0) } else { 0.0 };
+                    let descriptor = visual_descriptor(&images[index]);
+                    let fingerprint = sampled_visual_fingerprint(&images[index]);
+                    let memory = &mut self.squares[index];
+                    let first = memory.observations == 0;
+                    let piece_changed = !first && memory.last_piece != piece;
+                    let appearance_changed = !first && memory.visual_descriptor != descriptor;
+                    let changed = piece_changed || appearance_changed;
+                    let uncertain = piece.is_none() || confidence < APR_CONFIDENCE_THRESHOLD ||
+                        margin < APR_MARGIN_THRESHOLD;
+                    if changed {
+                        memory.change_count = memory.change_count.saturating_add(1);
+                        memory.last_change_sequence = sequence;
+                        self.total_square_changes = self.total_square_changes.saturating_add(1);
+                        memory.consecutive_same = 0;
+                    } else {
+                        memory.consecutive_same = memory.consecutive_same.saturating_add(1);
+                    }
+                    if uncertain {
+                        memory.consecutive_disagreement = memory.consecutive_disagreement.saturating_add(1);
+                        self.total_uncertain_observations = self.total_uncertain_observations.saturating_add(1);
+                        uncertain_mask |= 1u64 << index;
+                    } else {
+                        memory.consecutive_disagreement = 0;
+                    }
+                    let alpha = if first { 1.0 } else { 0.25 };
+                    memory.confidence_ema = memory.confidence_ema * (1.0 - alpha) + confidence * alpha;
+                    memory.margin_ema = memory.margin_ema * (1.0 - alpha) + margin * alpha;
+                    memory.last_piece = piece;
+                    memory.last_confidence = confidence;
+                    memory.last_margin = margin;
+                    memory.last_seen_sequence = sequence;
+                    memory.last_fingerprint = fingerprint;
+                    memory.visual_descriptor = descriptor;
+                    memory.observations = memory.observations.saturating_add(1);
+                    memory.verified = !uncertain && memory.consecutive_same >= V_CACHE_STABLE_OBSERVATIONS;
+                    self.confidence[index].push(confidence);
+                    confidence_sum_milli = confidence_sum_milli.saturating_add(
+                        (confidence * 1000.0).round() as u32
+                    );
+                    board[index] = piece.unwrap_or('.') as u8;
+                    if changed { changed_mask |= 1u64 << index; }
+                    deltas[index] = VCacheSquareDelta {
+                        changed,
+                        piece_changed,
+                        appearance_changed,
+                        stable: memory.verified,
+                        uncertain,
+                        consecutive_same: memory.consecutive_same,
+                        change_count: memory.change_count,
+                    };
+                    if let Some(piece) = piece {
+                        self.observe_appearance(piece as u8, descriptor, confidence, sequence);
+                    }
+                }
+
+                let fingerprint = board_fingerprint(&board);
+                let snapshot = VCacheBoardSnapshot {
+                    sequence,
+                    board,
+                    fingerprint,
+                    changed_mask,
+                    uncertain_mask,
+                    confidence_sum_milli,
+                };
+                self.push_board_snapshot(snapshot);
+                self.last_board = Some(board);
+                deltas
+            }
+
+            fn observe_appearance(
+                &mut self,
+                piece: u8,
+                descriptor: [u8; 16],
+                confidence: f32,
+                sequence: u64,
+            ) {
+                if let Some(variant) = self.appearances.iter_mut().find(|variant| {
+                    variant.piece == piece &&
+                        visual_descriptor_distance(&variant.descriptor, &descriptor)
+                            <= V_CACHE_VARIANT_DISTANCE_LIMIT
+                }) {
+                    variant.observations = variant.observations.saturating_add(1);
+                    variant.last_seen_sequence = sequence;
+                    let sample = (confidence.clamp(0.0, 1.0) * 1000.0).round() as u16;
+                    variant.confidence_milli = ((variant.confidence_milli as u32 * 3 + sample as u32) / 4) as u16;
+                    self.total_appearance_matches = self.total_appearance_matches.saturating_add(1);
+                    return;
+                }
+                self.total_appearance_misses = self.total_appearance_misses.saturating_add(1);
+                let count_for_piece = self.appearances.iter().filter(|variant| variant.piece == piece).count();
+                if count_for_piece >= V_CACHE_APPEARANCE_VARIANTS {
+                    if let Some(victim) = self.appearances.iter().enumerate()
+                        .filter(|(_, variant)| variant.piece == piece)
+                        .min_by_key(|(_, variant)| (variant.observations, variant.last_seen_sequence))
+                        .map(|(index, _)| index) {
+                        self.appearances.remove(victim);
+                    }
+                }
+                self.appearances.push(VCacheAppearanceVariant {
+                    piece,
+                    descriptor,
+                    observations: 1,
+                    last_seen_sequence: sequence,
+                    confidence_milli: (confidence.clamp(0.0, 1.0) * 1000.0).round() as u16,
+                });
+            }
+
+            fn push_board_snapshot(&mut self, snapshot: VCacheBoardSnapshot) {
+                if self.board_history.len() == V_CACHE_BOARD_HISTORY {
+                    self.board_history.remove(0);
+                }
+                self.board_history.push(snapshot);
+            }
+
+            fn latest_snapshot(&self) -> Option<&VCacheBoardSnapshot> {
+                self.board_history.last()
+            }
+
+            fn snapshot_by_fingerprint(&self, fingerprint: u64) -> Option<&VCacheBoardSnapshot> {
+                self.board_history.iter().rev().find(|snapshot| snapshot.fingerprint == fingerprint)
+            }
+
+            fn square_memory(&self, index: usize) -> Option<&VCacheSquareMemory> {
+                self.squares.get(index)
+            }
+
+            fn square_confidence_mean(&self, index: usize) -> Option<f32> {
+                self.confidence.get(index).map(VCacheConfidenceWindow::mean)
+            }
+
+            fn square_low_confidence_ratio(&self, index: usize) -> Option<f32> {
+                self.confidence.get(index).map(VCacheConfidenceWindow::low_ratio)
+            }
+
+            fn appearance_variant_count(&self, piece: char) -> usize {
+                self.appearances.iter().filter(|variant| variant.piece == piece as u8).count()
+            }
+
+            fn diagnostics(&self) -> VCacheTemporalDiagnostics {
+                VCacheTemporalDiagnostics {
+                    observations: self.total_observations,
+                    square_changes: self.total_square_changes,
+                    uncertain_observations: self.total_uncertain_observations,
+                    appearance_matches: self.total_appearance_matches,
+                    appearance_misses: self.total_appearance_misses,
+                    board_history_len: self.board_history.len(),
+                    appearance_variants: self.appearances.len(),
+                    cache_confidence_mean: if self.confidence.iter().map(VCacheConfidenceWindow::mean).sum::<f32>() > 0.0 {
+                        self.confidence.iter().map(VCacheConfidenceWindow::mean).sum::<f32>() / 64.0
+                    } else { 0.0 },
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        struct VCacheTemporalDiagnostics {
+            observations: u64,
+            square_changes: u64,
+            uncertain_observations: u64,
+            appearance_matches: u64,
+            appearance_misses: u64,
+            board_history_len: usize,
+            appearance_variants: usize,
+            cache_confidence_mean: f32,
+        }
+
+        fn board_fingerprint(board: &[u8; 64]) -> u64 {
+            board.iter().fold(0xcbf29ce484222325u64, |hash, piece| {
+                (hash ^ u64::from(*piece)).wrapping_mul(0x100000001b3)
+            })
+        }
+
         struct ScanScratch {
             frame_rgb: Image,
             squares: Vec<Image>,
@@ -5584,6 +5934,7 @@ pub mod live {
         pub(super) struct VisionWorkspace {
             scratch: ScanScratch,
             cache: SquareRecognitionCache,
+            temporal: VCacheTemporalMemory,
             scan_sequence: u64,
             geometry: Option<VisionGeometryKey>,
         }
@@ -5593,6 +5944,7 @@ pub mod live {
                 Self {
                     scratch: ScanScratch::default(),
                     cache: SquareRecognitionCache::default(),
+                    temporal: VCacheTemporalMemory::default(),
                     scan_sequence: 0,
                     geometry: None,
                 }
@@ -6054,6 +6406,11 @@ pub mod live {
                     }
                 }
             }
+            // Record the fresh per-square outcomes for temporal diagnostics and
+            // later transition validation. This memory never overrides classifier output.
+            let _temporal_deltas = workspace.temporal.observe(
+                &classified, &scratch.squares, scan_sequence
+            );
             vision_performance().last_classify_us.store(classify_started.elapsed().as_micros() as u64, Ordering::Relaxed);
             let classified = classified.to_vec();
         
@@ -6139,6 +6496,84 @@ pub mod live {
                 let b = [255u8; 16];
                 assert_eq!(visual_descriptor_distance(&a, &a), 0);
                 assert_eq!(visual_descriptor_distance(&a, &b), 16);
+            }
+
+            #[test]
+            fn temporal_memory_tracks_stability_and_piece_changes_without_overriding_input() {
+                let mut memory = VCacheTemporalMemory::default();
+                let images: Vec<Image> = (0..64).map(|index| Image {
+                    width: 4, height: 4, channels: 1, data: vec![index as u8; 16]
+                }).collect();
+                let mut classified = [(Some('P'), 0.95, 0.5); 64];
+                let first = memory.observe(&classified, &images, 1);
+                assert!(first.iter().all(|delta| !delta.stable));
+                let second = memory.observe(&classified, &images, 2);
+                assert!(second.iter().all(|delta| !delta.stable));
+                let third = memory.observe(&classified, &images, 3);
+                assert!(third.iter().all(|delta| delta.stable));
+                classified[9] = (Some('N'), 0.97, 0.6);
+                let fourth = memory.observe(&classified, &images, 4);
+                assert!(fourth[9].piece_changed);
+                assert!(fourth[9].changed);
+                assert_eq!(fourth[9].change_count, 1);
+                assert_eq!(memory.square_memory(9).and_then(|square| square.last_piece), Some('N'));
+            }
+
+            #[test]
+            fn temporal_memory_rejects_out_of_order_scans() {
+                let mut memory = VCacheTemporalMemory::default();
+                let images: Vec<Image> = (0..64).map(|_| Image {
+                    width: 2, height: 2, channels: 1, data: vec![4; 4]
+                }).collect();
+                let classified = [(Some('B'), 0.9, 0.4); 64];
+                memory.observe(&classified, &images, 12);
+                let before = memory.total_observations;
+                memory.observe(&classified, &images, 11);
+                assert_eq!(memory.total_observations, before);
+                assert_eq!(memory.last_sequence, 12);
+            }
+
+            #[test]
+            fn confidence_window_evicts_old_values_and_reports_low_ratio() {
+                let mut window = VCacheConfidenceWindow::default();
+                for _ in 0..V_CACHE_CONFIDENCE_WINDOW { window.push(0.5); }
+                assert_eq!(window.len, V_CACHE_CONFIDENCE_WINDOW);
+                assert!((window.low_ratio() - 1.0).abs() < f32::EPSILON);
+                window.push(0.95);
+                assert!(window.mean() > 0.5);
+                assert!(window.low_ratio() < 1.0);
+                window.clear();
+                assert_eq!(window.len, 0);
+                assert_eq!(window.mean(), 0.0);
+            }
+
+            #[test]
+            fn board_history_is_bounded_and_searchable_by_fingerprint() {
+                let mut memory = VCacheTemporalMemory::default();
+                let images: Vec<Image> = (0..64).map(|_| Image {
+                    width: 2, height: 2, channels: 1, data: vec![8; 4]
+                }).collect();
+                let classified = [(Some('R'), 0.95, 0.5); 64];
+                for sequence in 1..=(V_CACHE_BOARD_HISTORY as u64 + 3) {
+                    memory.observe(&classified, &images, sequence);
+                }
+                assert_eq!(memory.board_history.len(), V_CACHE_BOARD_HISTORY);
+                let fingerprint = board_fingerprint(&[b'R'; 64]);
+                assert!(memory.snapshot_by_fingerprint(fingerprint).is_some());
+                assert_eq!(memory.latest_snapshot().map(|snapshot| snapshot.sequence), Some(15));
+            }
+
+            #[test]
+            fn appearance_catalog_keeps_piece_variants_separate() {
+                let mut memory = VCacheTemporalMemory::default();
+                let first = [10u8; 16];
+                let second = [200u8; 16];
+                memory.observe_appearance(b'P', first, 0.9, 1);
+                memory.observe_appearance(b'N', first, 0.9, 1);
+                memory.observe_appearance(b'P', second, 0.8, 2);
+                assert_eq!(memory.appearance_variant_count('P'), 2);
+                assert_eq!(memory.appearance_variant_count('N'), 1);
+                assert_eq!(memory.total_appearance_misses, 3);
             }
 
             #[test]
