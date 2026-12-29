@@ -203,7 +203,7 @@ object RustChessCore {
             nativeComputeEngineResourceProfile(
                 totalRamMb, availableRamMb, availableCores, lowMemory, powerSave,
                 thermalStatus, thinkingLevel, requestedHashMb
-            )?.takeIf { it.size == 2 && it[0] in 1..16 && it[1] in 32..1024 }
+            )?.takeIf { it.size == 2 && it[0] in 1..16 && it[1] in 16..1024 }
         } catch (_: NullPointerException) { null }
         catch (_: UnsatisfiedLinkError) { null }
         catch (_: SecurityException) { null }
