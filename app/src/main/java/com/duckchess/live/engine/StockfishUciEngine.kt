@@ -53,6 +53,7 @@ internal object NativeEngineSelectionPolicy {
 
     fun hashCeiling(thinkingLevel: String, requestedHashMb: Int?): Int? =
         policy("lite", thinkingLevel, requestedHashMb).hashCeilingMb
+}
 
 /**
  * Stockfish native ARM64 Universal UCI executable launched from app-private storage or nativeLibraryDir.
