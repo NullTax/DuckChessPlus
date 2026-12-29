@@ -2296,7 +2296,7 @@ pub mod live {
             // waiting after checkmate, and apply it again only when the next start is verified.
             // Auto mode changes its stored orientation only for a verified starting layout.
             if let Some(obs) = observation.as_mut() {
-                if let Ok(pipeline) = s.lock() {
+                if let Ok(mut pipeline) = s.lock() {
                     let checkmate_probe = pipeline.duck_idler.mode() == DuckIdlerMode::Checkmate;
                     // Once locked, this probe sleeps on unchanged boards. It wakes from
                     // the same live-vision result when the board changes or checkmate arrives.
@@ -2305,6 +2305,12 @@ pub mod live {
                     let probe_awake = !pipeline.duck_idler.orientation_locked() ||
                         checkmate_probe || board_changed;
                     let starting_layout_probe = probe_awake && is_confirmed_starting_position(obs);
+                    if starting_layout_probe && board_changed && !checkmate_probe &&
+                        pipeline.state.snapshot.position.is_some() {
+                        // A verified reset candidate releases the old game's orientation
+                        // and player-color locks while the new board completes Force Sync.
+                        pipeline.duck_idler.release_orientation_and_player_color_lock();
+                    }
                     let desired = match preferred_side.as_str() {
                         "white" if !checkmate_probe || starting_layout_probe => Some("white"),
                         "black" if !checkmate_probe || starting_layout_probe => Some("black"),
@@ -6342,6 +6348,11 @@ pub mod live {
             });
         }
 
+        pub fn release_orientation_and_player_color_lock(&mut self) {
+            self.orientation_locked = false;
+            self.locked_player_white = None;
+        }
+
         pub fn note_board_seen(&mut self) {
             self.consecutive_absent_frames = 0;
         }
@@ -6366,8 +6377,7 @@ pub mod live {
             self.checkmate_board = Some(board);
             // Release both the view-orientation lock and the player's piece-color lock.
             // The next game must earn a fresh lock from its own starting-position read.
-            self.orientation_locked = false;
-            self.locked_player_white = None;
+            self.release_orientation_and_player_color_lock();
             true
         }
 
