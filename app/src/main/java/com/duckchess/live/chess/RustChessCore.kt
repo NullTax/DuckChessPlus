@@ -809,6 +809,33 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun clampUciMultiPv(fen: String, requested: Int): Int? {
+        if (!available || fen.isBlank() || fen.length > 160 || requested !in 1..6) return null
+        return try {
+            nativeClampUciMultiPv(fen, requested).takeIf { it in 1..6 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun wasmSkillLevel(elo: Int?): Int? {
+        if (!available) return null
+        return try {
+            nativeWasmSkillLevel(elo ?: -1).takeIf { it in 0..20 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun wasmHashMb(configuredHashMb: Int): Int? {
+        if (!available || configuredHashMb !in 16..1_024) return null
+        return try {
+            nativeWasmHashMb(configuredHashMb).takeIf { it in 16..128 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
     fun beginWasmUciAccumulator(
         sessionId: Long,
         requestGeneration: Long,
@@ -1492,6 +1519,15 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeAlienGambitGuidance(fen: String): String
+
+    @JvmStatic
+    private external fun nativeClampUciMultiPv(fen: String, requested: Int): Int
+
+    @JvmStatic
+    private external fun nativeWasmSkillLevel(elo: Int): Int
+
+    @JvmStatic
+    private external fun nativeWasmHashMb(configuredHashMb: Int): Int
 
     @JvmStatic
     private external fun nativeBeginWasmUciAccumulator(
