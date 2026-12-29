@@ -188,6 +188,9 @@ fn notify_analysis_callback(
                 let _ = env.exception_clear();
                 callback_failed = true;
             }
+            // JNI local references otherwise accumulate until nativeSearch returns;
+            // continuous Maximum/Ultra searches can keep that frame alive for a long time.
+            let _ = env.delete_local_ref(object);
         }
         Err(_) => {
             callback_failed = true;
@@ -912,11 +915,16 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 last_output_at = std::time::Instant::now();
                 let processing_started = std::time::Instant::now();
                 let has_valid_pv = info_accumulator.ingest(&line);
-                callback_metrics.record_info_line(processing_started.elapsed());
-                if has_valid_pv && info_accumulator.should_publish(
+                let payload = if has_valid_pv && info_accumulator.should_publish(
                     stream_updates == JNI_TRUE, std::time::Instant::now()
                 ) {
-                    let payload = info_accumulator.payload(false, None);
+                    Some(info_accumulator.payload(false, None))
+                } else {
+                    None
+                };
+                // Includes parsing, PV aggregation and snapshot serialization, but not JNI callback time.
+                callback_metrics.record_info_line(processing_started.elapsed());
+                if let Some(payload) = payload {
                     notify_analysis_callback(&mut env, &callback, &payload, &mut callback_metrics);
                 }
             }
@@ -1072,15 +1080,16 @@ mod native_uci_info_accumulator_tests {
         let start = Instant::now();
         assert!(accumulator.should_publish(true, start));
         let _ = accumulator.payload(false, None);
-        assert!(!accumulator.should_publish(true, start + Duration::from_millis(39)));
-        assert!(accumulator.should_publish(true, start + Duration::from_millis(40)));
-        assert!(!accumulator.should_publish(false, start + Duration::from_millis(80)));
+        let published = Instant::now();
+        assert!(!accumulator.should_publish(true, published + Duration::from_millis(39)));
+        assert!(accumulator.should_publish(true, published + Duration::from_millis(40)));
+        assert!(!accumulator.should_publish(false, published + Duration::from_millis(80)));
     }
 
     #[test]
     fn final_payload_contains_the_accumulated_lines_and_bestmove() {
         let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
-        accumulator.ingest("info depth 9 score cp 22 pv e2e4 e7e5").then_some(());
+        assert!(accumulator.ingest("info depth 9 score cp 22 pv e2e4 e7e5"));
         let payload = accumulator.payload(true, Some("e2e4"));
         let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(value["final"], true);
