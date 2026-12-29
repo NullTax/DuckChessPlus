@@ -695,7 +695,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 return std::ptr::null_mut();
             }
             process.configured_threads = threads;
-            core_log(&format!("stockfish.profile.threads handle={} threads={}", handle, threads));
+            super::core_log(&format!("stockfish.profile.threads handle={} threads={}", handle, threads));
         }
         let key_changed = process.applied_hash_key.as_deref() != Some(hash_key.as_str());
         let allow_shrink = allow_hash_shrink == JNI_TRUE;
@@ -709,7 +709,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 return std::ptr::null_mut();
             }
             process.configured_hash_mb = hash_mb;
-            core_log(&format!("stockfish.profile.hash handle={} hash_mb={}", handle, hash_mb));
+            super::core_log(&format!("stockfish.profile.hash handle={} hash_mb={}", handle, hash_mb));
         }
         process.applied_hash_key = Some(hash_key);
         [process.configured_threads, process.configured_hash_mb]
