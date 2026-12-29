@@ -1,0 +1,38 @@
+name: Apply V Cache slim-down
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/apply-slim.yml]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cat > /tmp/g.py <<'EOF'
+          p='rust/chess-core/src/lib.rs'
+          s=open(p).read()
+          def cut(start,end,new):
+              global s
+              assert s.count(start)==1,(start,s.count(start))
+              a=s.index(start); b=s.index(end,a)
+              s=s[:a]+new+s[b:]
+          cut("            // Record the fresh per-square outcomes for temporal","            vision_performance().last_classify_us.store(",
+          """            if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
+                          let integrity = workspace.cache.audit_integrity(scan_sequence, true);
+                          if integrity.repaired {
+                              workspace.lookup_stats.record_invalidation();
+                          }
+                      }
+          """)
+          cut("            let _geometry_changed =","            if workspace.geometry != Some(geometry_key)","")
+          open(p,'w').write(s)
+          EOF
+          python3 /tmp/g.py
+          test "$(git hash-object rust/chess-core/src/lib.rs)" = "d4e7bbc2a36a03beec159f9476c3b4c0f22e7931"
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git commit -qam "Remove unused V Cache bookkeeping from the live scan"
+          git push
