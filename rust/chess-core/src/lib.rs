@@ -5561,10 +5561,15 @@ pub mod live {
         // downstream validation and to make cache effectiveness measurable.
         // ---------------------------------------------------------------------
 
+        #[cfg(test)]
         const V_CACHE_BOARD_HISTORY: usize = 12;
+        #[cfg(test)]
         const V_CACHE_APPEARANCE_VARIANTS: usize = 6;
+        #[cfg(test)]
         const V_CACHE_CONFIDENCE_WINDOW: usize = 16;
+        #[cfg(test)]
         const V_CACHE_STABLE_OBSERVATIONS: u16 = 2;
+        #[cfg(test)]
         const V_CACHE_VARIANT_DISTANCE_LIMIT: u16 = 5;
 
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -6168,6 +6173,7 @@ pub mod live {
             #[allow(dead_code)]
             fn record_stale_reject(&mut self) { self.stale_rejects = self.stale_rejects.saturating_add(1); }
             fn record_invalidation(&mut self) { self.invalidation_count = self.invalidation_count.saturating_add(1); }
+            #[cfg(test)]
             fn reset(&mut self) { *self = Self::default(); }
         }
 
@@ -6596,10 +6602,6 @@ pub mod live {
                 true
             }
 
-            fn reset(&mut self) {
-                self.generation = self.generation.saturating_add(1).max(1);
-                self.invalidations = self.invalidations.saturating_add(1);
-            }
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -7150,6 +7152,7 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
         const V_CACHE_PIECE_CLASSES: usize = 12;
 
         #[cfg(test)]
