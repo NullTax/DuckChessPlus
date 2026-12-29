@@ -632,37 +632,24 @@ class FloatingHudView(
     private fun refreshOpeningSelectorLabels() {
         val cfg = settingsStore.settings
         val wEntry = OpeningBook.WHITE_OPENINGS.firstOrNull { it.key == cfg.whiteOpeningKey }
-            ?: OpeningBook.WHITE_OPENINGS.first()
         val bEntry = OpeningBook.BLACK_OPENINGS.firstOrNull { it.key == cfg.blackOpeningKey }
-            ?: OpeningBook.BLACK_OPENINGS.first()
-
-        val wWarn = wEntry.key in OpeningBook.WARNING_OPENING_KEYS
-        val bWarn = bEntry.key in OpeningBook.WARNING_OPENING_KEYS
         val wActive = activeOpeningPickerSide == "white"
         val bActive = activeOpeningPickerSide == "black"
 
-        whiteOpeningBtn.text = "${compactOpeningName(wEntry)} ${if (wActive) "▴" else "▾"}"
-        whiteOpeningBtn.setTextColor(
-            Color.parseColor(
-                when {
-                    wWarn -> "#FF6B6B"
-                    wEntry.key.isNotEmpty() -> "#D9FF61"
-                    else -> "#E8EBE2"
-                }
-            )
-        )
+        whiteOpeningBtn.text = "${wEntry?.let(::compactOpeningName) ?: "Opening unavailable"} ${if (wActive) "▴" else "▾"}"
+        whiteOpeningBtn.setTextColor(Color.parseColor(when {
+            wEntry?.warning == true -> "#FF6B6B"
+            wEntry?.key?.isNotEmpty() == true -> "#D9FF61"
+            else -> "#E8EBE2"
+        }))
         whiteOpeningBtn.background = selectorBtnBg(wActive)
 
-        blackOpeningBtn.text = "${compactOpeningName(bEntry)} ${if (bActive) "▴" else "▾"}"
-        blackOpeningBtn.setTextColor(
-            Color.parseColor(
-                when {
-                    bWarn -> "#FF6B6B"
-                    bEntry.key.isNotEmpty() -> "#D9FF61"
-                    else -> "#E8EBE2"
-                }
-            )
-        )
+        blackOpeningBtn.text = "${bEntry?.let(::compactOpeningName) ?: "Opening unavailable"} ${if (bActive) "▴" else "▾"}"
+        blackOpeningBtn.setTextColor(Color.parseColor(when {
+            bEntry?.warning == true -> "#FF6B6B"
+            bEntry?.key?.isNotEmpty() == true -> "#D9FF61"
+            else -> "#E8EBE2"
+        }))
         blackOpeningBtn.background = selectorBtnBg(bActive)
     }
 
@@ -677,6 +664,19 @@ class FloatingHudView(
 
         activeOpeningPickerSide = side
         val entries = if (side == "white") OpeningBook.WHITE_OPENINGS else OpeningBook.BLACK_OPENINGS
+        if (entries.isEmpty()) {
+            openingDropdownList.removeAllViews()
+            openingDropdownList.addView(TextView(context).apply {
+                text = "Rust opening catalogue unavailable"
+                textSize = 10.8f
+                setTextColor(Color.parseColor("#E4E8DD"))
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+            })
+            openingDropdownScroll.visibility = View.VISIBLE
+            refreshOpeningSelectorLabels()
+            refreshLayoutSafe()
+            return
+        }
         val selectedKey = if (side == "white") {
             settingsStore.settings.whiteOpeningKey
         } else {
@@ -688,7 +688,7 @@ class FloatingHudView(
 
         for (entry in entries) {
             val isSelected = entry.key == selectedKey
-            val isWarn = entry.key in OpeningBook.WARNING_OPENING_KEYS
+            val isWarn = entry.warning
             val row = TextView(context).apply {
                 text = if (isSelected) "✓ ${entry.label}" else entry.label
                 textSize = 10.8f
