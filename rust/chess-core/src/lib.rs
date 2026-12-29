@@ -6464,6 +6464,280 @@ pub mod live {
             }
         }
 
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        enum VCacheInvalidationReason {
+            #[default]
+            None,
+            ModelVersionChanged,
+            PreprocessVersionChanged,
+            CropDimensionsChanged,
+            GeometryReplaced,
+            FingerprintMismatch,
+            PixelMismatch,
+            EntryExpired,
+            IntegrityRepair,
+            ManualReset,
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheModelEpoch {
+            model_version: u32,
+            preprocess_version: u32,
+            generation: u64,
+            invalidations: u64,
+        }
+
+        impl VCacheModelEpoch {
+            fn observe_versions(&mut self, model: u32, preprocess: u32) -> bool {
+                if self.generation == 0 {
+                    self.model_version = model;
+                    self.preprocess_version = preprocess;
+                    self.generation = 1;
+                    return false;
+                }
+                if self.model_version == model && self.preprocess_version == preprocess {
+                    return false;
+                }
+                self.model_version = model;
+                self.preprocess_version = preprocess;
+                self.generation = self.generation.saturating_add(1);
+                self.invalidations = self.invalidations.saturating_add(1);
+                true
+            }
+
+            fn reset(&mut self) {
+                self.generation = self.generation.saturating_add(1).max(1);
+                self.invalidations = self.invalidations.saturating_add(1);
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheLineagePoint {
+            fingerprint: u64,
+            descriptor: [u8; 16],
+            sequence: u64,
+            piece: u8,
+            confidence_milli: u16,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheSquareLineage {
+            points: [[VCacheLineagePoint; 8]; 64],
+            cursors: [u8; 64],
+            lengths: [u8; 64],
+            repeated_visuals: u64,
+            changed_visuals: u64,
+        }
+
+        impl Default for VCacheSquareLineage {
+            fn default() -> Self {
+                Self {
+                    points: [[VCacheLineagePoint::default(); 8]; 64],
+                    cursors: [0; 64],
+                    lengths: [0; 64],
+                    repeated_visuals: 0,
+                    changed_visuals: 0,
+                }
+            }
+        }
+
+        impl VCacheSquareLineage {
+            fn record(
+                &mut self,
+                square: usize,
+                image: &Image,
+                piece: char,
+                confidence: f32,
+                sequence: u64,
+            ) -> bool {
+                if square >= 64 { return false; }
+                let fingerprint = sampled_visual_fingerprint(image);
+                let descriptor = visual_descriptor(image);
+                let cursor = self.cursors[square] as usize;
+                let len = self.lengths[square] as usize;
+                let previous = if len == 0 {
+                    None
+                } else {
+                    let index = (cursor + 7) % 8;
+                    Some(self.points[square][index])
+                };
+                let repeated = previous.is_some_and(|point| {
+                    point.fingerprint == fingerprint && point.descriptor == descriptor
+                });
+                if repeated {
+                    self.repeated_visuals = self.repeated_visuals.saturating_add(1);
+                } else if previous.is_some() {
+                    self.changed_visuals = self.changed_visuals.saturating_add(1);
+                }
+                self.points[square][cursor] = VCacheLineagePoint {
+                    fingerprint,
+                    descriptor,
+                    sequence,
+                    piece: piece as u8,
+                    confidence_milli: (confidence.clamp(0.0, 1.0) * 1000.0).round() as u16,
+                };
+                self.cursors[square] = ((cursor + 1) % 8) as u8;
+                self.lengths[square] = (len + 1).min(8) as u8;
+                repeated
+            }
+
+            fn recent(&self, square: usize, offset: usize) -> Option<VCacheLineagePoint> {
+                if square >= 64 || offset >= self.lengths[square] as usize { return None; }
+                let cursor = self.cursors[square] as usize;
+                let index = (cursor + 7 - offset) % 8;
+                Some(self.points[square][index])
+            }
+
+            fn count_piece(&self, square: usize, piece: char) -> usize {
+                (0..self.lengths.get(square).copied().unwrap_or(0) as usize)
+                    .filter(|offset| self.recent(square, *offset).is_some_and(|point| point.piece == piece as u8))
+                    .count()
+            }
+
+            fn clear_square(&mut self, square: usize) {
+                if square >= 64 { return; }
+                self.points[square] = [VCacheLineagePoint::default(); 8];
+                self.cursors[square] = 0;
+                self.lengths[square] = 0;
+            }
+
+            fn clear(&mut self) {
+                *self = Self::default();
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheIntegrityReport {
+            entries: usize,
+            accounted_bytes: usize,
+            actual_bytes: usize,
+            oversized_buckets: usize,
+            invalid_confidences: usize,
+            invalid_labels: usize,
+            stale_entries: usize,
+            repaired: bool,
+        }
+
+        impl VCacheIntegrityReport {
+            fn is_clean(&self) -> bool {
+                self.accounted_bytes == self.actual_bytes &&
+                    self.oversized_buckets == 0 &&
+                    self.invalid_confidences == 0 &&
+                    self.invalid_labels == 0
+            }
+        }
+
+        impl SquareRecognitionCache {
+            fn audit_integrity(&mut self, sequence: u64, repair: bool) -> VCacheIntegrityReport {
+                let mut report = VCacheIntegrityReport {
+                    accounted_bytes: self.bytes,
+                    ..VCacheIntegrityReport::default()
+                };
+                for bucket in &self.entries {
+                    if bucket.len() > SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE {
+                        report.oversized_buckets += 1;
+                    }
+                    for entry in bucket {
+                        report.entries += 1;
+                        report.actual_bytes = report.actual_bytes.saturating_add(entry.pixels.len());
+                        if !entry.result.1.is_finite() || !(0.0..=1.0).contains(&entry.result.1) ||
+                            !entry.result.2.is_finite() || !(0.0..=1.0).contains(&entry.result.2) {
+                            report.invalid_confidences += 1;
+                        }
+                        if entry.result.0.is_some_and(|piece| !b".PNBRQKpnbrqk".contains(&(piece as u8))) {
+                            report.invalid_labels += 1;
+                        }
+                        if sequence.saturating_sub(entry.last_used_sequence) > SQUARE_CACHE_STALE_AFTER_SCANS {
+                            report.stale_entries += 1;
+                        }
+                    }
+                }
+                if repair && !report.is_clean() {
+                    for bucket in &mut self.entries {
+                        bucket.retain(|entry| {
+                            entry.result.1.is_finite() && (0.0..=1.0).contains(&entry.result.1) &&
+                                entry.result.2.is_finite() && (0.0..=1.0).contains(&entry.result.2) &&
+                                entry.result.0.is_none_or(|piece| b".PNBRQKpnbrqk".contains(&(piece as u8))) &&
+                                sequence.saturating_sub(entry.last_used_sequence) <= SQUARE_CACHE_STALE_AFTER_SCANS
+                        });
+                        while bucket.len() > SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE {
+                            bucket.remove(0);
+                        }
+                    }
+                    self.bytes = self.entries.iter().flatten()
+                        .map(|entry| entry.pixels.len()).sum();
+                    report.repaired = true;
+                }
+                report
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheFrameMetrics {
+            sequence: u64,
+            lookup_hits: u8,
+            lookup_misses: u8,
+            cache_bytes: u32,
+            changed_squares: u8,
+            uncertain_squares: u8,
+            stable_squares: u8,
+            elapsed_classify_us: u32,
+            full_scan: bool,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheFrameHistory {
+            frames: [VCacheFrameMetrics; 32],
+            cursor: usize,
+            len: usize,
+            total_frames: u64,
+            total_cache_hits: u64,
+            total_cache_misses: u64,
+        }
+
+        impl Default for VCacheFrameHistory {
+            fn default() -> Self {
+                Self {
+                    frames: [VCacheFrameMetrics::default(); 32],
+                    cursor: 0,
+                    len: 0,
+                    total_frames: 0,
+                    total_cache_hits: 0,
+                    total_cache_misses: 0,
+                }
+            }
+        }
+
+        impl VCacheFrameHistory {
+            fn push(&mut self, metrics: VCacheFrameMetrics) {
+                if self.len < self.frames.len() { self.len += 1; }
+                self.frames[self.cursor] = metrics;
+                self.cursor = (self.cursor + 1) % self.frames.len();
+                self.total_frames = self.total_frames.saturating_add(1);
+                self.total_cache_hits = self.total_cache_hits.saturating_add(metrics.lookup_hits as u64);
+                self.total_cache_misses = self.total_cache_misses.saturating_add(metrics.lookup_misses as u64);
+            }
+
+            fn newest(&self, offset: usize) -> Option<VCacheFrameMetrics> {
+                if offset >= self.len { return None; }
+                let index = (self.cursor + self.frames.len() - 1 - offset) % self.frames.len();
+                Some(self.frames[index])
+            }
+
+            fn average_hit_rate(&self) -> f32 {
+                let total = self.total_cache_hits.saturating_add(self.total_cache_misses);
+                if total == 0 { 0.0 } else { self.total_cache_hits as f32 / total as f32 }
+            }
+
+            fn full_scan_count(&self) -> usize {
+                (0..self.len).filter(|offset| self.newest(*offset).is_some_and(|frame| frame.full_scan)).count()
+            }
+
+            fn clear(&mut self) {
+                *self = Self::default();
+            }
+        }
+
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
         struct VCacheTemporalDiagnostics {
             observations: u64,
@@ -6515,6 +6789,9 @@ pub mod live {
             uncertainty_scheduler: VCacheUncertaintyScheduler,
             board_archive: VCacheBoardStateArchive,
             movement_history: VCacheMovementHistory,
+            model_epoch: VCacheModelEpoch,
+            square_lineage: VCacheSquareLineage,
+            frame_history: VCacheFrameHistory,
             scan_sequence: u64,
             geometry: Option<VisionGeometryKey>,
         }
@@ -6532,6 +6809,9 @@ pub mod live {
                     uncertainty_scheduler: VCacheUncertaintyScheduler::default(),
                     board_archive: VCacheBoardStateArchive::default(),
                     movement_history: VCacheMovementHistory::default(),
+                    model_epoch: VCacheModelEpoch::default(),
+                    square_lineage: VCacheSquareLineage::default(),
+                    frame_history: VCacheFrameHistory::default(),
                     scan_sequence: 0,
                     geometry: None,
                 }
@@ -6790,6 +7070,14 @@ pub mod live {
                 width.checked_mul(height).ok_or("frame_size_overflow")? != argb.len() || argb.len() > 16_000_000 { return Err("invalid_frame_dimensions"); }
             workspace.scan_sequence = workspace.scan_sequence.wrapping_add(1).max(1);
             let scan_sequence = workspace.scan_sequence;
+            if workspace.model_epoch.observe_versions(
+                SQUARE_RECOGNITION_MODEL_VERSION,
+                SQUARE_RECOGNITION_PREPROCESS_VERSION
+            ) {
+                workspace.cache.entries.iter_mut().for_each(Vec::clear);
+                workspace.cache.bytes = 0;
+                workspace.model_epoch.reset();
+            }
             if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
                 workspace.cache.prune_stale(scan_sequence);
             }
@@ -7009,6 +7297,25 @@ pub mod live {
             }
             let _change_summary = change_summary;
             workspace.uncertainty_scheduler.update(&temporal_deltas, scan_sequence);
+            let cache_hits = 64usize.saturating_sub(misses.len()).min(255) as u8;
+            let cache_misses = misses.len().min(255) as u8;
+            workspace.frame_history.push(VCacheFrameMetrics {
+                sequence: scan_sequence,
+                lookup_hits: cache_hits,
+                lookup_misses: cache_misses,
+                cache_bytes: workspace.cache.bytes.min(u32::MAX as usize) as u32,
+                changed_squares: change_summary.changed_count().min(255) as u8,
+                uncertain_squares: change_summary.uncertain_count().min(255) as u8,
+                stable_squares: change_summary.stable_count().min(255) as u8,
+                elapsed_classify_us: classify_started.elapsed().as_micros().min(u32::MAX as u128) as u32,
+                full_scan: full_recognition_scan,
+            });
+            if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
+                let integrity = workspace.cache.audit_integrity(scan_sequence, true);
+                if integrity.repaired {
+                    workspace.lookup_stats.record_invalidation();
+                }
+            }
             if let Some(snapshot) = workspace.temporal.latest_snapshot().cloned() {
                 workspace.board_archive.observe(&snapshot);
             }
@@ -7016,6 +7323,10 @@ pub mod live {
                 let delta = temporal_deltas[index];
                 if !delta.changed && !delta.uncertain && !delta.stable { continue; }
                 let memory = workspace.temporal.squares[index];
+                workspace.square_lineage.record(
+                    index, &scratch.squares[index], memory.last_piece.unwrap_or('.'),
+                    memory.last_confidence, scan_sequence
+                );
                 let kind = if delta.uncertain {
                     VCacheSquareEventKind::UncertainObservation
                 } else if delta.piece_changed {
@@ -7376,6 +7687,64 @@ pub mod live {
                 assert_eq!(movements.len(), 1);
                 assert!(!movements[0].corroborated);
                 assert_eq!(history.corroborated_pairs, 0);
+            }
+
+            #[test]
+            fn model_epoch_invalidates_only_when_versions_change() {
+                let mut epoch = VCacheModelEpoch::default();
+                assert!(!epoch.observe_versions(2, 3));
+                assert_eq!(epoch.generation, 1);
+                assert!(!epoch.observe_versions(2, 3));
+                assert!(epoch.observe_versions(3, 3));
+                assert_eq!(epoch.generation, 2);
+                assert_eq!(epoch.invalidations, 1);
+            }
+
+            #[test]
+            fn square_lineage_keeps_eight_recent_visual_observations() {
+                let mut lineage = VCacheSquareLineage::default();
+                let image = Image { width: 4, height: 4, channels: 1, data: vec![7; 16] };
+                assert!(!lineage.record(4, &image, 'P', 0.9, 1));
+                assert!(lineage.record(4, &image, 'P', 0.9, 2));
+                for sequence in 3..=12 {
+                    lineage.record(4, &Image {
+                        width: 4, height: 4, channels: 1, data: vec![sequence as u8; 16]
+                    }, 'P', 0.9, sequence);
+                }
+                assert_eq!(lineage.recent(4, 0).map(|point| point.sequence), Some(12));
+                assert_eq!(lineage.recent(4, 7).map(|point| point.sequence), Some(5));
+                assert_eq!(lineage.count_piece(4, 'P'), 8);
+                assert!(lineage.repeated_visuals >= 1);
+            }
+
+            #[test]
+            fn cache_integrity_audit_detects_and_repairs_accounting_drift() {
+                let mut cache = SquareRecognitionCache::default();
+                let image = Image { width: 2, height: 2, channels: 1, data: vec![3; 4] };
+                cache.store(0, &image, (Some('P'), 0.9, 0.4), 1, sampled_visual_fingerprint(&image));
+                cache.bytes = 99;
+                let report = cache.audit_integrity(2, true);
+                assert!(report.repaired);
+                assert_eq!(cache.bytes, 4);
+                assert_eq!(cache.audit_integrity(3, false).actual_bytes, 4);
+            }
+
+            #[test]
+            fn frame_history_aggregates_hits_and_wraps_without_growth() {
+                let mut history = VCacheFrameHistory::default();
+                for sequence in 1..=40 {
+                    history.push(VCacheFrameMetrics {
+                        sequence,
+                        lookup_hits: 3,
+                        lookup_misses: 1,
+                        full_scan: sequence % 10 == 0,
+                        ..VCacheFrameMetrics::default()
+                    });
+                }
+                assert_eq!(history.len, 32);
+                assert_eq!(history.newest(0).map(|frame| frame.sequence), Some(40));
+                assert_eq!(history.full_scan_count(), 4);
+                assert!((history.average_hit_rate() - 0.75).abs() < f32::EPSILON);
             }
 
             #[test]
