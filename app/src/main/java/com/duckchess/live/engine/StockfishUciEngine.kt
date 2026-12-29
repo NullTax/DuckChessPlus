@@ -888,101 +888,44 @@ class StockfishUciEngine(private val context: Context) {
             return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
         }
 
-            val pvMap = HashMap<Int, EngineLine>()
-            var firstInfoLogged = false
-            var sawMateZero = false
-            val infoCallback = java.util.function.Consumer<String> { payload ->
-                if (isCurrentRequest(reqGen)) {
-                    runCatching {
-                        val update = JSONObject(payload)
-                        sawMateZero = update.optBoolean("mateZero", sawMateZero)
-                        val lines = update.optJSONArray("lines")
-                        if (lines != null) {
-                            val latest = HashMap<Int, EngineLine>(lines.length())
-                            for (index in 0 until lines.length()) {
-                                val item = lines.optJSONObject(index) ?: continue
-                                val move = item.optString("move")
-                                val san = item.optString("san")
-                                if (move.length !in 4..5 || san.isBlank()) continue
-                                val scoreType = item.optString("score_type").takeIf { it == "CP" || it == "MATE" }
-                                val scoreValue = scoreType?.let { item.optInt("score_value") }
-                                val expected = item.optDouble("white_expected_score", Double.NaN)
-                                    .takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f)
-                                val evaluationType = when (scoreType) {
-                                    "MATE" -> EvalType.MATE
-                                    "CP" -> EvalType.CP
-                                    else -> null
-                                }
-                                val evaluation = if (evaluationType != null && scoreValue != null) {
-                                    EvalScore(evaluationType, scoreValue, expected)
-                                } else null
-                                val pvJson = item.optJSONArray("pv") ?: continue
-                                val pv = List(pvJson.length()) { pvJson.optString(it) }.filter { it.isNotBlank() }
-                                if (pv.isEmpty() || pv.first() != move) continue
-                                val rank = item.optInt("rank", 1).coerceIn(1, 6)
-                                latest[rank] = EngineLine(
-                                    rank = rank,
-                                    move = move,
-                                    san = san,
-                                    evaluation = evaluation,
-                                    depth = item.optInt("depth").coerceAtLeast(0),
-                                    pv = pv,
-                                    telemetry = com.duckchess.live.model.EngineTelemetry(
-                                        selDepth = item.optInt("sel_depth").coerceAtLeast(0),
-                                        nodes = item.optLong("nodes").coerceAtLeast(0L),
-                                        nodesPerSecond = item.optLong("nodes_per_second").coerceAtLeast(0L),
-                                        hashFullPermille = item.optInt("hash_full_permille").coerceIn(0, 1_000),
-                                        tablebaseHits = item.optLong("tablebase_hits").coerceAtLeast(0L),
-                                        elapsedMs = item.optLong("elapsed_ms").coerceAtLeast(0L)
-                                    )
-                                )
-                            }
-                            pvMap.clear()
-                            pvMap.putAll(latest)
-                            val first = pvMap[1] ?: pvMap.values.minByOrNull { it.rank }
-                            if (first != null && !firstInfoLogged) {
-                                firstInfoLogged = true
-                                Log.i(
-                                    "DuckChessEngine",
-                                    "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - searchStartedAtMs} depth=${first.depth}"
-                                )
-                            }
-                            if (!update.optBoolean("final") && onUpdate != null && pvMap.isNotEmpty()) {
-                                onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
-                            }
-                        }
-                    }.onFailure { error ->
-                        Log.w("DuckChessEngine", "native_analysis_snapshot_decode_failed generation=${reqGen}", error)
+        var firstInfoLogged = false
+        val infoCallback = java.util.function.Consumer<String> { payload ->
+            if (isCurrentRequest(reqGen)) {
+                runCatching {
+                    val snapshot = decodeNativeAnalysisSnapshot(pos, payload)
+                    if (!firstInfoLogged && snapshot.depth > 0) {
+                        firstInfoLogged = true
+                        Log.i(
+                            "DuckChessEngine",
+                            "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - searchStartedAtMs} depth=${snapshot.depth}"
+                        )
                     }
+                    onUpdate?.invoke(snapshot)
+                }.onFailure { error ->
+                    Log.w("DuckChessEngine", "native_analysis_snapshot_decode_failed generation=${reqGen}", error)
                 }
             }
-            val bestLine = NativeStockfishTransport.search(
-                handle = handle,
-                positionCommand = safePositionCommand,
-                fen = pos.toFen(),
-                movetimeMs = clampedMovetime.toLong(),
-                multipv = searchPv,
-                elo = elo,
-                continuous = continuous,
-                streamUpdates = onUpdate != null,
-                onInfo = infoCallback
-            )
-            val parts = bestLine.trim().split(Regex("\\s+"))
-            if (parts.firstOrNull() != "bestmove") {
-                throw IOException("Rust Stockfish controller returned an invalid bestmove response")
-            }
-            val noLegalBestMove = parts.getOrNull(1) == "(none)"
-            val bestMove = parts.getOrNull(1)
-                ?.takeIf { it != "(none)" }
-                ?.let { pos.parseUciMove(it)?.uci() }
-            val gotBestMove = true
-            val baseSnapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
-            val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
-                baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
-            } else baseSnapshot
-            if (isCurrentRequest(reqGen) && snapshot.bestMove != null) {
-                putCachedAnalysis(cacheKey, snapshot)
-            }
+        }
+        val snapshotPayload = NativeStockfishTransport.search(
+            handle = handle,
+            positionCommand = safePositionCommand,
+            fen = pos.toFen(),
+            movetimeMs = clampedMovetime.toLong(),
+            multipv = searchPv,
+            elo = elo,
+            continuous = continuous,
+            streamUpdates = onUpdate != null,
+            onInfo = infoCallback
+        )
+        val snapshot = try {
+            decodeNativeAnalysisSnapshot(pos, snapshotPayload)
+        } catch (error: Exception) {
+            throw IOException("Rust Stockfish returned an invalid final analysis snapshot", error)
+        }
+        if (!isCurrentRequest(reqGen)) {
+            return AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+        }
+        if (snapshot.bestMove != null) putCachedAnalysis(cacheKey, snapshot)
         return snapshot
     }
 
@@ -1161,6 +1104,103 @@ class StockfishUciEngine(private val context: Context) {
         } finally {
             wasmSearchActive = false
         }
+    }
+
+    private fun decodeNativeAnalysisSnapshot(
+        position: ChessPosition,
+        payload: String
+    ): AnalysisSnapshot {
+        require(payload.isNotBlank() && payload.length <= 65_536) {
+            "Rust Stockfish analysis snapshot is empty or oversized"
+        }
+        val json = JSONObject(payload)
+        val expectedFen = position.toFen()
+        val fen = json.optString("fen")
+        require(fen == expectedFen) { "Rust Stockfish snapshot FEN does not match the searched position" }
+
+        val evaluationJson = json.optJSONObject("evaluation")
+        val evaluation = evaluationJson?.let { value ->
+            val type = when (value.optString("type")) {
+                "CP" -> EvalType.CP
+                "MATE" -> EvalType.MATE
+                else -> null
+            }
+            val score = if (type == null || !value.has("value") || value.isNull("value")) null
+                else value.optInt("value")
+            if (type != null && score != null) {
+                val expected = value.optDouble("whiteExpectedScore", Double.NaN)
+                    .takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f)
+                EvalScore(type, score, expected)
+            } else null
+        }
+
+        val suggestionsJson = json.optJSONArray("suggestions")
+        val suggestions = ArrayList<MoveSuggestion>(suggestionsJson?.length() ?: 0)
+        if (suggestionsJson != null) {
+            require(suggestionsJson.length() <= MAX_MULTIPV) {
+                "Rust Stockfish returned too many candidate suggestions"
+            }
+            for (index in 0 until suggestionsJson.length()) {
+                val item = suggestionsJson.optJSONObject(index) ?: continue
+                val move = item.optString("move")
+                val san = item.optString("san")
+                if (move.length !in 4..5 || san.isBlank()) continue
+                val scoreType = when (item.optString("evaluation_type")) {
+                    "CP" -> EvalType.CP
+                    "MATE" -> EvalType.MATE
+                    else -> null
+                }
+                val scoreValue = if (scoreType == null || !item.has("evaluation_value") ||
+                    item.isNull("evaluation_value")) null else item.optInt("evaluation_value")
+                val suggestionEvaluation = if (scoreType != null && scoreValue != null) {
+                    EvalScore(scoreType, scoreValue)
+                } else null
+                suggestions.add(
+                    MoveSuggestion(
+                        move = move,
+                        san = san,
+                        category = com.duckchess.live.model.MoveCategory.fromWireName(
+                            item.optString("category")
+                        ),
+                        evaluation = suggestionEvaluation,
+                        depth = item.optInt("depth").coerceAtLeast(0),
+                        lossCp = item.optInt("loss_cp").coerceAtLeast(0),
+                        reason = item.optString("reason").takeIf {
+                            it.isNotBlank() && it != "null"
+                        }
+                    )
+                )
+            }
+        }
+
+        val telemetryJson = json.optJSONObject("telemetry")
+        val telemetry = telemetryJson?.let { value ->
+            com.duckchess.live.model.EngineTelemetry(
+                selDepth = value.optInt("selDepth").coerceAtLeast(0),
+                nodes = value.optLong("nodes").coerceAtLeast(0L),
+                nodesPerSecond = value.optLong("nodesPerSecond").coerceAtLeast(0L),
+                hashFullPermille = value.optInt("hashFullPermille").coerceIn(0, 1_000),
+                tablebaseHits = value.optLong("tablebaseHits").coerceAtLeast(0L),
+                elapsedMs = value.optLong("elapsedMs").coerceAtLeast(0L)
+            )
+        }
+
+        val bestMove = json.optString("bestMove").takeIf {
+            it.length in 4..5 && position.parseUciMove(it) != null
+        }
+        val bestSan = json.optString("bestSan").takeIf {
+            bestMove != null && it.isNotBlank() && it != "null"
+        }
+        return AnalysisSnapshot(
+            fen = fen,
+            bestMove = bestMove,
+            bestSan = bestSan,
+            evaluation = evaluation,
+            depth = json.optInt("depth").coerceAtLeast(0),
+            suggestions = suggestions,
+            isCheckmate = json.optBoolean("isCheckmate"),
+            telemetry = telemetry
+        )
     }
 
         private fun buildSnapshotFromPvMap(
