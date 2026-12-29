@@ -5790,9 +5790,10 @@ pub mod live {
                         change_count: memory.change_count,
                     };
                     if let Some(piece) = piece {
+                        let stable_observation = memory.verified;
                         self.observe_appearance(piece as u8, descriptor, confidence, sequence);
                         self.piece_identity.observe(
-                            piece, confidence, margin, sequence, memory.verified
+                            piece, confidence, margin, sequence, stable_observation
                         );
                     }
                 }
