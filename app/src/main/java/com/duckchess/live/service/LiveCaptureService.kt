@@ -909,7 +909,8 @@ class LiveCaptureService : Service(), SettingsListener {
         }
 
         if (result.requestNudge) mainHandler.post { boardOverlayView?.nudgeCompositorFlush() }
-        if (result.requestSync) {
+        // One sync at a time: another request would discard the scan that is already running.
+        if (result.requestSync && !syncPending) {
             syncPending = true
             NativeLivePipeline.forceSync(sessionId, false)
         }

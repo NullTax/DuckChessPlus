@@ -213,7 +213,7 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile private var configuredNativeThreads: Int = -1
     @Volatile private var configuredNativeHashMb: Int = -1
     private var configuredWasmSkill: Int = -1
-    private var appliedHashOverride: Int? = null
+    private var appliedHashKey: String? = null
     @Volatile private var configuredWasmHashMb: Int = -1
     private var pendingWasmBestMoves: Int = 0
     private var consecutiveWasmTimeouts: Int = 0
@@ -797,14 +797,22 @@ class StockfishUciEngine(private val context: Context) {
             if (!NativeStockfishTransport.write(handle, "setoption name Threads value $threads")) return false
             configuredNativeThreads = threads
         }
-        if (effectiveHashOverride != appliedHashOverride ||
-            configuredNativeHashMb != hashMb
-        ) {
+        // Hash is set once. Free RAM moves constantly and resizing mid-game stalls the device,
+        // so only a settings change or a system low-memory signal may change it.
+        val key = "$level/$effectiveHashOverride"
+        val mustShrink = hashMb < configuredNativeHashMb && systemLowOnMemory()
+        if ((key != appliedHashKey || mustShrink) && hashMb != configuredNativeHashMb) {
             if (!NativeStockfishTransport.write(handle, "setoption name Hash value $hashMb")) return false
             configuredNativeHashMb = hashMb
-            appliedHashOverride = effectiveHashOverride
         }
+        appliedHashKey = key
         return true
+    }
+
+    private fun systemLowOnMemory(): Boolean {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        val info = ActivityManager.MemoryInfo()
+        return runCatching { manager.getMemoryInfo(info); info.lowMemory }.getOrDefault(false)
     }
 
     private fun ensureStarted(nativeEngineVersion: String, hashMbOverride: Int? = null): Boolean {
@@ -857,10 +865,8 @@ class StockfishUciEngine(private val context: Context) {
             activeNativeEvalFileSmall = startup.optString("eval_file_small").takeIf { it.isNotBlank() } ?: "not reported"
             configuredNativeThreads = startup.optInt("threads", profile.first)
             configuredNativeHashMb = startup.optInt("hash_mb", profile.second)
-            appliedHashOverride = hashMbOverride.takeUnless {
-                val level = SettingsStore.get(context).settings.thinkingLevel
-                level == "maximum" || level == "ultra"
-            }
+            val startLevel = SettingsStore.get(context).settings.thinkingLevel
+            appliedHashKey = "$startLevel/${hashMbOverride.takeUnless { startLevel == "maximum" || startLevel == "ultra" }}"
             Log.i("DuckChessEngine", "native_process_started_rust launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()} threads=${configuredNativeThreads} hashMb=${configuredNativeHashMb}")
             val startedEngineName = activeNativeEngineName
             val startedEvalFile = activeNativeEvalFile
