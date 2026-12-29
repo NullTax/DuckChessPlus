@@ -164,12 +164,70 @@ impl NativeUciInfoAccumulator {
         })
     }
 
-    pub(super) fn payload(&mut self, final_result: bool, best_move: Option<&str>) -> String {
+    pub(super) fn snapshot_payload(
+        &mut self,
+        best_move: Option<&str>,
+        no_legal_best_move: bool,
+        final_result: bool,
+    ) -> String {
         self.last_published_at = Some(std::time::Instant::now());
+        let lines_value = serde_json::Value::Array(self.lines.values().cloned().collect());
+        let lines_json = lines_value.to_string();
+        let suggestions = crate::live::quality::classify_engine_lines_json(
+            &self.fen, &lines_json, 6
+        ).and_then(|encoded| serde_json::from_str::<serde_json::Value>(&encoded).ok())
+            .and_then(|value| value.get("suggestions").cloned())
+            .filter(serde_json::Value::is_array)
+            .unwrap_or_else(|| serde_json::json!([]));
+
+        let top = self.lines.get(&1).or_else(|| self.lines.values().next());
+        let validated_best = best_move.and_then(|movement| {
+            super::san_for_uci(&self.position, movement)
+                .map(|san| (movement.to_owned(), san))
+        });
+        let selected_move = validated_best.as_ref().map(|(movement, _)| movement.clone())
+            .or_else(|| top.and_then(|line| line.get("move").and_then(serde_json::Value::as_str).map(str::to_owned)));
+        let selected_san = validated_best.as_ref().map(|(_, san)| san.clone())
+            .or_else(|| top.and_then(|line| line.get("san").and_then(serde_json::Value::as_str).map(str::to_owned)));
+
+        let evaluation = if self.mate_zero && no_legal_best_move {
+            Some(serde_json::json!({
+                "type": "MATE",
+                "value": 0,
+                "whiteExpectedScore": null
+            }))
+        } else {
+            top.and_then(|line| {
+                let score_type = line.get("score_type")?.as_str()?;
+                if score_type != "CP" && score_type != "MATE" { return None; }
+                let score_value = line.get("score_value")?.as_i64()?;
+                let expected = line.get("white_expected_score")
+                    .and_then(serde_json::Value::as_f64)
+                    .filter(|value| value.is_finite());
+                Some(serde_json::json!({
+                    "type": score_type,
+                    "value": score_value,
+                    "whiteExpectedScore": expected
+                }))
+            })
+        };
+        let telemetry = top.map(|line| serde_json::json!({
+            "selDepth": line.get("sel_depth").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "nodes": line.get("nodes").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "nodesPerSecond": line.get("nodes_per_second").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "hashFullPermille": line.get("hash_full_permille").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "tablebaseHits": line.get("tablebase_hits").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            "elapsedMs": line.get("elapsed_ms").and_then(serde_json::Value::as_i64).unwrap_or(0)
+        }));
         serde_json::json!({
-            "lines": self.lines.values().cloned().collect::<Vec<_>>(),
-            "mateZero": self.mate_zero,
-            "bestmove": best_move,
+            "fen": self.fen,
+            "bestMove": selected_move,
+            "bestSan": selected_san,
+            "evaluation": evaluation,
+            "depth": top.and_then(|line| line.get("depth").and_then(serde_json::Value::as_i64)).unwrap_or(0),
+            "suggestions": suggestions,
+            "isCheckmate": self.mate_zero && no_legal_best_move,
+            "telemetry": telemetry,
             "final": final_result
         }).to_string()
     }
@@ -1020,7 +1078,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 let payload = if has_valid_pv && info_accumulator.should_publish(
                     stream_updates == JNI_TRUE, std::time::Instant::now()
                 ) {
-                    Some(info_accumulator.payload(false, None))
+                    Some(info_accumulator.snapshot_payload(None, false, false))
                 } else {
                     None
                 };
@@ -1036,10 +1094,13 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                 stop_requested.store(false, Ordering::Release);
                 stop_sent.store(false, Ordering::Release);
                 super::core_log(&format!("stockfish.search.bestmove handle={} result={}", handle, line));
-                let best_move = line.split_whitespace().nth(1).filter(|value| *value != "(none)");
-                let payload = info_accumulator.payload(true, best_move);
-                notify_analysis_callback(&mut env, &callback, &payload, &mut callback_metrics);
-                return return_java_string(&mut env, &line);
+                let result_parts = line.split_whitespace().collect::<Vec<_>>();
+                let no_legal_best_move = result_parts.get(1) == Some(&"(none)");
+                let best_move = result_parts.get(1).copied().filter(|value| *value != "(none)");
+                let payload = info_accumulator.snapshot_payload(
+                    best_move, no_legal_best_move, true
+                );
+                return return_java_string(&mut env, &payload);
             }
             Ok(Some(_)) => { last_output_at = std::time::Instant::now(); }
             Ok(None) => {}
