@@ -9,13 +9,31 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Architecture](https://img.shields.io/badge/Architecture-Rust%20Core%20%2B%20Android%20Kotlin-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v5.0-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v5.1-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v5.1
+
+### New
+
+- **Expanded Rust V Cache:** expanded the native visual cache with 16-byte visual descriptors, sampled fingerprints followed by exact visual verification, per-square temporal memory, confidence and stability histories, piece-identity profiles, appearance variants, visual lineage, board-position history, square-event histories, transition summaries, and board-geometry history.
+- **Crash-report startup flow:** installs the crash handler from the Android Application lifecycle and presents pending crash/previous-exit reports at startup. The report dialog provides View and Close actions; View displays the first five report lines while the complete report remains stored. Pending reports are presented sequentially.
+
+### Changes
+
+- **Larger but bounded visual cache:** increased the square-cache budget to 32 MiB and the per-square variant limit to eight. Cache retention uses confidence-aware ranking and bounded eviction; temporal histories and movement candidates also have explicit limits.
+- **Cache integrity and invalidation:** added integrity auditing, accounting repair, model/preprocessing epoch invalidation, uncertainty masks, anomaly/stability scoring, and frame-coherence diagnostics. Cache metrics expose invalidation and motion-hint activity.
+- **Crash-report recovery:** supports JVM uncaught exceptions and Android historical process-exit reports where the OS provides them, including native crashes and ANRs. Reports use shared Crash storage when available and app-private fallback storage otherwise; duplicate historical reports are suppressed when a matching crash report already exists.
+
+### Improvements
+
+- **Recognition continuity:** added bounded motion and transition hints plus uncertainty scheduling to help prioritize unstable or changed board regions without introducing adaptive memory allocation.
+- **Bounded report retention:** retains a limited number of reports per type and retries briefly when an Android historical exit report is still being written.
 
 ## v5.0
 
@@ -1052,7 +1070,7 @@ cd rust/chess-core
 cargo test
 ```
 
-[Open the manual Android CI workflow](https://github.com/NullTax/DuckChessPlus/actions/workflows/android-ci.yml).
+[Open the manual Build workflow](https://github.com/NullTax/DuckChessPlus/actions/workflows/build.yml). The workflow runs Rust and Android checks, builds a debug APK, and uploads it as the `DuckChessPlus-v5.1-debug-apk` artifact. The artifact is a debug build, not a production-signed release.
 
 ## Signing and security
 
