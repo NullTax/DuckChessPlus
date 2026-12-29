@@ -7204,6 +7204,89 @@ pub mod live {
             }
         }
 
+        impl VCacheTemporalMemory {
+            fn recent_change_mask(&self, since_sequence: u64) -> u64 {
+                self.squares.iter().enumerate().fold(0u64, |mask, (index, square)| {
+                    if square.last_change_sequence >= since_sequence &&
+                        square.last_change_sequence != 0 {
+                        mask | (1u64 << index)
+                    } else { mask }
+                })
+            }
+
+            fn frequently_changing_squares(&self, minimum_changes: u32) -> u64 {
+                self.squares.iter().enumerate().fold(0u64, |mask, (index, square)| {
+                    if square.change_count >= minimum_changes {
+                        mask | (1u64 << index)
+                    } else { mask }
+                })
+            }
+
+            fn recent_board_fingerprint_count(&self, fingerprint: u64) -> usize {
+                self.board_history.iter()
+                    .filter(|snapshot| snapshot.fingerprint == fingerprint)
+                    .count()
+            }
+
+            fn latest_board_confidence(&self) -> f32 {
+                self.board_history.last().map(|snapshot| {
+                    snapshot.confidence_sum_milli as f32 / 64_000.0
+                }).unwrap_or(0.0)
+            }
+
+            fn board_history_change_rate(&self) -> f32 {
+                if self.board_history.len() < 2 { return 0.0; }
+                let changed: u32 = self.board_history.iter()
+                    .map(|snapshot| snapshot.changed_mask.count_ones())
+                    .sum();
+                changed as f32 / ((self.board_history.len() - 1) * 64) as f32
+            }
+        }
+
+        impl VCacheUncertaintyScheduler {
+            fn pending_count(&self) -> usize {
+                self.candidates.iter().flatten().count()
+            }
+
+            fn highest_priority(&self) -> Option<VCacheRescanCandidate> {
+                self.candidates.iter().flatten().copied().max_by_key(|candidate| {
+                    (candidate.priority, candidate.last_scheduled_sequence, std::cmp::Reverse(candidate.square))
+                })
+            }
+
+            fn pending_for_reason(&self, reason_mask: u8) -> usize {
+                self.candidates.iter().flatten()
+                    .filter(|candidate| candidate.reason_mask & reason_mask != 0)
+                    .count()
+            }
+        }
+
+        impl VCacheMotionPatternMemory {
+            fn most_corroborated(&self) -> Option<&VCacheMotionPattern> {
+                self.patterns.iter().max_by_key(|pattern| {
+                    (pattern.corroborated_occurrences, pattern.occurrences)
+                })
+            }
+
+            fn recent_pattern_count(&self, since_sequence: u64) -> usize {
+                self.patterns.iter()
+                    .filter(|pattern| pattern.last_seen_sequence >= since_sequence)
+                    .count()
+            }
+        }
+
+        impl VCacheAnomalyDetector {
+            fn severity_count(&self, minimum_severity: u8) -> usize {
+                self.squares.iter().filter(|square| square.severity >= minimum_severity).count()
+            }
+
+            fn highest_severity_mask(&self, severity: u8) -> u64 {
+                self.squares.iter().enumerate().fold(0u64, |mask, (index, square)| {
+                    if square.severity >= severity { mask | (1u64 << index) } else { mask }
+                })
+            }
+        }
+
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
         struct VCacheTemporalDiagnostics {
             observations: u64,
@@ -8369,6 +8452,69 @@ pub mod live {
                 assert_eq!(memory.patterns.len(), 3);
                 assert_eq!(memory.new_patterns, 3);
                 assert_eq!(memory.repeated_patterns, 0);
+            }
+
+            #[test]
+            fn temporal_queries_expose_recent_changes_and_board_confidence() {
+                let mut memory = VCacheTemporalMemory::default();
+                let images: Vec<Image> = (0..64).map(|_| Image {
+                    width: 2, height: 2, channels: 1, data: vec![5; 4]
+                }).collect();
+                let first = [(Some('P'), 0.9, 0.4); 64];
+                memory.observe(&first, &images, 1);
+                let mut second = first;
+                second[3] = (Some('N'), 0.95, 0.5);
+                memory.observe(&second, &images, 2);
+                assert_ne!(memory.recent_change_mask(2) & (1 << 3), 0);
+                assert_ne!(memory.frequently_changing_squares(1) & (1 << 3), 0);
+                assert_eq!(memory.recent_board_fingerprint_count(board_fingerprint(&{
+                    let mut board = [b'P'; 64]; board[3] = b'N'; board
+                })), 1);
+                assert!(memory.latest_board_confidence() > 0.8);
+                assert!(memory.board_history_change_rate() > 0.0);
+            }
+
+            #[test]
+            fn uncertainty_scheduler_exposes_reason_counts_and_highest_priority() {
+                let mut scheduler = VCacheUncertaintyScheduler::default();
+                let mut deltas = [VCacheSquareDelta::default(); 64];
+                deltas[1].uncertain = true;
+                deltas[2].piece_changed = true;
+                deltas[2].uncertain = true;
+                scheduler.update(&deltas, 4);
+                assert_eq!(scheduler.pending_count(), 2);
+                assert_eq!(scheduler.pending_for_reason(1), 2);
+                assert_eq!(scheduler.highest_priority().map(|candidate| candidate.square), Some(2));
+            }
+
+            #[test]
+            fn anomaly_detector_can_count_severity_bands() {
+                let mut detector = VCacheAnomalyDetector::default();
+                detector.squares[0].severity = 1;
+                detector.squares[1].severity = 2;
+                detector.squares[2].severity = 3;
+                assert_eq!(detector.severity_count(1), 3);
+                assert_eq!(detector.severity_count(2), 2);
+                assert_eq!(detector.highest_severity_mask(3), 1 << 2);
+            }
+
+            #[test]
+            fn motion_pattern_memory_ranks_corroborated_paths() {
+                let mut memory = VCacheMotionPatternMemory::default();
+                memory.observe(VCachePieceMovement {
+                    from_square: 1, to_square: 18, piece: b'N', sequence: 1,
+                    confidence_milli: 950, corroborated: true,
+                });
+                memory.observe(VCachePieceMovement {
+                    from_square: 1, to_square: 18, piece: b'N', sequence: 2,
+                    confidence_milli: 950, corroborated: true,
+                });
+                memory.observe(VCachePieceMovement {
+                    from_square: 8, to_square: 16, piece: b'P', sequence: 3,
+                    confidence_milli: 600, corroborated: false,
+                });
+                assert_eq!(memory.most_corroborated().map(|pattern| pattern.from_square), Some(1));
+                assert_eq!(memory.recent_pattern_count(2), 2);
             }
 
             #[test]
