@@ -20038,6 +20038,8 @@ fn configure_rust_crash_directory(directory: &std::path::Path) {
                 core_log("crash.directory_update_deferred_lock_busy");
             }
         }
+    } else {
+        let _ = RUST_CRASH_DIRECTORY.set(Mutex::new(directory.to_path_buf()));
     }
 }
 
@@ -20195,12 +20197,13 @@ fn install_rust_crash_reporting() {
             core_log("crash.rust_reporter_storage_unavailable");
         }
 
-        std::panic::set_hook(Box::new(|info| {
-            let Some(directory) = current_rust_crash_directory() else {
-                return;
-            };
-            let report = format_rust_panic_report(info);
-            let _ = write_rust_crash_report(&directory, report.as_bytes());
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(directory) = current_rust_crash_directory() {
+                let report = format_rust_panic_report(info);
+                let _ = write_rust_crash_report(&directory, report.as_bytes());
+            }
+            previous_hook(info);
         }));
     });
 }
