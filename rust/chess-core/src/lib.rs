@@ -13428,6 +13428,42 @@ fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,_requ
     (mode.to_owned(),uses_history,label.to_owned(),ceiling)
 }
 
+fn native_resource_profile_for_level(
+    thinking_level: &str, total_ram_mb: i32, available_ram_mb: i32,
+    available_cores: i32, low_memory: bool, power_save: bool, thermal_status: i32
+) -> (i32, i32) {
+    match thinking_level {
+        "fast" => (1, 16),
+        "maximum" | "ultra" => {
+            let (threads, hash) = compute_native_engine_resource_profile(
+                total_ram_mb, available_ram_mb, available_cores,
+                low_memory, power_save, thermal_status
+            );
+            (threads, cap_native_engine_hash_mb(thinking_level, -1, hash))
+        }
+        _ => (available_cores.clamp(1, 16).min(2), 32),
+    }
+}
+
+#[cfg(test)]
+mod engine_resource_profile_policy_tests {
+    use super::*;
+
+    #[test]
+    fn fast_and_balanced_preserve_their_fixed_profiles_in_rust() {
+        let cores = 8;
+        assert_eq!(native_resource_profile_for_level(
+            "fast", 8_192, 8_192, cores, false, false, 0
+        ), (1, 16));
+        assert_eq!(native_resource_profile_for_level(
+            "balanced", 8_192, 8_192, cores, false, false, 0
+        ), (2, 32));
+        assert_eq!(native_resource_profile_for_level(
+            "balanced", 8_192, 8_192, 1, false, false, 0
+        ), (1, 32));
+    }
+}
+
 #[cfg(test)]
 mod engine_selection_policy_tests {
     use super::*;
@@ -13628,10 +13664,13 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeCompute
     available_cores: jint, low_memory: jboolean, power_save: jboolean, thermal_status: jint,
     thinking_level: JString<'_>, requested_hash_mb: jint,
 ) -> jintArray {
-    let level: String = env.get_string(&thinking_level).map(|value| value.into()).unwrap_or_default();
-    let (threads, mut hash_mb) = compute_native_engine_resource_profile(
-        total_ram_mb, available_ram_mb, available_cores, low_memory == JNI_TRUE,
-        power_save == JNI_TRUE, thermal_status,
+    let level: String = match env.get_string(&thinking_level) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let (threads, mut hash_mb) = native_resource_profile_for_level(
+        &level, total_ram_mb, available_ram_mb, available_cores,
+        low_memory == JNI_TRUE, power_save == JNI_TRUE, thermal_status,
     );
     hash_mb = cap_native_engine_hash_mb(&level, requested_hash_mb, hash_mb);
     let values = [threads as jint, hash_mb as jint];
