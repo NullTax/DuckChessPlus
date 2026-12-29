@@ -4504,10 +4504,16 @@ pub mod live {
                     return self.decision("LOW_CHANGED_SQUARE_CONFIDENCE", ticket.frame_sequence, changed, Vec::new(), sync, nudge);
                 }
         
-                let paths = crate::find_exact_paths(
-                    &trusted.board, trusted.white_to_move, trusted.castling, trusted.ep_square,
-                    &obs.board, 2
-                );
+                // A verified reset to the exact starting layout is a new game,
+                // not an ordinary legal undo (even if it happens to be one ply away).
+                let paths = if ticket.force_sync && verified_new_game_start {
+                    Vec::new()
+                } else {
+                    crate::find_exact_paths(
+                        &trusted.board, trusted.white_to_move, trusted.castling, trusted.ep_square,
+                        &obs.board, 2
+                    )
+                };
                 if paths.len() == 1 {
                     self.snapshot.force_candidate_board = None;
                     self.snapshot.force_candidate_count = 0;
