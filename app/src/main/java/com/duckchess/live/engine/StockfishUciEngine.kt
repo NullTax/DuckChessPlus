@@ -936,38 +936,80 @@ class StockfishUciEngine(private val context: Context) {
             val pvMap = HashMap<Int, EngineLine>()
             var firstInfoLogged = false
             var sawMateZero = false
-            var lastUpdateAt = 0L
-            val infoCallback = java.util.function.Consumer<String> { line ->
-                if (line.startsWith("info ")) {
-                    if (NativeLivePipeline.uciLineReportsMateZero(line)) sawMateZero = true
-                    if (line.contains(" pv ")) {
-                        val parsed = parseInfoLine(pos, line)
-                        if (parsed != null) {
-                            pvMap[parsed.rank] = parsed
-                            if (!firstInfoLogged) {
+            val infoCallback = java.util.function.Consumer<String> { payload ->
+                if (isCurrentRequest(reqGen)) {
+                    runCatching {
+                        val update = JSONObject(payload)
+                        sawMateZero = update.optBoolean("mateZero", sawMateZero)
+                        val lines = update.optJSONArray("lines")
+                        if (lines != null) {
+                            val latest = HashMap<Int, EngineLine>(lines.length())
+                            for (index in 0 until lines.length()) {
+                                val item = lines.optJSONObject(index) ?: continue
+                                val move = item.optString("move")
+                                val san = item.optString("san")
+                                if (move.length !in 4..5 || san.isBlank()) continue
+                                val scoreType = item.optString("score_type").takeIf { it == "CP" || it == "MATE" }
+                                val scoreValue = scoreType?.let { item.optInt("score_value") }
+                                val expected = item.optDouble("white_expected_score", Double.NaN)
+                                    .takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f)
+                                val evaluationType = when (scoreType) {
+                                    "MATE" -> EvalType.MATE
+                                    "CP" -> EvalType.CP
+                                    else -> null
+                                }
+                                val evaluation = if (evaluationType != null && scoreValue != null) {
+                                    EvalScore(evaluationType, scoreValue, expected)
+                                } else null
+                                val pvJson = item.optJSONArray("pv") ?: continue
+                                val pv = List(pvJson.length()) { pvJson.optString(it) }.filter { it.isNotBlank() }
+                                if (pv.isEmpty() || pv.first() != move) continue
+                                val rank = item.optInt("rank", 1).coerceIn(1, 6)
+                                latest[rank] = EngineLine(
+                                    rank = rank,
+                                    move = move,
+                                    san = san,
+                                    evaluation = evaluation,
+                                    depth = item.optInt("depth").coerceAtLeast(0),
+                                    pv = pv,
+                                    telemetry = com.duckchess.live.model.EngineTelemetry(
+                                        selDepth = item.optInt("sel_depth").coerceAtLeast(0),
+                                        nodes = item.optLong("nodes").coerceAtLeast(0L),
+                                        nodesPerSecond = item.optLong("nodes_per_second").coerceAtLeast(0L),
+                                        hashFullPermille = item.optInt("hash_full_permille").coerceIn(0, 1_000),
+                                        tablebaseHits = item.optLong("tablebase_hits").coerceAtLeast(0L),
+                                        elapsedMs = item.optLong("elapsed_ms").coerceAtLeast(0L)
+                                    )
+                                )
+                            }
+                            pvMap.clear()
+                            pvMap.putAll(latest)
+                            val first = pvMap[1] ?: pvMap.values.minByOrNull { it.rank }
+                            if (first != null && !firstInfoLogged) {
                                 firstInfoLogged = true
                                 Log.i(
                                     "DuckChessEngine",
-                                    "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - searchStartedAtMs} depth=${parsed.depth}"
+                                    "native_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - searchStartedAtMs} depth=${first.depth}"
                                 )
                             }
-                            val now = System.currentTimeMillis()
-                            if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS &&
-                                isCurrentRequest(reqGen)) {
-                                lastUpdateAt = now
+                            if (!update.optBoolean("final") && onUpdate != null && pvMap.isNotEmpty()) {
                                 onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
                             }
                         }
+                    }.onFailure { error ->
+                        Log.w("DuckChessEngine", "native_analysis_snapshot_decode_failed generation=${reqGen}", error)
                     }
                 }
             }
             val bestLine = NativeStockfishTransport.search(
                 handle = handle,
                 positionCommand = safePositionCommand,
+                fen = pos.toFen(),
                 movetimeMs = clampedMovetime.toLong(),
                 multipv = searchPv,
                 elo = elo,
                 continuous = continuous,
+                streamUpdates = onUpdate != null,
                 onInfo = infoCallback
             )
             val parts = bestLine.trim().split(Regex("\\s+"))
