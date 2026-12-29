@@ -786,8 +786,8 @@ class StockfishUciEngine(private val context: Context) {
     }
 
     /**
-     * Updates the running, idle engine in place instead of restarting it. Free RAM moves
-     * constantly, so Hash is only resized when the setting changes or it is off by over 2x.
+     * Updates the running, idle engine in place instead of restarting it. Maximum and Ultra
+     * keep their fixed Hash size; device-pressure changes may adjust Threads without resizing Hash.
      */
     private fun applyResourceProfile(handle: Long, hashMbOverride: Int?): Boolean {
         val level = SettingsStore.get(context).settings.thinkingLevel
