@@ -514,7 +514,7 @@ pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_native
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeStart(
     mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, path: JString<'_>,
-    threads: jint, hash_mb: jint
+    hash_key: JString<'_>, threads: jint, hash_mb: jint
 ) -> jstring {
     if handle <= 0 || !(1..=16).contains(&threads) || !(32..=8192).contains(&hash_mb) {
         return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish startup profile");
@@ -522,6 +522,12 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     let Some(path) = read_java_string(&mut env, &path) else {
         return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish executable path");
     };
+    let Some(hash_key) = read_java_string(&mut env, &hash_key) else {
+        return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish resource key");
+    };
+    if hash_key.is_empty() || hash_key.len() > 128 || !hash_key.is_ascii() {
+        return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish resource key");
+    }
     super::core_log(&format!("stockfish.start handle={} threads={} hash_mb={} executable={}", handle, threads, hash_mb, path));
     let (child, stdin, receiver) = match start_process(&path) {
         Ok(process) => process,
@@ -537,7 +543,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         configured_elo: Some(-1), configured_multipv: 1,
         configured_threads: threads, configured_hash_mb: hash_mb,
-        applied_hash_key: None,
+        applied_hash_key: Some(hash_key),
     }));
     let receiver = match entry.lock() {
         Ok(process) => process.receiver.clone(),
