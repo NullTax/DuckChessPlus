@@ -124,13 +124,21 @@ pub(super) struct NativeUciInfoAccumulator {
 
 impl NativeUciInfoAccumulator {
     pub(super) fn new(fen: &str) -> Option<Self> {
-        Some(Self {
+        let position = crate::live::position::Position::parse(fen)?;
+        Some(Self::from_position(fen, position))
+    }
+
+    fn from_position(
+        fen: &str,
+        position: crate::live::position::Position,
+    ) -> Self {
+        Self {
             fen: fen.to_owned(),
-            position: crate::live::position::Position::parse(fen)?,
+            position,
             lines: BTreeMap::new(),
             mate_zero: false,
             last_published_at: None,
-        })
+        }
     }
 
     pub(super) fn ingest(&mut self, line: &str) -> bool {
@@ -710,7 +718,8 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         Some(position) => position,
         None => return return_java_string(&mut env, "\0ERROR:Invalid Stockfish search FEN"),
     };
-    let legal_move_count = search_position.legal_uci().len();
+    // Maximum/Ultra always request one PV; do not generate all legal moves for those searches.
+    let legal_move_count = if multipv > 1 { search_position.legal_uci().len() } else { 1 };
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return return_java_string(&mut env, "\0ERROR:Native Stockfish process unavailable"); };
     // Serialize the complete UCI transaction in Rust, including position/go/read
@@ -847,10 +856,7 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     // Aggregate synchronous JNI/Kotlin callback cost for this position. This is
     // intentionally observational: it does not throttle, skip, or reorder info lines.
     let mut callback_metrics = SearchCallbackMetrics::new(handle as u64, &fen);
-    let mut info_accumulator = match NativeUciInfoAccumulator::new(&fen) {
-        Some(value) => value,
-        None => return fail(&mut env, "Invalid Stockfish search FEN".to_owned()),
-    };
+    let mut info_accumulator = NativeUciInfoAccumulator::from_position(&fen, search_position);
     let mut stop_sent_at = None;
     if stop_requested.swap(false, Ordering::AcqRel) {
         if let Err(error) = write("stop") {
