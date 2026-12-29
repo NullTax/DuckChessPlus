@@ -91,6 +91,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     private var wirelessDebuggingListener: ((WirelessDebuggingStatus) -> Unit)? = null
     private var chessPlusStoragePromptShown = false
     private var chessPlusStorageInitialized = false
+    private var accessibilityPromptShownThisActivity = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -147,8 +148,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         initializeChessPlusStorageIfGranted()
         syncControlsFromSettings()
         refreshBatteryOptimizationButton()
-        maybePromptAccessibilityService()
-        window.decorView.postDelayed({ maybePromptChessPlusStorage() }, 750L)
+        maybePromptAccessibilityService {
+            window.decorView.postDelayed({ maybePromptChessPlusStorage() }, 350L)
+        }
         onStateChanged(LiveStateRepository.current)
     }
 
@@ -234,11 +236,14 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
     }
 
-    private fun maybePromptAccessibilityService() {
-        if (isAccessibilityServiceEnabled()) return
-        val prefs = getSharedPreferences("accessibility_prompt", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("shown", false)) return
-        prefs.edit().putBoolean("shown", true).apply()
+    private fun maybePromptAccessibilityService(afterPrompt: (() -> Unit)? = null) {
+        if (isAccessibilityServiceEnabled() || accessibilityPromptShownThisActivity) {
+            afterPrompt?.invoke()
+            return
+        }
+        // Do not persist a permanent "shown" flag: if the user declines or disables
+        // the service later, offer the setup again on the next app launch.
+        accessibilityPromptShownThisActivity = true
         AlertDialog.Builder(this)
             .setTitle("Enable Window Awareness?")
             .setMessage(
@@ -252,6 +257,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
                 }
             }
             .setNegativeButton("Not now", null)
+            .setOnDismissListener { afterPrompt?.invoke() }
             .show()
     }
 
