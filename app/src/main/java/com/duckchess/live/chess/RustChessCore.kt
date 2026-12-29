@@ -45,6 +45,13 @@ data class RustEngineSelectionPolicy(
     val selectedMode: String, val usesConfirmedMoveHistory: Boolean,
     val thinkingLevelLabel: String, val hashCeilingMb: Int?
 )
+data class RustEngineRecoveryState(
+    val failureCount: Int,
+    val retryAtElapsedMs: Long
+) {
+    fun retryDue(nowElapsedMs: Long): Boolean = failureCount == 0 || nowElapsedMs >= retryAtElapsedMs
+    fun remainingDelayMs(nowElapsedMs: Long): Long = (retryAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
+}
 
 internal data class ChessTalScanResult(
     val fen: String,
@@ -149,27 +156,25 @@ object RustChessCore {
         catch (_: SecurityException) { "Rust diagnostic logger access denied" }
     }
 
-    fun recordNativeEngineFailure(sessionId: Long, nowElapsedMs: Long): LongArray? {
+    private fun parseEngineRecoveryState(values: LongArray?): RustEngineRecoveryState? {
+        if (values == null || values.size != 2 || values[0] !in 0L..6L ||
+            values[1] < 0L || (values[0] > 0L && values[1] == 0L)) return null
+        return RustEngineRecoveryState(values[0].toInt(), values[1])
+    }
+
+    fun recordNativeEngineFailure(sessionId: Long, nowElapsedMs: Long): RustEngineRecoveryState? {
         if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
         return try {
-            nativeRecordEngineRecoveryFailure(sessionId, nowElapsedMs)
-                ?.takeIf { it.size == 2 && it[0] in 1L..6L && it[1] >= nowElapsedMs }
+            parseEngineRecoveryState(nativeRecordEngineRecoveryFailure(sessionId, nowElapsedMs))
+                ?.takeIf { it.failureCount in 1..6 && it.retryAtElapsedMs >= nowElapsedMs }
         } catch (_: NullPointerException) { null }
           catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
     }
 
-    fun shouldRetryNativeEngine(sessionId: Long, nowElapsedMs: Long): Boolean? {
-        if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
-        return try { nativeShouldRetryEngine(sessionId, nowElapsedMs) }
-        catch (_: NullPointerException) { null }
-        catch (_: UnsatisfiedLinkError) { null }
-        catch (_: SecurityException) { null }
-    }
-
-    fun remainingNativeEngineRetryMs(sessionId: Long, nowElapsedMs: Long): Long? {
-        if (!available || sessionId <= 0L || nowElapsedMs < 0L) return null
-        return try { nativeRemainingEngineRetryMs(sessionId, nowElapsedMs).coerceAtLeast(0L) }
+    fun nativeEngineRecoveryState(sessionId: Long): RustEngineRecoveryState? {
+        if (!available || sessionId <= 0L) return null
+        return try { parseEngineRecoveryState(nativeGetEngineRecoveryState(sessionId)) }
         catch (_: NullPointerException) { null }
         catch (_: UnsatisfiedLinkError) { null }
         catch (_: SecurityException) { null }
@@ -1491,10 +1496,7 @@ object RustChessCore {
     private external fun nativeRecordEngineRecoveryFailure(sessionId: Long, nowElapsedMs: Long): LongArray?
 
     @JvmStatic
-    private external fun nativeShouldRetryEngine(sessionId: Long, nowElapsedMs: Long): Boolean
-
-    @JvmStatic
-    private external fun nativeRemainingEngineRetryMs(sessionId: Long, nowElapsedMs: Long): Long
+    private external fun nativeGetEngineRecoveryState(sessionId: Long): LongArray?
 
     @JvmStatic
     private external fun nativeResetEngineRecovery(sessionId: Long)
