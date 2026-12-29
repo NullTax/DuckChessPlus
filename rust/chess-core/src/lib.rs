@@ -59,6 +59,67 @@ impl Drop for NativeSearchLease {
     }
 }
 
+struct SearchCallbackMetrics {
+    handle: u64,
+    piece_count: usize,
+    started: std::time::Instant,
+    info_lines: u64,
+    callback_total_us: u64,
+    callback_max_us: u64,
+    callback_failures: u64,
+}
+
+impl SearchCallbackMetrics {
+    fn new(handle: u64, position_command: &str) -> Self {
+        let piece_count = position_command
+            .split_whitespace()
+            .nth(2)
+            .map(|placement| placement.bytes().filter(|byte| byte.is_ascii_alphabetic()).count())
+            .unwrap_or(0);
+        Self {
+            handle,
+            piece_count,
+            started: std::time::Instant::now(),
+            info_lines: 0,
+            callback_total_us: 0,
+            callback_max_us: 0,
+            callback_failures: 0,
+        }
+    }
+
+    fn record_callback(&mut self, elapsed: std::time::Duration, failed: bool) {
+        let elapsed_us = elapsed.as_micros().min(u64::MAX as u128) as u64;
+        self.info_lines = self.info_lines.saturating_add(1);
+        self.callback_total_us = self.callback_total_us.saturating_add(elapsed_us);
+        self.callback_max_us = self.callback_max_us.max(elapsed_us);
+        if failed {
+            self.callback_failures = self.callback_failures.saturating_add(1);
+        }
+    }
+}
+
+impl Drop for SearchCallbackMetrics {
+    fn drop(&mut self) {
+        let elapsed_ms = self.started.elapsed().as_millis();
+        let average_us = if self.info_lines == 0 {
+            0
+        } else {
+            self.callback_total_us / self.info_lines
+        };
+        super::core_log(&format!(
+            "stockfish.search.callback_metrics handle={} piece_count={} info_lines={} callback_total_us={} callback_avg_us={} callback_max_us={} callback_failures={} elapsed_ms={}",
+            self.handle,
+            self.piece_count,
+            self.info_lines,
+            self.callback_total_us,
+            average_us,
+            self.callback_max_us,
+            self.callback_failures,
+            elapsed_ms
+        ));
+    }
+}
+
 struct NativeProcess {
     child: Child,
     stdin: ChildStdin,
@@ -691,6 +752,9 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         handle, go_command, position_command
     ));
     go_sent.store(true, Ordering::Release);
+    // Aggregate synchronous JNI/Kotlin callback cost for this position. This is
+    // intentionally observational: it does not throttle, skip, or reorder info lines.
+    let mut callback_metrics = SearchCallbackMetrics::new(handle as u64, &position_command);
     let mut stop_sent_at = None;
     if stop_requested.swap(false, Ordering::AcqRel) {
         if let Err(error) = write("stop") {
@@ -753,16 +817,30 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
         match read(wait) {
             Ok(Some(line)) if line.starts_with("info ") => {
                 last_output_at = std::time::Instant::now();
-                if let Ok(java_line) = env.new_string(&line) {
-                    let object = JObject::from(java_line);
-                    let _ = env.call_method(
-                        &callback, "accept", "(Ljava/lang/Object;)V",
-                        &[JValue::Object(&object)]
-                    );
-                    if env.exception_check().unwrap_or(false) {
-                        let _ = env.exception_clear();
+                let callback_started = std::time::Instant::now();
+                let mut callback_failed = false;
+                match env.new_string(&line) {
+                    Ok(java_line) => {
+                        let object = JObject::from(java_line);
+                        if env.call_method(
+                            &callback, "accept", "(Ljava/lang/Object;)V",
+                            &[JValue::Object(&object)]
+                        ).is_err() {
+                            callback_failed = true;
+                        }
+                        if env.exception_check().unwrap_or(false) {
+                            let _ = env.exception_clear();
+                            callback_failed = true;
+                        }
+                    }
+                    Err(_) => {
+                        callback_failed = true;
+                        if env.exception_check().unwrap_or(false) {
+                            let _ = env.exception_clear();
+                        }
                     }
                 }
+                callback_metrics.record_callback(callback_started.elapsed(), callback_failed);
             }
             Ok(Some(line)) if line.starts_with("bestmove ") => {
                 search_active.store(false, Ordering::Release);
