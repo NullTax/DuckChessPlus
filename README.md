@@ -27,6 +27,7 @@ This release documents the continued implementation work across the Android appl
 - **Rust-owned native Stockfish transport:** moved native Full process startup, process I/O, UCI command transport, startup/configuration handshake, search lifecycle, stop coordination, and UCI information parsing into the Rust library. Kotlin's native transport class is a JNI adapter.
 - **Chess-position and rules operations:** added native FEN parsing and serialization, position-key generation, position validity checks, SAN generation, check detection, attack-map reuse, legal-move generation, and special-move handling, including castling, en passant, and promotion.
 - **Rust tactical fallback:** added a bounded native search path using legal move generation, move ordering, evaluation, negamax, and quiescence. It handles check evasions, checkmate scores, insufficient material, and rule-draw positions. Stockfish remains the primary engine.
+- **Main-screen Rust Logs access:** moved the Rust Logs control onto the main screen beside Debugging. It opens its own log viewer and is not part of the Wireless Debugging dialog or Settings.
 - **Rust-owned opening intelligence:** moved opening catalogue storage and position indexing into Rust, with validated line replay and legal-candidate filtering. Opening guidance classification and Alien Gambit guidance decisions are also routed through Rust. The Kotlin compatibility fallback now lazily caches separate White and Black opening indexes rather than rebuilding them for every lookup when native Rust is unavailable.
 
 ### Changes
@@ -37,6 +38,7 @@ This release documents the continued implementation work across the Android appl
 - **Engine policy ownership:** Rust coordinates the selected Lite/Full backend, thinking-level policy, resource profile, request lifecycle, and result validation. The selected backend remains respected across Fast, Balanced, Maximum, and Ultra; the Android layer handles platform-specific compatibility and presentation.
 - **Latest-frame capture and analysis handoff:** in-app and external capture paths keep only the newest pending frame while a Rust analysis frame is running. New frames replace obsolete pending frames instead of building an unbounded backlog. A dedicated analysis worker processes stable frame snapshots independently of the Android capture callback.
 - **Live scheduling and status policy:** Rust selects accepted-position HUD status, visible suggestion count, live player-move ownership, move-quality tracking decisions, engine mode/resource policy, and the next capture/idle cadence. Kotlin renders the resulting state rather than maintaining competing copies of these decisions.
+- **Rust orientation and player-color lock:** the existing live-vision observation confirms the exact initial piece arrangement and at least 15 confidently recognized pieces before locking the board view and the selected White/Black player color. The recognized piece colors must match their starting squares; a new game after checkmate or a verified board reset releases and reacquires both locks.
 
 ### Fix
 
@@ -48,6 +50,7 @@ This release documents the continued implementation work across the Android appl
 - **Frame-state cleanup:** pending and active frame snapshots are scrubbed when capture/session state changes, and obsolete pending frames are discarded during teardown.
 - **Tactical and position edge cases:** corrected tactical handling for check evasions, checkmate at the quiescence horizon, insufficient-material and rule-draw positions, and bishop-colour draw detection. Corrected FEN compatibility, legal-position validation fixtures, opening-guidance JNI result delimiters, and Alien Gambit forced-check detection.
 - **Engine adapter integration:** aligned native and WASM stop-policy interfaces, exposed Rust result types required by the JNI boundary, fixed JNI mutability/string handling, and corrected Kotlin position-key fallback syntax.
+- **New-game resynchronization:** verified starting-board resets bypass ordinary move/undo matching and use three consecutive matching observations before Rust accepts the new game and re-anchors move history.
 
 ### Improvements
 
@@ -56,6 +59,7 @@ This release documents the continued implementation work across the Android appl
 - **Recognition cache validation:** cache reuse requires matching model and preprocessing versions, compatible crop dimensions, visual fingerprint checks, and exact pixel verification. Fingerprints are an early rejection step, not a substitute for pixel equality.
 - **Recognition and correction remain separate:** APR enhances uncertain secondary-recognizer crops within its existing per-scan bound. DuckFusion remains an independent evidence-correction layer across thinking levels. Rust StateOwner validates any proposed correction against the current generation and trusted position.
 - **DuckIdler integration:** the Rust workload coordinator reduces expensive recognition and engine activity when the board is absent or a validated checkmate-idle state is active. It resumes only after the Rust board state accepts a plausible new position.
+- **Sleeping orientation verifier:** after a lock is accepted, the extra starting-layout check sleeps on unchanged boards and wakes only when the existing live-vision result changes or checkmate is reported. It does not launch a second capture or recognition pass; normal live vision continues tracking moves.
 - **Regression coverage added:** added Rust coverage for chess-position validity, move geometry, SAN/FEN conversion, perft and special moves, opening-line replay, opening-guidance decisions, tactical search, engine selection and resource policy, request-generation races, stale-frame rejection, Force Sync invalidation, cache variants, LRU eviction, and concurrent cache merges.
 
 ## v4.8
@@ -71,7 +75,7 @@ This release documents the continued implementation work across the Android appl
 - **Complete confirmed move context:** Ultra sends Stockfish an anchor FEN followed by Rust-accepted UCI moves when the chain replays exactly to the current trusted FEN. Maximum retains its original FEN-only position handoff. DuckFusion corrections, forced/initial resynchronization, uncertain transitions, mismatched histories, and histories beyond the bounded 384-half-move window re-anchor safely at the current FEN. A mid-game anchor cannot recover repetition history from before that anchor.
 - **Adaptive native resource ceilings:** Maximum is capped at 878 MB Hash and Ultra at 1,024 MB. These are upper limits, not forced allocations: available RAM, low-memory state, power saving, and thermal status can lower the actual profile. Resource changes are re-evaluated at safe engine process boundaries; Hash and Threads are not resized in the middle of a live search. Resource records distinguish pre-dispatch requested ceilings from post-start configured Threads/Hash and the contemporaneous RAM, power-save, and thermal conditions.
 - **Search telemetry:** parses depth, selective depth, nodes, nodes per second, hash occupancy, tablebase hits, and elapsed search time when reported by the engine. Search samples are persisted at a throttled interval and at final results rather than on every UI update.
-- **Bounded log retention:** tracking files rotate at approximately 1 MB and retain up to 12 recent files per event type, preventing an indefinitely growing diagnostic log set.
+- **Startup-only tracking cleanup:** tracking files rotate at a hard 1 MiB per-file ceiling. At app startup, Rust removes older files and keeps only the newest file per event type, trimming an oversized retained file to complete trailing records and removing stale temporary files. Older tracking files are not deleted during the active session.
 
 ### Fix
 - Prevented Maximum and Ultra from overriding the selected Lite backend.
