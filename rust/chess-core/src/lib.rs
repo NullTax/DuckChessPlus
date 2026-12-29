@@ -4167,7 +4167,7 @@ pub mod live {
                 if self.force_sync { return 0; }
                 if !has_board {
                     if self.last_idle_probe_ms == 0 { return 0; }
-                    return 1_000u64.saturating_sub(now_ms.saturating_sub(self.last_idle_probe_ms)).clamp(80, 1_000);
+                    return 300u64.saturating_sub(now_ms.saturating_sub(self.last_idle_probe_ms)).clamp(80, 300);
                 }
                 20u64.saturating_sub(now_ms.saturating_sub(self.last_recognition_ms)).min(20)
             }
@@ -6171,7 +6171,7 @@ pub mod live {
         }
     }
 
-    const DUCKIDLER_ABSENT_CONFIRM_FRAMES: u8 = 4;
+    const DUCKIDLER_ABSENT_CONFIRM_FRAMES: u8 = 2;
 
     #[derive(Clone, Debug, Default)]
     pub struct DuckIdler {

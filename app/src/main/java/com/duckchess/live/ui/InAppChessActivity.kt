@@ -1497,7 +1497,7 @@ class InAppChessActivity : AppCompatActivity(), SettingsListener {
         // on every WebView frame. Keep one low-cost recovery probe per second, while
         // allowing explicit/manual synchronization to bypass the throttle immediately.
         if (duckIdlerIdle && !force) {
-            if (lastDuckIdlerProbeAtMs > 0L && nowMs - lastDuckIdlerProbeAtMs < 1_000L) return
+            if (lastDuckIdlerProbeAtMs > 0L && nowMs - lastDuckIdlerProbeAtMs < 250L) return
             lastDuckIdlerProbeAtMs = nowMs
         } else if (!duckIdlerIdle) {
             lastDuckIdlerProbeAtMs = 0L

@@ -596,7 +596,7 @@ class LiveCaptureService : Service(), SettingsListener {
             }
             if (duckIdlerProbeIdle && !syncPending && !manualSyncPending) {
                 val now = SystemClock.elapsedRealtime()
-                if (lastDuckIdlerProbeAtMs > 0L && now - lastDuckIdlerProbeAtMs < 300L) {
+                if (lastDuckIdlerProbeAtMs > 0L && now - lastDuckIdlerProbeAtMs < 120L) {
                     try { reader.acquireLatestImage()?.close() } catch (_: Throwable) { }
                     return
                 }
