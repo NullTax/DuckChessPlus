@@ -6118,6 +6118,352 @@ pub mod live {
             fn reset(&mut self) { *self = Self::default(); }
         }
 
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        enum VCacheSquareEventKind {
+            #[default]
+            FirstObservation,
+            StableObservation,
+            PieceIdentityChanged,
+            AppearanceChanged,
+            ConfidenceRecovered,
+            ConfidenceDegraded,
+            EmptySquareDetected,
+            OccupancyDetected,
+            UncertainObservation,
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheSquareEvent {
+            sequence: u64,
+            square: u8,
+            kind: VCacheSquareEventKind,
+            piece_before: u8,
+            piece_after: u8,
+            confidence_milli: u16,
+            margin_milli: u16,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheSquareEventHistory {
+            events: [VCacheSquareEvent; 32],
+            cursor: usize,
+            len: usize,
+            total_events: u64,
+            dropped_events: u64,
+        }
+
+        impl Default for VCacheSquareEventHistory {
+            fn default() -> Self {
+                Self {
+                    events: [VCacheSquareEvent::default(); 32],
+                    cursor: 0,
+                    len: 0,
+                    total_events: 0,
+                    dropped_events: 0,
+                }
+            }
+        }
+
+        impl VCacheSquareEventHistory {
+            fn push(&mut self, event: VCacheSquareEvent) {
+                if self.len == self.events.len() {
+                    self.dropped_events = self.dropped_events.saturating_add(1);
+                } else {
+                    self.len += 1;
+                }
+                self.events[self.cursor] = event;
+                self.cursor = (self.cursor + 1) % self.events.len();
+                self.total_events = self.total_events.saturating_add(1);
+            }
+
+            fn newest(&self, offset: usize) -> Option<&VCacheSquareEvent> {
+                if offset >= self.len { return None; }
+                let index = (self.cursor + self.events.len() - 1 - offset) % self.events.len();
+                self.events.get(index)
+            }
+
+            fn count_kind(&self, kind: VCacheSquareEventKind) -> usize {
+                (0..self.len).filter(|offset| {
+                    self.newest(*offset).is_some_and(|event| event.kind == kind)
+                }).count()
+            }
+
+            fn clear(&mut self) {
+                *self = Self::default();
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheRescanCandidate {
+            square: u8,
+            priority: u16,
+            reason_mask: u8,
+            last_scheduled_sequence: u64,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheUncertaintyScheduler {
+            candidates: [Option<VCacheRescanCandidate>; 64],
+            scheduled_total: u64,
+            deferred_total: u64,
+            completed_total: u64,
+        }
+
+        impl Default for VCacheUncertaintyScheduler {
+            fn default() -> Self {
+                Self {
+                    candidates: [None; 64],
+                    scheduled_total: 0,
+                    deferred_total: 0,
+                    completed_total: 0,
+                }
+            }
+        }
+
+        impl VCacheUncertaintyScheduler {
+            fn update(&mut self, deltas: &[VCacheSquareDelta; 64], sequence: u64) {
+                for (index, delta) in deltas.iter().enumerate() {
+                    let mut reason = 0u8;
+                    if delta.uncertain { reason |= 1; }
+                    if delta.piece_changed { reason |= 2; }
+                    if delta.appearance_changed { reason |= 4; }
+                    if delta.consecutive_same == 0 && delta.changed { reason |= 8; }
+                    if reason == 0 {
+                        if self.candidates[index].is_some() {
+                            self.candidates[index] = None;
+                            self.completed_total = self.completed_total.saturating_add(1);
+                        }
+                        continue;
+                    }
+                    let priority = (delta.uncertain as u16 * 800)
+                        .saturating_add(delta.piece_changed as u16 * 500)
+                        .saturating_add(delta.appearance_changed as u16 * 200)
+                        .saturating_add((delta.change_count.min(255)) as u16);
+                    if self.candidates[index].is_none() {
+                        self.scheduled_total = self.scheduled_total.saturating_add(1);
+                    }
+                    self.candidates[index] = Some(VCacheRescanCandidate {
+                        square: index as u8,
+                        priority,
+                        reason_mask: reason,
+                        last_scheduled_sequence: sequence,
+                    });
+                }
+            }
+
+            fn next_batch(&mut self, limit: usize) -> Vec<VCacheRescanCandidate> {
+                let mut selected: Vec<VCacheRescanCandidate> =
+                    self.candidates.iter().flatten().copied().collect();
+                selected.sort_by(|left, right| {
+                    right.priority.cmp(&left.priority)
+                        .then_with(|| left.last_scheduled_sequence.cmp(&right.last_scheduled_sequence))
+                        .then_with(|| left.square.cmp(&right.square))
+                });
+                selected.truncate(limit.min(64));
+                self.deferred_total = self.deferred_total.saturating_add(
+                    self.candidates.iter().flatten().count().saturating_sub(selected.len()) as u64
+                );
+                selected
+            }
+
+            fn mark_completed(&mut self, square: usize) -> bool {
+                let Some(slot) = self.candidates.get_mut(square) else { return false; };
+                if slot.take().is_some() {
+                    self.completed_total = self.completed_total.saturating_add(1);
+                    true
+                } else { false }
+            }
+
+            fn pending_mask(&self) -> u64 {
+                self.candidates.iter().enumerate().fold(0u64, |mask, (index, candidate)| {
+                    if candidate.is_some() { mask | (1u64 << index) } else { mask }
+                })
+            }
+
+            fn clear(&mut self) {
+                *self = Self::default();
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheBoardArchiveEntry {
+            fingerprint: u64,
+            first_seen_sequence: u64,
+            last_seen_sequence: u64,
+            occurrences: u16,
+            changed_from_previous: u8,
+            uncertainty_at_capture: u8,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheBoardStateArchive {
+            entries: Vec<VCacheBoardArchiveEntry>,
+            repeated_state_hits: u64,
+            unique_states: u64,
+            transitions: u64,
+        }
+
+        impl Default for VCacheBoardStateArchive {
+            fn default() -> Self {
+                Self {
+                    entries: Vec::with_capacity(96),
+                    repeated_state_hits: 0,
+                    unique_states: 0,
+                    transitions: 0,
+                }
+            }
+        }
+
+        impl VCacheBoardStateArchive {
+            fn observe(&mut self, snapshot: &VCacheBoardSnapshot) -> bool {
+                if let Some(entry) = self.entries.iter_mut()
+                    .find(|entry| entry.fingerprint == snapshot.fingerprint) {
+                    entry.last_seen_sequence = snapshot.sequence;
+                    entry.occurrences = entry.occurrences.saturating_add(1);
+                    entry.changed_from_previous = snapshot.changed_mask.count_ones().min(64) as u8;
+                    entry.uncertainty_at_capture = snapshot.uncertain_mask.count_ones().min(64) as u8;
+                    self.repeated_state_hits = self.repeated_state_hits.saturating_add(1);
+                    return true;
+                }
+                if self.entries.len() >= 96 {
+                    if let Some(victim) = self.entries.iter().enumerate()
+                        .min_by_key(|(_, entry)| (entry.occurrences, entry.last_seen_sequence))
+                        .map(|(index, _)| index) {
+                        self.entries.remove(victim);
+                    }
+                }
+                self.entries.push(VCacheBoardArchiveEntry {
+                    fingerprint: snapshot.fingerprint,
+                    first_seen_sequence: snapshot.sequence,
+                    last_seen_sequence: snapshot.sequence,
+                    occurrences: 1,
+                    changed_from_previous: snapshot.changed_mask.count_ones().min(64) as u8,
+                    uncertainty_at_capture: snapshot.uncertain_mask.count_ones().min(64) as u8,
+                });
+                self.unique_states = self.unique_states.saturating_add(1);
+                false
+            }
+
+            fn find(&self, fingerprint: u64) -> Option<&VCacheBoardArchiveEntry> {
+                self.entries.iter().find(|entry| entry.fingerprint == fingerprint)
+            }
+
+            fn most_repeated(&self) -> Option<&VCacheBoardArchiveEntry> {
+                self.entries.iter().max_by_key(|entry| entry.occurrences)
+            }
+
+            fn clear(&mut self) {
+                self.entries.clear();
+                self.repeated_state_hits = 0;
+                self.unique_states = 0;
+                self.transitions = 0;
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCachePieceMovement {
+            from_square: u8,
+            to_square: u8,
+            piece: u8,
+            confidence_milli: u16,
+            sequence: u64,
+            corroborated: bool,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheMovementHistory {
+            movements: Vec<VCachePieceMovement>,
+            candidate_pairs: u64,
+            corroborated_pairs: u64,
+            rejected_pairs: u64,
+        }
+
+        impl Default for VCacheMovementHistory {
+            fn default() -> Self {
+                Self {
+                    movements: Vec::with_capacity(32),
+                    candidate_pairs: 0,
+                    corroborated_pairs: 0,
+                    rejected_pairs: 0,
+                }
+            }
+        }
+
+        impl VCacheMovementHistory {
+            fn compare_boards(
+                &mut self,
+                previous: &[u8; 64],
+                current: &[u8; 64],
+                confidences: &[f32; 64],
+                sequence: u64,
+            ) -> Vec<VCachePieceMovement> {
+                let mut emptied = Vec::with_capacity(8);
+                let mut filled = Vec::with_capacity(8);
+                for index in 0..64 {
+                    if previous[index] != current[index] {
+                        if previous[index] != b'.' { emptied.push(index); }
+                        if current[index] != b'.' { filled.push(index); }
+                    }
+                }
+                let mut candidates = Vec::new();
+                for from in &emptied {
+                    for to in &filled {
+                        if previous[*from] == current[*to] {
+                            self.candidate_pairs = self.candidate_pairs.saturating_add(1);
+                            let confidence = confidences[*to].clamp(0.0, 1.0);
+                            candidates.push(VCachePieceMovement {
+                                from_square: *from as u8,
+                                to_square: *to as u8,
+                                piece: previous[*from],
+                                confidence_milli: (confidence * 1000.0).round() as u16,
+                                sequence,
+                                corroborated: confidence >= 0.85,
+                            });
+                        }
+                    }
+                }
+                candidates.sort_by(|left, right| {
+                    right.confidence_milli.cmp(&left.confidence_milli)
+                        .then_with(|| left.from_square.cmp(&right.from_square))
+                        .then_with(|| left.to_square.cmp(&right.to_square))
+                });
+                let mut used_from = 0u64;
+                let mut used_to = 0u64;
+                let mut accepted = Vec::new();
+                for candidate in candidates {
+                    let from_bit = 1u64 << candidate.from_square;
+                    let to_bit = 1u64 << candidate.to_square;
+                    if used_from & from_bit != 0 || used_to & to_bit != 0 {
+                        self.rejected_pairs = self.rejected_pairs.saturating_add(1);
+                        continue;
+                    }
+                    used_from |= from_bit;
+                    used_to |= to_bit;
+                    if candidate.corroborated {
+                        self.corroborated_pairs = self.corroborated_pairs.saturating_add(1);
+                    }
+                    accepted.push(candidate);
+                }
+                self.movements.extend(accepted.iter().copied());
+                if self.movements.len() > 128 {
+                    let remove_count = self.movements.len() - 128;
+                    self.movements.drain(0..remove_count);
+                }
+                accepted
+            }
+
+            fn latest(&self) -> Option<&VCachePieceMovement> {
+                self.movements.last()
+            }
+
+            fn clear(&mut self) {
+                self.movements.clear();
+                self.candidate_pairs = 0;
+                self.corroborated_pairs = 0;
+                self.rejected_pairs = 0;
+            }
+        }
+
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
         struct VCacheTemporalDiagnostics {
             observations: u64,
@@ -6165,6 +6511,10 @@ pub mod live {
             transitions: VCacheTransitionLedger,
             geometry_memory: VCacheGeometryMemory,
             lookup_stats: VCacheLookupStats,
+            event_history: [VCacheSquareEventHistory; 64],
+            uncertainty_scheduler: VCacheUncertaintyScheduler,
+            board_archive: VCacheBoardStateArchive,
+            movement_history: VCacheMovementHistory,
             scan_sequence: u64,
             geometry: Option<VisionGeometryKey>,
         }
@@ -6178,6 +6528,10 @@ pub mod live {
                     transitions: VCacheTransitionLedger::default(),
                     geometry_memory: VCacheGeometryMemory::default(),
                     lookup_stats: VCacheLookupStats::default(),
+                    event_history: std::array::from_fn(|_| VCacheSquareEventHistory::default()),
+                    uncertainty_scheduler: VCacheUncertaintyScheduler::default(),
+                    board_archive: VCacheBoardStateArchive::default(),
+                    movement_history: VCacheMovementHistory::default(),
                     scan_sequence: 0,
                     geometry: None,
                 }
@@ -6654,6 +7008,48 @@ pub mod live {
                 }
             }
             let _change_summary = change_summary;
+            workspace.uncertainty_scheduler.update(&temporal_deltas, scan_sequence);
+            if let Some(snapshot) = workspace.temporal.latest_snapshot().cloned() {
+                workspace.board_archive.observe(&snapshot);
+            }
+            for index in 0..64 {
+                let delta = temporal_deltas[index];
+                if !delta.changed && !delta.uncertain && !delta.stable { continue; }
+                let memory = workspace.temporal.squares[index];
+                let kind = if delta.uncertain {
+                    VCacheSquareEventKind::UncertainObservation
+                } else if delta.piece_changed {
+                    if memory.last_piece == Some('.') { VCacheSquareEventKind::EmptySquareDetected }
+                    else { VCacheSquareEventKind::PieceIdentityChanged }
+                } else if delta.appearance_changed {
+                    VCacheSquareEventKind::AppearanceChanged
+                } else if delta.stable {
+                    VCacheSquareEventKind::StableObservation
+                } else {
+                    VCacheSquareEventKind::FirstObservation
+                };
+                workspace.event_history[index].push(VCacheSquareEvent {
+                    sequence: scan_sequence,
+                    square: index as u8,
+                    kind,
+                    piece_before: b'.',
+                    piece_after: memory.last_piece.unwrap_or('.') as u8,
+                    confidence_milli: (memory.last_confidence * 1000.0).round() as u16,
+                    margin_milli: (memory.last_margin * 1000.0).round() as u16,
+                });
+            }
+            if let Some(previous) = workspace.temporal.board_history.iter().rev().nth(1) {
+                let mut confidences = [0.0f32; 64];
+                for (index, value) in confidences.iter_mut().enumerate() {
+                    *value = workspace.temporal.squares[index].last_confidence;
+                }
+                workspace.movement_history.compare_boards(
+                    &previous.board,
+                    &workspace.temporal.latest_snapshot().map(|snapshot| snapshot.board).unwrap_or(previous.board),
+                    &confidences,
+                    scan_sequence,
+                );
+            }
             vision_performance().last_classify_us.store(classify_started.elapsed().as_micros() as u64, Ordering::Relaxed);
             let classified = classified.to_vec();
         
@@ -6892,6 +7288,94 @@ pub mod live {
                 assert_eq!(stats.fingerprint_rejects, 1);
                 stats.reset();
                 assert_eq!(stats.hits, 0);
+            }
+
+            #[test]
+            fn square_event_history_is_a_bounded_newest_first_ring() {
+                let mut history = VCacheSquareEventHistory::default();
+                for sequence in 1..=40 {
+                    history.push(VCacheSquareEvent {
+                        sequence,
+                        square: 4,
+                        kind: VCacheSquareEventKind::StableObservation,
+                        ..VCacheSquareEvent::default()
+                    });
+                }
+                assert_eq!(history.len, 32);
+                assert_eq!(history.newest(0).map(|event| event.sequence), Some(40));
+                assert_eq!(history.newest(31).map(|event| event.sequence), Some(9));
+                assert_eq!(history.dropped_events, 8);
+                assert_eq!(history.count_kind(VCacheSquareEventKind::StableObservation), 32);
+            }
+
+            #[test]
+            fn uncertainty_scheduler_prioritizes_changed_uncertain_squares() {
+                let mut scheduler = VCacheUncertaintyScheduler::default();
+                let mut deltas = [VCacheSquareDelta::default(); 64];
+                deltas[7].uncertain = true;
+                deltas[7].piece_changed = true;
+                deltas[20].appearance_changed = true;
+                scheduler.update(&deltas, 9);
+                let batch = scheduler.next_batch(1);
+                assert_eq!(batch.len(), 1);
+                assert_eq!(batch[0].square, 7);
+                assert_ne!(scheduler.pending_mask(), 0);
+                assert!(scheduler.mark_completed(7));
+                assert_eq!(scheduler.pending_mask() & (1 << 7), 0);
+            }
+
+            #[test]
+            fn board_archive_tracks_repeated_positions_without_unbounded_growth() {
+                let mut archive = VCacheBoardStateArchive::default();
+                let snapshot = VCacheBoardSnapshot {
+                    sequence: 1, board: [b'P'; 64], fingerprint: 88,
+                    ..VCacheBoardSnapshot::default()
+                };
+                assert!(!archive.observe(&snapshot));
+                let mut repeated = snapshot.clone();
+                repeated.sequence = 2;
+                assert!(archive.observe(&repeated));
+                assert_eq!(archive.find(88).map(|entry| entry.occurrences), Some(2));
+                assert_eq!(archive.most_repeated().map(|entry| entry.fingerprint), Some(88));
+                for fingerprint in 100..220 {
+                    let item = VCacheBoardSnapshot { fingerprint, ..snapshot.clone() };
+                    archive.observe(&item);
+                }
+                assert!(archive.entries.len() <= 96);
+            }
+
+            #[test]
+            fn movement_history_only_matches_same_piece_from_vacated_to_filled_squares() {
+                let mut history = VCacheMovementHistory::default();
+                let mut before = [b'.'; 64];
+                let mut after = before;
+                before[8] = b'P';
+                after[8] = b'.';
+                after[24] = b'P';
+                let mut confidence = [0.0f32; 64];
+                confidence[24] = 0.97;
+                let movements = history.compare_boards(&before, &after, &confidence, 4);
+                assert_eq!(movements.len(), 1);
+                assert_eq!(movements[0].from_square, 8);
+                assert_eq!(movements[0].to_square, 24);
+                assert!(movements[0].corroborated);
+                assert_eq!(history.latest(), movements.first());
+            }
+
+            #[test]
+            fn movement_history_rejects_low_confidence_as_uncorroborated() {
+                let mut history = VCacheMovementHistory::default();
+                let mut before = [b'.'; 64];
+                let mut after = before;
+                before[1] = b'N';
+                after[1] = b'.';
+                after[18] = b'N';
+                let mut confidence = [0.0f32; 64];
+                confidence[18] = 0.55;
+                let movements = history.compare_boards(&before, &after, &confidence, 7);
+                assert_eq!(movements.len(), 1);
+                assert!(!movements[0].corroborated);
+                assert_eq!(history.corroborated_pairs, 0);
             }
 
             #[test]
