@@ -19,8 +19,6 @@
 
 ## v5.0
 
-This release records the **134 commits made after the v4.9 release-note baseline**. The v4.9 section below is retained as it was at that baseline; work completed afterward is documented here rather than folded into v4.9.
-
 ### New
 
 - **Rust Core diagnostics and Rust Logs viewer:** added a bounded native diagnostic event buffer and a dedicated Rust Logs viewer accessible from the main screen beside Debugging. Events cover accepted and rejected vision frames, Force Sync requests, DuckIdler transitions, Stockfish configuration and search state, best-move output, and native errors.
