@@ -10314,7 +10314,7 @@ fn record_native_engine_failure(state: &mut NativeEngineRecoveryState, now_elaps
     (state.failure_count, state.retry_at_ms)
 }
 
-fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,requested_hash_mb:i32)->(String,bool,String,i32) {
+fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,_requested_hash_mb:i32)->(String,bool,String,i32) {
     let mode=if configured_mode=="full" {"full"} else {"lite"};
     let uses_history=thinking_level=="ultra";
     let label=match thinking_level {
@@ -10335,7 +10335,8 @@ mod engine_selection_policy_tests {
             ("full".to_owned(),true,"Ultra".to_owned(),1_024));
         assert_eq!(native_engine_selection_policy("unexpected","maximum",1024),
             ("lite".to_owned(),false,"Maximum".to_owned(),878));
-        assert_eq!(native_engine_selection_policy("lite","maximum",512).3,512);
+        assert_eq!(native_engine_selection_policy("lite","maximum",512).3,878);
+        assert_eq!(native_engine_selection_policy("full","ultra",512).3,1_024);
         assert_eq!(native_engine_selection_policy("lite","balanced",512).3,-1);
     }
 }
