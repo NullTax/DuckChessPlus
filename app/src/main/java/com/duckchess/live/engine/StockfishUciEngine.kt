@@ -99,23 +99,14 @@ class StockfishUciEngine(private val context: Context) {
 
     private val wasmEngine by lazy { WebViewStockfishEngine(context) }
     private val fallback = FallbackTacticalEngine()
-    private val generation = AtomicLong(0L)
-    @Volatile private var nativeRequestCoordination = false
 
-    private fun isCurrentRequest(requestGeneration: Long): Boolean {
-        if (requestGeneration != generation.get()) return false
-        if (!nativeRequestCoordination) return true
-        return RustChessCore.isCurrentEngineRequest(nativeRecoverySessionId, requestGeneration) ?: true
-    }
+    /** Rust is the sole authority for engine request generations and staleness. */
+    private fun isCurrentRequest(requestGeneration: Long): Boolean =
+        RustChessCore.isCurrentEngineRequest(nativeRecoverySessionId, requestGeneration) == true
 
     private fun invalidateCurrentRequest() {
-        generation.incrementAndGet()
-        nativeRequestCoordination = true
-        val nativeGeneration = RustChessCore.invalidateEngineRequest(nativeRecoverySessionId)
-        if (nativeGeneration != null) {
-            generation.set(nativeGeneration)
-        } else {
-            nativeRequestCoordination = false
+        if (RustChessCore.invalidateEngineRequest(nativeRecoverySessionId) == null) {
+            activeBackendStatus = "Rust engine request coordinator unavailable"
         }
     }
 
@@ -361,12 +352,18 @@ class StockfishUciEngine(private val context: Context) {
         positionCommand: String? = null
     ) {
         synchronized(nativeRecoveryLock) {
-            val fallbackGeneration = generation.incrementAndGet()
-            nativeRequestCoordination = true
-            val nativeGeneration = RustChessCore.beginEngineRequest(nativeRecoverySessionId, pos.toFen(), fallbackGeneration)
-            val reqGen = nativeGeneration ?: fallbackGeneration
-            if (nativeGeneration != null) generation.set(nativeGeneration)
-            else nativeRequestCoordination = false
+            val reqGen = RustChessCore.beginEngineRequest(nativeRecoverySessionId, pos.toFen(), 0L)
+            if (reqGen == null) {
+                activeBackendStatus = "Rust engine request coordinator unavailable"
+                Log.e("DuckChessEngine", "analysis_request_rejected reason=rust_generation_unavailable")
+                val rejected = AnalysisSnapshot(pos.toFen(), null, null, null, 0, emptyList())
+                try {
+                    onResult(rejected)
+                } catch (callbackError: Exception) {
+                    Log.e("DuckChessEngine", "analysis_rejection_callback_failed", callbackError)
+                }
+                return
+            }
             val submittedAtElapsedMs = SystemClock.elapsedRealtime()
             val request = PendingAnalysisRequest(
                 pos, movetimeMs, multipv, elo, continuous, onUpdate, onResult,
@@ -434,7 +431,7 @@ class StockfishUciEngine(private val context: Context) {
         movetimeMs: Int,
         multipv: Int,
         elo: Int?,
-        reqGen: Long = generation.get(),
+        reqGen: Long,
         continuous: Boolean = false,
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         hashMbOverride: Int? = null,
@@ -687,7 +684,7 @@ class StockfishUciEngine(private val context: Context) {
                 .put("retry_delay_ms", delayMs)
                 .put("native_engine", activeNativeEngineName)
                 .put("thinking_level", SettingsStore.get(context).settings.thinkingLevel)
-                .put("generation", generation.get())
+                .put("generation", latestAsyncRequest?.generation ?: 0L)
         )
         if (error == null) Log.w("DuckChessEngine", "$reason; retry in ${delayMs}ms")
         else Log.e("DuckChessEngine", "$reason; retry in ${delayMs}ms", error)
