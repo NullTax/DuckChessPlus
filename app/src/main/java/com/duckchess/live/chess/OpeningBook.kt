@@ -35,30 +35,28 @@ object OpeningBook {
             .toMap()
     }
 
-    fun preferredOpeningMoves(pos: ChessPosition, openingKey: String): List<String> {
-        if (openingKey.isEmpty() || pos.fullmoveNumber > 16) return emptyList()
-        return RustChessCore.openingPreference(pos.toFen(), openingKey, false)
-            ?.move?.let(::listOf).orEmpty()
-    }
+    fun preferredOpeningMoves(pos: ChessPosition, openingKey: String): List<String> =
+        RustChessCore.openingPreference(
+            pos.toFen(), openingKey, "candidate", false
+        )?.move?.let(::listOf).orEmpty()
 
     fun applyOpeningPreference(
         pos: ChessPosition,
         suggestions: List<MoveSuggestion>,
         openingKey: String
     ): List<MoveSuggestion> {
-        if (openingKey.isEmpty()) return suggestions
         val preference = RustChessCore.openingPreference(
-            pos.toFen(), openingKey, suggestions.isNotEmpty()
+            pos.toFen(), openingKey, "apply", suggestions.isNotEmpty()
         ) ?: return suggestions
 
         val guidedMove = preference.move
         if (guidedMove != null) {
-            val move = pos.parseUciMove(guidedMove) ?: return suggestions
+            val san = preference.san ?: return suggestions
             val existing = suggestions.firstOrNull { it.move == guidedMove }
             return listOf(
                 MoveSuggestion(
                     move = guidedMove,
-                    san = existing?.san ?: pos.toSan(move),
+                    san = san,
                     category = if (preference.brilliant) MoveCategory.BRILLIANT else MoveCategory.BEST,
                     evaluation = existing?.evaluation ?: suggestions.firstOrNull()?.evaluation,
                     depth = existing?.depth ?: 0,
