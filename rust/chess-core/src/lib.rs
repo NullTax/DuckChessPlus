@@ -259,6 +259,7 @@ pub(super) struct NativeUciInfoAccumulator {
     position: crate::live::position::Position,
     pub(super) lines: BTreeMap<usize, serde_json::Value>,
     pub(super) mate_zero: bool,
+    max_suggestions: usize,
     last_published_at: Option<std::time::Instant>,
 }
 
@@ -291,9 +292,9 @@ impl NativeUciInfoAccumulator {
     }
 
     pub(super) fn ingest(&mut self, line: &str) -> bool {
-        self.mate_zero |= super::uci_line_reports_mate_zero(line);
+        self.mate_zero |= uci_line_reports_mate_zero(line);
         if !line.contains(" pv ") { return false; }
-        let Some(encoded) = super::parse_uci_info_json(&self.fen, line) else { return false; };
+        let Some(encoded) = parse_uci_info_json(&self.fen, line) else { return false; };
         let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&encoded) else { return false; };
         let Some(rank) = value.get("rank").and_then(serde_json::Value::as_u64).map(|v| v as usize) else {
             return false;
@@ -915,13 +916,13 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeGetResourceProfile(
-    mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jintArray {
     if handle <= 0 { return std::ptr::null_mut(); }
     let entry = processes().lock().ok().and_then(|map| map.get(&(handle as u64)).cloned());
     let Some(entry) = entry else { return std::ptr::null_mut(); };
     let values = {
-        let Ok(process) = entry.lock() else { return std::ptr::null_mut(); };
+        let Ok(mut process) = entry.lock() else { return std::ptr::null_mut(); };
         if process.closing.load(Ordering::Acquire) ||
             !matches!(process.child.try_wait(), Ok(None)) {
             return std::ptr::null_mut();
@@ -1347,7 +1348,7 @@ mod uci_info_parser_tests {
 
 #[cfg(test)]
 mod native_uci_info_accumulator_tests {
-    use super::native_stockfish::NativeUciInfoAccumulator;
+    use super::NativeUciInfoAccumulator;
     use std::time::{Duration, Instant};
 
     const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -14273,7 +14274,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRecordE
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeGetEngineRecoveryState(
-    mut env: JNIEnv<'_>, _class: JClass, session_id: jlong,
+    env: JNIEnv<'_>, _class: JClass, session_id: jlong,
 ) -> jlongArray {
     if session_id <= 0 { return std::ptr::null_mut(); }
     let (failure_count, retry_at_ms) = {
@@ -16351,6 +16352,181 @@ fn keep_single_alien_arrow(position:&crate::live::position::Position,has_suggest
         position.board.iter().filter(|piece|**piece!=b'.').count()>=24
 }
 
+fn opening_catalogue_lines(white:bool,key:&str)->Option<&'static str> {
+    match (white,key) {
+        (true, "italian") => Some("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 g8f6 e1g1\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d3 f8c5 c2c3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5\ne2e4 e7e5 g1f3 d7d6 f1c4 f8e7 d2d4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8e7 d2d4"),
+        (true, "ruy_lopez") => Some("e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1\ne2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 d7d6 c2c3\ne2e4 e7e5 g1f3 b8c6 f1b5 g8f6 e1g1 f6e4 d2d4\ne2e4 e7e5 g1f3 b8c6 f1b5 d7d6 d2d4\ne2e4 e7e5 g1f3 b8c6 f1b5 f8c5 c2c3"),
+        (true, "queens_gambit") => Some("d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3\nd2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c4d5 e6d5 c1g5\nd2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3\nd2d4 d7d5 c2c4 c7c6 b1c3 g8f6 g1f3\nd2d4 d7d5 c2c4 d5c4 g1f3 g8f6 e2e3\nd2d4 d7d5 c2c4 d5c4 e2e3 g8f6 f1c4\nd2d4 g8f6 c2c4 e7e6 b1c3\nd2d4 g8f6 c2c4 g7g6 b1c3"),
+        (true, "london") => Some("d2d4 d7d5 c1f4 g8f6 e2e3 e7e6 g1f3 f8d6 f4g3\nd2d4 d7d5 c1f4 c7c5 e2e3 b8c6 c2c3\nd2d4 d7d5 c1f4 c7c5 c2c3 b8c6 e2e3\nd2d4 g8f6 c1f4 g7g6 e2e3 f8g7 g1f3\nd2d4 g8f6 c1f4 e7e6 e2e3 d7d5 g1f3\nd2d4 g8f6 c1f4 d7d5 e2e3"),
+        (true, "english") => Some("c2c4 e7e5 b1c3 g8f6 g2g3 f8b4 f1g2\nc2c4 e7e5 b1c3 b8c6 g2g3 g7g6 f1g2\nc2c4 c7c5 b1c3 b8c6 g2g3 g7g6 f1g2\nc2c4 g8f6 b1c3 e7e6 g1f3\nc2c4 e7e6 b1c3 d7d5 d2d4"),
+        (true, "vienna") => Some("e2e4 e7e5 b1c3 g8f6 f1c4 f6e4 d1h5\ne2e4 e7e5 b1c3 g8f6 f2f4 d7d5 f4e5\ne2e4 e7e5 b1c3 b8c6 f1c4 f8c5 d1g4\ne2e4 e7e5 b1c3 f8c5 f1c4 g8f6 d2d3"),
+        (true, "scotch") => Some("e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 f8c5 c1e3\ne2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 f8c5 d4c6\ne2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6"),
+        (true, "kings_gambit") => Some("e2e4 e7e5 f2f4 e5f4 g1f3 g7g5\ne2e4 e7e5 f2f4 e5f4 f1c4 g8f6"),
+        (true, "evans_gambit") => Some("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4 c5b4\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4 c5b6 d2d4"),
+        (true, "four_knights") => Some("e2e4 e7e5 g1f3 b8c6 b1c3 g8f6 f1b5 f8b4\ne2e4 e7e5 g1f3 b8c6 b1c3 g8f6 d2d4 e5d4"),
+        (true, "ponziani") => Some("e2e4 e7e5 g1f3 b8c6 c2c3 g8f6\ne2e4 e7e5 g1f3 b8c6 c2c3 f8c5"),
+        (true, "alapin") => Some("e2e4 c7c5 c2c3 g8f6 e4e5 f6d5\ne2e4 c7c5 c2c3 d7d5 e4d5 d8d5"),
+        (true, "smith_morra") => Some("e2e4 c7c5 d2d4 c5d4 c2c3 d4c3 b1c3 b8c6\ne2e4 c7c5 d2d4 c5d4 c2c3 d4c3 b1c3 d7d6"),
+        (true, "grand_prix") => Some("e2e4 c7c5 b1c3 d7d6 f2f4 g8f6\ne2e4 c7c5 b1c3 b8c6 f2f4 g7g6"),
+        (true, "catalan") => Some("d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 f8e7\nd2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 d5c4"),
+        (true, "jobava_london") => Some("d2d4 g8f6 b1c3 d7d5 c1f4 c7c6\nd2d4 g8f6 b1c3 e7e6 c1f4 d7d5"),
+        (true, "trompowsky") => Some("d2d4 g8f6 c1g5 d7d5 e2e3 c7c5\nd2d4 g8f6 c1g5 f6e4 g5h4 d7d5"),
+        (true, "reti") => Some("g1f3 d7d5 c2c4 d5d4 b2b4 g8f6\ng1f3 d7d5 c2c4 e7e6 g2g3 g8f6"),
+        (true, "kia") => Some("g1f3 d7d5 g2g3 g8f6 f1g2 e7e6\ng1f3 g8f6 g2g3 g7g6 f1g2 f8g7"),
+        (true, "nimzo_larsen") => Some("b2b3 d7d5 c1b2 g8f6 g1f3 e7e6\nb2b3 e7e5 c1b2 b8c6 g1f3 f8d6"),
+        (true, "colle_system") => Some("d2d4 d7d5 g1f3 g8f6 e2e3 e7e6 f1d3 c7c5 c2c3 b8c6 b1d2\nd2d4 g8f6 g1f3 d7d5 e2e3 c7c5 c2c3 b8c6 f1d3\nd2d4 d7d5 g1f3 c7c5 e2e3 b8c6 c2c3 g8f6 f1d3"),
+        (true, "alien_gambit") => Some("e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 e7e6 f1c4 c6c5 f3e5 f7g8 e1g1 b8c6 e5g6 c5d4 f1e1 f8d6 e1e6 c8e6 c4e6 g8h7 d1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 e7e6 f1c4 f8d6 e1g1 h8e8 f3e5 f7g8 f1e1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 e7e6 f1c4 b8d7 e1g1 f8d6 f1e1 h8e8 f3e5 f7g8 c1f4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8g4 f3e5 f7g8 e5g4 f6g4 d1g4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8g4 f3e5 f7e8 e5g4 f6g4 d1g4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8g4 f3e5 f7e6 f1c4 f6d5 d1g4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 e7e6 g2g4 f5e4 c4e6 g8h7 g4g5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 e7e6 g2g4 f5h7 c4e6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 g8h7 d1d3 d8c8 c4f7\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7g8 f1c4 f6d5 e1g1 e7e6 d1h5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7e8 f1c4 e7e6 g2g4 f5h7 c4e6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8f5 f3e5 f7e6 f1c4 f6d5 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 b8d7 f1d3 e7e6 e1g1 f8d6 f1e1 h8f8 f3e5 f7g8 c2c4 d6e5 d4e5 f6d5 d1h5 d8e8 c1h6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 b8d7 f1d3 e7e6 e1g1 f8d6 f1e1 h8e8 f3e5 f7g8 c2c4 d6e5 d4e5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f7g8 f1c4 e7e6 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f7g8 f1c4 f6d5 f3e5\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f7e8 f3e5 b8d7 f1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 g7g6 f3e5 f7g7 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 d8d5 f3e5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c6c5 f1c4 e7e6 f3e5 f7g8 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 c8e6 f3e5 f7g8 f1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c8f5 g5f7 e8f7 g1f3 b8d7 f1c4 e7e6 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c8g4 g5f7 g4d1 f7d8 e8d8 e1d1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c8g4 g5f7 e8f7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 e7e6 g5f7 e8f7 g1f3 f8d6 f1d3 h8e8 f3e5 f7g8 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 b8d7 g5f7 e8f7 g1f3 e7e6 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 g7g6 g5f7 e8f7 f1c4 f7g7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 c6c5 g5f7 e8f7 f1c4 e7e6 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 d8d5 g5f7 d5f7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 d8a5 c1d2 a5d5 g5f7 d5f7 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 d8a5 c1d2 h7h6 g5f7 e8f7 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 h7h6 g5f7 e8f7 g1f3 b8d7 f1c4 e7e6 e1g1\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 g8f6 g5f7 e8f7 g1f3 e7e6 f3e5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 e7e6 g5f7 e8f7 g1f3 g8f6 f3e5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 b8d7 g5f7 e8f7 f1c4 e7e6 g1f3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g5 f5g6 g5f7 g6f7 g1f3 g8f6 f1d3\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 g8f6 g5f7 e8f7 g1f3 e7e6 f1c4\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 h7h6 g5e6 f7e6 d1h5 g7g6 h5g6\ne2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 e7e6 g5f7 e8f7 g1f3 g8f6 f3g5 f7g8 f1c4\ne2e4 c7c6 d2d4 d7d5 b1d2 d5e4 d2e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3\ne2e4 e7e6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3 f8d6 f1d3\ne2e4 e7e6 d2d4 d7d5 b1c3 d5e4 c3e4 b8d7 e4g5 g8f6 g5f7 e8f7 g1f3\ne2e4 e7e6 d2d4 d7d5 b1c3 g8f6 e4e5 f6d7 g1f3 c7c5 f3g5 h7h6 g5f7 e8f7 f1d3\ne2e4 e7e6 d2d4 d7d5 b1c3 f8b4 g1f3 d5e4 f3g5 g8f6 g5f7 e8f7 f1c4\ne2e4 e7e6 d2d4 d7d5 b1c3 f8b4 g1f3 g8f6 f3g5 h7h6 g5f7 e8f7 f1d3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 f6d5 g5f7 e8f7 d1f3 f7e6 b1c3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 c6a5 g5f7 e8f7 c4b3\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 f8c5 g5f7 c5f2 e1f2 f6e4 f2g1\ne2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 h7h6 g5f7 d8e7 f7h8\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 g8f6 f3g5 e8g8 g5f7 f8f7 c4f7 g8f7\ne2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 d7d6 f3g5 g8h6 g5f7 h6f7 c4f7 e8f7\ne2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f7 e8f7 f1c4 c8e6 c4e6 f7e6 d2d4\ne2e4 e7e5 g1f3 g8f6 f3e5 b8c6 e5f7 e8f7 f1c4\ne2e4 e7e5 g1f3 g8f6 f3e5 f6e4 e5f7 d8e7 f7h8\ne2e4 e7e5 g1f3 d7d6 d2d4 e5d4 f3g5 g8f6 g5f7 e8f7 f1c4\ne2e4 e7e5 g1f3 d7d6 d2d4 g8f6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3g5 h7h6 g5f7 e8f7 f1c4 e7e6 e1g1\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3g5 g8f6 g5f7 e8f7 f1c4 e7e6 e1g1\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3g5 e7e6 g5f7 e8f7 f1d3\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3g5 g8f6 g5f7 e8f7 f1c4 e7e6 e1g1\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3g5 h7h6 g5f7 e8f7 f1d3\ne2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3g5 g8f6 g5f7 e8f7 f1d3\ne2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c7c6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 d7d5 e4d5 d8d5 b1c3 d5d8 d2d4 g8f6 g1f3 c7c6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 d7d5 e4d5 g8f6 b1c3 f6d5 g1f3 c8f5 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 g7g6 d2d4 f8g7 g1f3 d7d6 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 g8f6 b1c3 d7d5 e4d5 f6d5 g1f3 c8f5 f3g5 h7h6 g5f7 e8f7 f1c4\ne2e4 b8c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7 g1f3"),
+        (true, "bongcloud") => Some("e2e4 e7e5 e1e2\ne2e4 c7c5 e1e2\ne2e4 e7e6 e1e2\ne2e4 c7c6 e1e2\ne2e4 d7d5 e1e2\ne2e4 g8f6 e1e2\ne2e4 b8c6 e1e2\ne2e4 g7g6 e1e2\ne2e4 d7d6 e1e2\ne2e4 e7e5 e1e2 b8c6 e2e3 g8f6 d2d3\ne2e4 e7e5 e1e2 g8f6 e2e3 b8c6 d2d3\ne2e4 e7e5 e1e2 d7d5 e4d5 d8d5 e2e1"),
+        (true, "dog_gambit") => Some("c2c3 e7e5 b1a3\nc2c3 d7d5 b1a3\nc2c3 c7c5 b1a3\nc2c3 e7e6 b1a3\nc2c3 c7c6 b1a3\nc2c3 g8f6 b1a3\nc2c3 g7g6 b1a3\nc2c3 d7d6 b1a3\nc2c3 b8c6 b1a3\nc2c3 e7e5 b1a3 d7d5 a3c2 g8f6 d2d4\nc2c3 e7e5 b1a3 g8f6 a3c2 b8c6 d2d4\nc2c3 e7e5 b1a3 b8c6 a3c2 g8f6 d2d4\nc2c3 d7d5 b1a3 e7e5 a3c2 g8f6 d2d4\nc2c3 d7d5 b1a3 g8f6 a3c2 c7c5 d2d4\nc2c3 c7c5 b1a3 b8c6 a3c2 g8f6 d2d4\nc2c3 g8f6 b1a3 d7d5 a3c2 c7c5 d2d4\nc2c3 g8f6 b1a3 e7e5 a3c2 b8c6 d2d4"),
+        (false, "sicilian") => Some("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6\ne2e4 c7c5 b1c3 b8c6 g2g3 g7g6"),
+        (false, "french") => Some("e2e4 e7e6 d2d4 d7d5 b1c3 g8f6\ne2e4 e7e6 d2d4 d7d5 e4e5 c7c5\ne2e4 e7e6 d2d4 d7d5 e4d5 e6d5"),
+        (false, "caro_kann") => Some("e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5\ne2e4 c7c6 d2d4 d7d5 e4e5 c8f5\ne2e4 c7c6 d2d4 d7d5 e4d5 c6d5"),
+        (false, "kings_indian") => Some("d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8\nc2c4 g8f6 b1c3 g7g6 d2d4 f8g7"),
+        (false, "queens_gambit_declined") => Some("d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8\nd2d4 d7d5 g1f3 g8f6 c2c4 e7e6"),
+        (false, "scandinavian") => Some("e2e4 d7d5 e4d5 d8d5 b1c3 d5a5\ne2e4 d7d5 e4d5 g8f6"),
+        (false, "pirc") => Some("e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7"),
+        (false, "sicilian_najdorf") => Some("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 e7e5"),
+        (false, "sicilian_dragon") => Some("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 c1e3 f8g7\ne2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 f1e2 f8g7"),
+        (false, "accelerated_dragon") => Some("e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g7g6 b1c3 f8g7\ne2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g7g6 c2c4 f8g7"),
+        (false, "petrov") => Some("e2e4 e7e5 g1f3 g8f6 f3e5 d7d6\ne2e4 e7e5 g1f3 g8f6 f3e5 d8e7"),
+        (false, "philidor") => Some("e2e4 e7e5 g1f3 d7d6 d2d4 e5d4\ne2e4 e7e5 g1f3 d7d6 f1c4 c7c6"),
+        (false, "stafford") => Some("e2e4 e7e5 g1f3 g8f6 f3e5 b8c6 e5c6 d7c6\ne2e4 e7e5 g1f3 g8f6 f3e5 b8c6 d2d4 d7d6"),
+        (false, "alekhine") => Some("e2e4 g8f6 e4e5 f6d5 d2d4 d7d6\ne2e4 g8f6 e4e5 f6d5 g1f3 d7d6"),
+        (false, "modern") => Some("e2e4 g7g6 d2d4 f8g7 b1c3 d7d6\ne2e4 g7g6 d2d4 f8g7 g1f3 d7d6"),
+        (false, "slav") => Some("d2d4 d7d5 c2c4 c7c6 g1f3 g8f6\nd2d4 d7d5 c2c4 c7c6 b1c3 g8f6"),
+        (false, "queens_gambit_accepted") => Some("d2d4 d7d5 c2c4 d5c4 e2e3 g8f6\nd2d4 d7d5 c2c4 d5c4 g1f3 g8f6"),
+        (false, "nimzo_indian") => Some("d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8\nd2d4 g8f6 c2c4 e7e6 b1c3 f8b4 a2a3 b4c3"),
+        (false, "grunfeld") => Some("d2d4 g8f6 c2c4 g7g6 b1c3 d7d5 c4d5 f6d5\nd2d4 g8f6 c2c4 g7g6 b1c3 d7d5 e2e4 d5e4"),
+        (false, "dutch") => Some("d2d4 f7f5 c2c4 g8f6 b1c3 e7e6\nd2d4 f7f5 g1f3 g8f6 g2g3 e7e6"),
+        (false, "budapest") => Some("d2d4 g8f6 c2c4 e7e5 d4e5 f6g4\nd2d4 g8f6 c2c4 e7e5 d4e5 f6e4"),
+        _ => None,
+    }
+}
+
+static OPENING_BOOK_CACHE: OnceLock<Mutex<HashMap<String, HashMap<String, String>>>> = OnceLock::new();
+
+fn preferred_opening_move(fen:&str,lines:&str)->Option<String> {
+    use crate::live::position::Position;
+    if lines.len()>1_000_000 { return None; }
+    let current=Position::parse(fen)?;
+    let target=format!("{} {}",current.placement(),if current.white_to_move {"w"} else {"b"});
+    let cache=OPENING_BOOK_CACHE.get_or_init(||Mutex::new(HashMap::new()));
+    let mut books=cache.lock().ok()?;
+    if !books.contains_key(lines) {
+        let mut book=HashMap::new();
+        for line in lines.lines().take(512) {
+            let mut pos=Position::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")?;
+            for movement in line.split_whitespace().take(128) {
+                let key=format!("{} {}",pos.placement(),if pos.white_to_move {"w"} else {"b"});
+                let Some(next)=pos.apply_uci(movement) else { break; };
+                book.entry(key).or_insert_with(||movement.to_owned());
+                pos=next;
+            }
+        }
+        books.insert(lines.to_owned(),book);
+    }
+    let movement=books.get(lines)?.get(&target)?.clone();
+    current.apply_uci(&movement).map(|_|movement)
+}
+
+
+fn move_quality_tracking_decision(
+    user_move_index:i32,move_count:usize,analysis_matches_position:bool,has_evaluation:bool,
+    board_changed:bool,duckfusion_correction:bool,status:&str,pending_after_matches:bool,
+    submitted_generation_matches:bool
+)->(bool,bool) {
+    let user_made_move=user_move_index>=0;
+    let should_start=user_made_move && move_count==1 && user_move_index==0 &&
+        analysis_matches_position && has_evaluation;
+    let preserve_pending=!user_made_move && !duckfusion_correction && board_changed &&
+        status=="ACCEPTED_MOVE" && move_count==1 && pending_after_matches &&
+        submitted_generation_matches;
+    (should_start,preserve_pending)
+}
+
+
+fn accepted_position_status(white_to_move:bool,player_is_white:bool,thinking_level:&str)->String {
+    let player_turn=white_to_move==player_is_white;
+    let live=thinking_level=="maximum" || thinking_level=="ultra";
+    if !player_turn {
+        if live {"Opponent's turn · Live search".to_owned()} else {"Opponent's turn · Monitoring".to_owned()}
+    } else if live {"Live search".to_owned()} else {"Analyzing".to_owned()}
+}
+
+
+fn classify_user_move_ownership(previous_fen:&str,moves:&str,player_side:&str,orientation:&str,duckfusion_correction:bool)->Option<(bool,i32)> {
+    if moves.len()>2048 || !moves.is_ascii() {return None;}
+    let previous=crate::live::position::Position::parse(previous_fen)?;
+    let player_is_white=match player_side {
+        "white"=>true,
+        "black"=>false,
+        _=>orientation!="black"
+    };
+    let mut mover_is_white=previous.white_to_move;
+    let mut user_move_index=-1;
+    if !duckfusion_correction {
+        for (index,move_uci) in moves.split_whitespace().enumerate().take(128) {
+            if move_uci.len()!=4 && move_uci.len()!=5 {return None;}
+            if user_move_index<0 && mover_is_white==player_is_white {
+                user_move_index=index as i32;
+            }
+            mover_is_white=!mover_is_white;
+        }
+    }
+    Some((player_is_white,user_move_index))
+}
+
+
+fn is_valid_chess_position(board:&str,white_to_move:bool)->bool {
+    if board.len()!=64 || !board.is_ascii() {return false;}
+    let mut cells=[b'.';64];cells.copy_from_slice(board.as_bytes());
+    if cells.iter().filter(|p|**p==b'K').count()!=1 || cells.iter().filter(|p|**p==b'k').count()!=1 {return false;}
+    if cells[..8].iter().chain(cells[56..].iter()).any(|p|*p==b'P'||*p==b'p') {return false;}
+    let opponent_king=if white_to_move {b'k'} else {b'K'};
+    let Some(square)=cells.iter().position(|p|*p==opponent_king) else{return false;};
+    crate::attack_map(&cells,white_to_move)&(1u64<<square)==0
+}
+
+
+fn format_fen_from_board(board:&str,white:bool,castling:i32,ep_square:i32,halfmove:i32,fullmove:i32)->Option<String> {
+    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p|b".PNBRQKpnbrqk".contains(&p)) {return None;}
+    let mut cells=[b'.';64];
+    cells.copy_from_slice(board.as_bytes());
+    let position=crate::live::position::Position {
+        board:cells,
+        white_to_move:white,
+        castling:castling&15,
+        ep_square:if (0..64).contains(&ep_square) {ep_square} else {-1},
+        halfmove:halfmove.clamp(0,1000),
+        fullmove:fullmove.clamp(1,10000)
+    };
+    Some(position.fen())
+}
+
+fn position_key_from_board(board:&str,white:bool)->Option<String> {
+    if board.len()!=64 || !board.is_ascii() || !board.bytes().all(|p| b".PNBRQKpnbrqk".contains(&p)) { return None; }
+    let bytes=board.as_bytes();
+    let mut placement=String::new();
+    for rank in (0..8).rev() {
+        if rank!=7 { placement.push('/'); }
+        let mut empty=0usize;
+        for file in 0..8 {
+            let piece=bytes[rank*8+file];
+            if piece==b'.' { empty+=1; }
+            else {
+                if empty>0 { placement.push(char::from(b'0'+empty as u8)); empty=0; }
+                placement.push(piece as char);
+            }
+        }
+        if empty>0 { placement.push(char::from(b'0'+empty as u8)); }
+    }
+    placement.push(' ');
+    placement.push(if white {'w'} else {'b'});
+    Some(placement)
+}
+
+
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFallbackTacticalSearch(
     mut env:JNIEnv<'_>,_class:JClass,fen:JString,movetime_ms:jint,multipv:jint
@@ -16381,6 +16557,70 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpening
 ) -> jstring {
     env.new_string(opening_display_entries_json(white == JNI_TRUE))
         .map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+fn opening_display_entries_json(white: bool) -> String {
+    let entries: &[(&str, &str)] = if white {
+        &[
+            ("None (Default)", ""),
+            ("Italian Game (1.e4 e5 2.Nf3 Nc6 3.Bc4)", "italian"),
+            ("Ruy Lopez (1.e4 e5 2.Nf3 Nc6 3.Bb5)", "ruy_lopez"),
+            ("Queen's Gambit (1.d4 d5 2.c4)", "queens_gambit"),
+            ("London System (1.d4 ... 2.Bf4 3.e3)", "london"),
+            ("English Opening (1.c4)", "english"),
+            ("Vienna Game (1.e4 e5 2.Nc3)", "vienna"),
+            ("Scotch Game (1.e4 e5 2.Nf3 Nc6 3.d4)", "scotch"),
+            ("King's Gambit (1.e4 e5 2.f4)", "kings_gambit"),
+            ("Evans Gambit (1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.b4)", "evans_gambit"),
+            ("Four Knights — Four Knights (1.e4 e5 2.Nf3 Nc6 3.Nc3 Nf6)", "four_knights"),
+            ("Ponziani Opening (1.e4 e5 2.Nf3 Nc6 3.c3)", "ponziani"),
+            ("Sicilian Alapin (1.e4 c5 2.c3)", "alapin"),
+            ("Smith-Morra Gambit (1.e4 c5 2.d4 cxd4 3.c3)", "smith_morra"),
+            ("Grand Prix Attack (1.e4 c5 2.Nc3 ... 3.f4)", "grand_prix"),
+            ("Catalan Opening (1.d4 Nf6 2.c4 e6 3.g3)", "catalan"),
+            ("Jobava London (1.d4 ... 2.Nc3 3.Bf4)", "jobava_london"),
+            ("Trompowsky Attack (1.d4 Nf6 2.Bg5)", "trompowsky"),
+            ("Réti Opening (1.Nf3 d5 2.c4)", "reti"),
+            ("King's Indian Attack (1.Nf3 ... 2.g3 3.Bg2)", "kia"),
+            ("Nimzo-Larsen Attack (1.b3)", "nimzo_larsen"),
+            ("Colle System (1.d4 d5 2.Nf3 Nf6 3.e3)", "colle_system"),
+            ("Alien Gambit — Forced Knight Sacrifice (Ng5 → Nxf7!!)", "alien_gambit"),
+            ("Bongcloud — Troll (1.e4 ... 2.Ke2)", "bongcloud"),
+            ("Dog Gambit — Troll (1.c3 ... 2.Na3 3.Nc2)", "dog_gambit")
+        ]
+    } else {
+        &[
+            ("None (Default)", ""),
+            ("Sicilian Defense (1.e4 c5)", "sicilian"),
+            ("French Defense (1.e4 e6 2...d5)", "french"),
+            ("Caro-Kann Defense (1.e4 c6 2...d5)", "caro_kann"),
+            ("King's Indian Defense (1...Nf6 2...g6 3...Bg7)", "kings_indian"),
+            ("Queen's Gambit Declined (1.d4 d5 2...e6)", "queens_gambit_declined"),
+            ("Scandinavian Defense (1.e4 d5)", "scandinavian"),
+            ("Pirc Defense (1...d6 2...Nf6 3...g6)", "pirc"),
+            ("Sicilian Najdorf (1.e4 c5 ... 5...a6)", "sicilian_najdorf"),
+            ("Sicilian Dragon — Dragon (1.e4 c5 ... 5...g6)", "sicilian_dragon"),
+            ("Accelerated Dragon — Accelerated Dragon (1.e4 c5 2.Nf3 Nc6 3.d4 cxd4 4.Nxd4 g6)", "accelerated_dragon"),
+            ("Petrov — Petrov Defense (1.e4 e5 2.Nf3 Nf6)", "petrov"),
+            ("Philidor Defense (1.e4 e5 2.Nf3 d6)", "philidor"),
+            ("Stafford Gambit (1.e4 e5 2.Nf3 Nf6 3.Nxe5 Nc6)", "stafford"),
+            ("Alekhine Defense (1.e4 Nf6)", "alekhine"),
+            ("Modern Defense (1.e4 g6 2.d4 Bg7)", "modern"),
+            ("Slav Defense (1.d4 d5 2.c4 c6)", "slav"),
+            ("Queen's Gambit Accepted (1.d4 d5 2.c4 dxc4)", "queens_gambit_accepted"),
+            ("Nimzo-Indian Defense (1.d4 Nf6 2.c4 e6 3.Nc3 Bb4)", "nimzo_indian"),
+            ("Grünfeld Defense (1.d4 Nf6 2.c4 g6 3.Nc3 d5)", "grunfeld"),
+            ("Dutch Defense — Dutch Defense (1.d4 f5)", "dutch"),
+            ("Budapest Gambit (1.d4 Nf6 2.c4 e5)", "budapest")
+        ]
+    };
+    serde_json::Value::Array(entries.iter().map(|(label, key)| {
+        serde_json::json!({
+            "label": label,
+            "key": key,
+            "warning": matches!(*key, "alien_gambit" | "bongcloud" | "dog_gambit")
+        })
+    }).collect()).to_string()
 }
 
 fn opening_preference_payload(
@@ -18663,7 +18903,7 @@ mod tests {
     #[test]
     fn native_engine_recovery_backoff_is_bounded_and_session_state_is_independent() {
         let mut first = NativeEngineRecoveryState::default();
-        let mut second = NativeEngineRecoveryState::default();
+        let second = NativeEngineRecoveryState::default();
         assert_eq!(record_native_engine_failure(&mut first, 10_000), (1, 11_000));
         assert_eq!(record_native_engine_failure(&mut first, 20_000), (2, 22_000));
         assert_eq!(record_native_engine_failure(&mut first, 30_000), (3, 34_000));
