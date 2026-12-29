@@ -2678,7 +2678,7 @@ pub mod live {
                 format!("position fen {fen}")
             };
             let history_preparation_us = history_prepare_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
-            super::core_log(&format!(
+            crate::core_log(&format!(
                 "engine.schedule level={} history_preparation_us={} session_lock_wait_us={} position_command_bytes={}",
                 level, history_preparation_us, session_lock_wait_us, position_command.len()
             ));
