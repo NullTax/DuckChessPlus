@@ -6738,6 +6738,291 @@ pub mod live {
             }
         }
 
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheConfidenceTrend {
+            samples: u16,
+            early_mean_milli: u16,
+            recent_mean_milli: u16,
+            improving: bool,
+            degrading: bool,
+        }
+
+        impl VCacheConfidenceWindow {
+            fn trend(&self) -> VCacheConfidenceTrend {
+                if self.len < 4 {
+                    return VCacheConfidenceTrend { samples: self.len as u16, ..VCacheConfidenceTrend::default() };
+                }
+                let mut ordered = [0u16; V_CACHE_CONFIDENCE_WINDOW];
+                for (offset, value) in ordered.iter_mut().take(self.len).enumerate() {
+                    let index = (self.cursor + V_CACHE_CONFIDENCE_WINDOW - self.len + offset)
+                        % V_CACHE_CONFIDENCE_WINDOW;
+                    *value = self.values[index];
+                }
+                let half = self.len / 2;
+                let early_sum: u32 = ordered[..half].iter().map(|value| *value as u32).sum();
+                let recent_sum: u32 = ordered[half..self.len].iter().map(|value| *value as u32).sum();
+                let early = (early_sum / half as u32) as u16;
+                let recent_count = self.len - half;
+                let recent = (recent_sum / recent_count as u32) as u16;
+                let delta = recent as i32 - early as i32;
+                VCacheConfidenceTrend {
+                    samples: self.len as u16,
+                    early_mean_milli: early,
+                    recent_mean_milli: recent,
+                    improving: delta >= 80,
+                    degrading: delta <= -80,
+                }
+            }
+
+            fn percentile(&self, percentile: u8) -> f32 {
+                if self.len == 0 { return 0.0; }
+                let mut values = [0u16; V_CACHE_CONFIDENCE_WINDOW];
+                for (offset, value) in values.iter_mut().take(self.len).enumerate() {
+                    let index = (self.cursor + V_CACHE_CONFIDENCE_WINDOW - self.len + offset)
+                        % V_CACHE_CONFIDENCE_WINDOW;
+                    *value = self.values[index];
+                }
+                values[..self.len].sort_unstable();
+                let rank = ((self.len - 1) * percentile.min(100) as usize) / 100;
+                values[rank] as f32 / 1000.0
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheSquareAnomaly {
+            square: u8,
+            piece_oscillations: u16,
+            appearance_oscillations: u16,
+            low_confidence_streak: u16,
+            repeated_uncertain_streak: u16,
+            severity: u8,
+            last_sequence: u64,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheAnomalyDetector {
+            squares: [VCacheSquareAnomaly; 64],
+            total_anomalies: u64,
+            critical_anomalies: u64,
+            recovered_squares: u64,
+        }
+
+        impl Default for VCacheAnomalyDetector {
+            fn default() -> Self {
+                Self {
+                    squares: [VCacheSquareAnomaly::default(); 64],
+                    total_anomalies: 0,
+                    critical_anomalies: 0,
+                    recovered_squares: 0,
+                }
+            }
+        }
+
+        impl VCacheAnomalyDetector {
+            fn observe(&mut self, deltas: &[VCacheSquareDelta; 64], memory: &[VCacheSquareMemory; 64], sequence: u64) {
+                for index in 0..64 {
+                    let delta = deltas[index];
+                    let state = &mut self.squares[index];
+                    state.square = index as u8;
+                    state.last_sequence = sequence;
+                    if delta.piece_changed {
+                        state.piece_oscillations = state.piece_oscillations.saturating_add(1);
+                    }
+                    if delta.appearance_changed {
+                        state.appearance_oscillations = state.appearance_oscillations.saturating_add(1);
+                    }
+                    if delta.uncertain {
+                        state.low_confidence_streak = state.low_confidence_streak.saturating_add(1);
+                        state.repeated_uncertain_streak = state.repeated_uncertain_streak.saturating_add(1);
+                    } else {
+                        if state.repeated_uncertain_streak > 0 {
+                            self.recovered_squares = self.recovered_squares.saturating_add(1);
+                        }
+                        state.low_confidence_streak = 0;
+                        state.repeated_uncertain_streak = 0;
+                    }
+                    let volatility = state.piece_oscillations
+                        .saturating_add(state.appearance_oscillations / 2);
+                    let severity = if state.repeated_uncertain_streak >= 8 || volatility >= 12 {
+                        3
+                    } else if state.repeated_uncertain_streak >= 4 || volatility >= 6 {
+                        2
+                    } else if state.repeated_uncertain_streak >= 2 || volatility >= 3 {
+                        1
+                    } else { 0 };
+                    if severity > state.severity {
+                        self.total_anomalies = self.total_anomalies.saturating_add(1);
+                    }
+                    if severity == 3 && state.severity != 3 {
+                        self.critical_anomalies = self.critical_anomalies.saturating_add(1);
+                    }
+                    state.severity = severity;
+                    if memory[index].observations > 0 && memory[index].confidence_ema >= 0.9 &&
+                        state.repeated_uncertain_streak == 0 {
+                        state.piece_oscillations = state.piece_oscillations.saturating_sub(1);
+                        state.appearance_oscillations = state.appearance_oscillations.saturating_sub(1);
+                    }
+                }
+            }
+
+            fn most_unstable(&self) -> Option<VCacheSquareAnomaly> {
+                self.squares.iter().copied()
+                    .filter(|square| square.severity > 0)
+                    .max_by_key(|square| (square.severity, square.repeated_uncertain_streak,
+                        square.piece_oscillations, square.last_sequence))
+            }
+
+            fn unstable_mask(&self) -> u64 {
+                self.squares.iter().enumerate().fold(0u64, |mask, (index, square)| {
+                    if square.severity > 0 { mask | (1u64 << index) } else { mask }
+                })
+            }
+
+            fn clear(&mut self) {
+                *self = Self::default();
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheConsensusResult {
+            fingerprint: u64,
+            matching_snapshots: u8,
+            total_snapshots: u8,
+            consensus: bool,
+            latest_sequence: u64,
+        }
+
+        impl VCacheTemporalMemory {
+            fn board_consensus(&self, fingerprint: u64, required: usize) -> VCacheConsensusResult {
+                let matches = self.board_history.iter()
+                    .filter(|snapshot| snapshot.fingerprint == fingerprint).count();
+                let total = self.board_history.len();
+                VCacheConsensusResult {
+                    fingerprint,
+                    matching_snapshots: matches.min(255) as u8,
+                    total_snapshots: total.min(255) as u8,
+                    consensus: required > 0 && matches >= required && total >= required,
+                    latest_sequence: self.board_history.last().map(|snapshot| snapshot.sequence).unwrap_or(0),
+                }
+            }
+
+            fn square_stability_mask(&self) -> u64 {
+                self.squares.iter().enumerate().fold(0u64, |mask, (index, square)| {
+                    if square.verified { mask | (1u64 << index) } else { mask }
+                })
+            }
+
+            fn square_uncertainty_mask(&self) -> u64 {
+                self.squares.iter().enumerate().fold(0u64, |mask, (index, square)| {
+                    if square.last_confidence < APR_CONFIDENCE_THRESHOLD ||
+                        square.last_margin < APR_MARGIN_THRESHOLD {
+                        mask | (1u64 << index)
+                    } else { mask }
+                })
+            }
+
+            fn weakest_squares(&self, limit: usize) -> Vec<(usize, f32, f32)> {
+                let mut weakest: Vec<(usize, f32, f32)> = self.squares.iter().enumerate()
+                    .filter(|(_, square)| square.observations > 0)
+                    .map(|(index, square)| (index, square.confidence_ema, square.margin_ema))
+                    .collect();
+                weakest.sort_by(|left, right| {
+                    left.1.total_cmp(&right.1)
+                        .then_with(|| left.2.total_cmp(&right.2))
+                        .then_with(|| left.0.cmp(&right.0))
+                });
+                weakest.truncate(limit.min(64));
+                weakest
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheRetentionRank {
+            reuse_count: u32,
+            recency: u64,
+            confidence_milli: u16,
+            protected: bool,
+        }
+
+        impl VCacheRetentionRank {
+            fn for_entry(entry: &SquareCacheEntry, sequence: u64) -> Self {
+                Self {
+                    reuse_count: entry.hit_count,
+                    recency: entry.last_used_sequence,
+                    confidence_milli: (entry.result.1.clamp(0.0, 1.0) * 1000.0).round() as u16,
+                    protected: entry.result.1 >= 0.97 && entry.result.2 >= 0.45,
+                }
+            }
+
+            fn eviction_tuple(self) -> (bool, u32, u16, u64) {
+                (self.protected, self.reuse_count, self.confidence_milli, self.recency)
+            }
+        }
+
+        impl SquareRecognitionCache {
+            fn ranked_victim(&self, square: Option<usize>, sequence: u64) -> Option<(usize, usize)> {
+                let squares: Vec<usize> = square.map(|index| vec![index]).unwrap_or_else(|| (0..64).collect());
+                squares.into_iter().flat_map(|index| {
+                    self.entries.get(index).into_iter().flat_map(move |bucket| {
+                        bucket.iter().enumerate().map(move |(slot, entry)| {
+                            (index, slot, VCacheRetentionRank::for_entry(entry, sequence).eviction_tuple())
+                        })
+                    })
+                }).min_by_key(|(_, _, rank)| *rank)
+                    .map(|(index, slot, _)| (index, slot))
+            }
+
+            fn remove_ranked_victim(&mut self, square: Option<usize>, sequence: u64) -> bool {
+                let Some((index, slot)) = self.ranked_victim(square, sequence) else { return false; };
+                if let Some(bucket) = self.entries.get_mut(index) {
+                    if slot < bucket.len() {
+                        let removed = bucket.remove(slot);
+                        self.bytes = self.bytes.saturating_sub(removed.pixels.len());
+                        vision_performance().square_cache_evictions.fetch_add(1, Ordering::Relaxed);
+                        vision_performance().square_cache_bytes.store(self.bytes as u64, Ordering::Relaxed);
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheFrameCoherence {
+            changed_squares: u8,
+            uncertain_squares: u8,
+            stable_squares: u8,
+            anomaly_squares: u8,
+            coherence_score: u16,
+            requires_review: bool,
+        }
+
+        impl VCacheFrameCoherence {
+            fn evaluate(
+                summary: VCacheSquareChangeSummary,
+                anomalies: u64,
+                history: &VCacheFrameHistory,
+            ) -> Self {
+                let changed = summary.changed_count().min(64) as u8;
+                let uncertain = summary.uncertain_count().min(64) as u8;
+                let stable = summary.stable_count().min(64) as u8;
+                let anomaly_count = anomalies.count_ones().min(64) as u8;
+                let score = (stable as i32 * 12 - uncertain as i32 * 18 -
+                    changed as i32 * 3 - anomaly_count as i32 * 8 + 512).clamp(0, 1000) as u16;
+                let baseline = history.newest(0).map(|frame| frame.changed_squares).unwrap_or(0);
+                let requires_review = uncertain > 8 || anomaly_count > 8 ||
+                    (changed > baseline.saturating_add(24) && history.len > 2);
+                Self {
+                    changed_squares: changed,
+                    uncertain_squares: uncertain,
+                    stable_squares: stable,
+                    anomaly_squares: anomaly_count,
+                    coherence_score: score,
+                    requires_review,
+                }
+            }
+        }
+
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
         struct VCacheTemporalDiagnostics {
             observations: u64,
@@ -6792,6 +7077,7 @@ pub mod live {
             model_epoch: VCacheModelEpoch,
             square_lineage: VCacheSquareLineage,
             frame_history: VCacheFrameHistory,
+            anomaly_detector: VCacheAnomalyDetector,
             scan_sequence: u64,
             geometry: Option<VisionGeometryKey>,
         }
@@ -6812,6 +7098,7 @@ pub mod live {
                     model_epoch: VCacheModelEpoch::default(),
                     square_lineage: VCacheSquareLineage::default(),
                     frame_history: VCacheFrameHistory::default(),
+                    anomaly_detector: VCacheAnomalyDetector::default(),
                     scan_sequence: 0,
                     geometry: None,
                 }
@@ -7297,6 +7584,13 @@ pub mod live {
             }
             let _change_summary = change_summary;
             workspace.uncertainty_scheduler.update(&temporal_deltas, scan_sequence);
+            workspace.anomaly_detector.observe(
+                &temporal_deltas, &workspace.temporal.squares, scan_sequence
+            );
+            let coherence = VCacheFrameCoherence::evaluate(
+                change_summary, workspace.anomaly_detector.unstable_mask(), &workspace.frame_history
+            );
+            let _coherence = coherence;
             let cache_hits = 64usize.saturating_sub(misses.len()).min(255) as u8;
             let cache_misses = misses.len().min(255) as u8;
             workspace.frame_history.push(VCacheFrameMetrics {
@@ -7745,6 +8039,96 @@ pub mod live {
                 assert_eq!(history.newest(0).map(|frame| frame.sequence), Some(40));
                 assert_eq!(history.full_scan_count(), 4);
                 assert!((history.average_hit_rate() - 0.75).abs() < f32::EPSILON);
+            }
+
+            #[test]
+            fn confidence_trend_detects_recovery_and_degradation() {
+                let mut window = VCacheConfidenceWindow::default();
+                for value in [0.4, 0.45, 0.5, 0.9, 0.95, 0.98] { window.push(value); }
+                let trend = window.trend();
+                assert!(trend.improving);
+                assert!(!trend.degrading);
+                assert!(window.percentile(50) > 0.4);
+                window.clear();
+                for value in [0.95, 0.9, 0.8, 0.5, 0.4, 0.3] { window.push(value); }
+                assert!(window.trend().degrading);
+            }
+
+            #[test]
+            fn anomaly_detector_marks_repeated_uncertain_squares() {
+                let mut detector = VCacheAnomalyDetector::default();
+                let memory = [VCacheSquareMemory::default(); 64];
+                let mut deltas = [VCacheSquareDelta::default(); 64];
+                deltas[22].uncertain = true;
+                for sequence in 1..=8 { detector.observe(&deltas, &memory, sequence); }
+                assert_eq!(detector.squares[22].severity, 3);
+                assert_ne!(detector.unstable_mask() & (1 << 22), 0);
+                assert_eq!(detector.most_unstable().map(|square| square.square), Some(22));
+                deltas[22].uncertain = false;
+                detector.observe(&deltas, &memory, 9);
+                assert_eq!(detector.squares[22].repeated_uncertain_streak, 0);
+                assert!(detector.recovered_squares > 0);
+            }
+
+            #[test]
+            fn board_consensus_requires_multiple_observed_frames() {
+                let mut memory = VCacheTemporalMemory::default();
+                let images: Vec<Image> = (0..64).map(|_| Image {
+                    width: 2, height: 2, channels: 1, data: vec![6; 4]
+                }).collect();
+                let classified = [(Some('Q'), 0.95, 0.5); 64];
+                for sequence in 1..=4 { memory.observe(&classified, &images, sequence); }
+                let fingerprint = board_fingerprint(&[b'Q'; 64]);
+                let consensus = memory.board_consensus(fingerprint, 3);
+                assert!(consensus.consensus);
+                assert_eq!(consensus.matching_snapshots, 4);
+                assert_eq!(memory.square_stability_mask().count_ones(), 64);
+                assert_eq!(memory.square_uncertainty_mask(), 0);
+                assert_eq!(memory.weakest_squares(4).len(), 4);
+            }
+
+            #[test]
+            fn retention_rank_protects_reused_high_confidence_entries() {
+                let cold = SquareCacheEntry {
+                    width: 2, height: 2, channels: 1, model_version: 1,
+                    preprocess_version: 1, sampled_fingerprint: 1,
+                    visual_descriptor: [0; 16], pixels: vec![1; 4],
+                    result: (Some('P'), 0.75, 0.2), sequence: 1,
+                    last_used_sequence: 1, hit_count: 0,
+                };
+                let protected = SquareCacheEntry {
+                    hit_count: 10, result: (Some('N'), 0.99, 0.6),
+                    last_used_sequence: 2, ..cold.clone()
+                };
+                assert!(VCacheRetentionRank::for_entry(&protected, 20).eviction_tuple()
+                    > VCacheRetentionRank::for_entry(&cold, 20).eviction_tuple());
+            }
+
+            #[test]
+            fn ranked_cache_eviction_removes_low_value_variant_first() {
+                let mut cache = SquareRecognitionCache::default();
+                let low = Image { width: 2, height: 2, channels: 1, data: vec![1; 4] };
+                let high = Image { width: 2, height: 2, channels: 1, data: vec![2; 4] };
+                cache.store(0, &low, (Some('P'), 0.75, 0.2), 1, sampled_visual_fingerprint(&low));
+                cache.store(1, &high, (Some('N'), 0.99, 0.6), 2, sampled_visual_fingerprint(&high));
+                for _ in 0..10 {
+                    cache.lookup(1, &high, sampled_visual_fingerprint(&high), 3);
+                }
+                assert!(cache.remove_ranked_victim(None, 20));
+                assert!(cache.lookup(0, &low, sampled_visual_fingerprint(&low), 21).is_none());
+                assert!(cache.lookup(1, &high, sampled_visual_fingerprint(&high), 22).is_some());
+            }
+
+            #[test]
+            fn frame_coherence_penalizes_uncertain_and_anomalous_squares() {
+                let mut history = VCacheFrameHistory::default();
+                let mut summary = VCacheSquareChangeSummary::default();
+                summary.stable_mask = u64::MAX;
+                let clean = VCacheFrameCoherence::evaluate(summary, 0, &history);
+                summary.uncertain_mask = 0xFFFF;
+                let noisy = VCacheFrameCoherence::evaluate(summary, 0xFFFF, &history);
+                assert!(clean.coherence_score > noisy.coherence_score);
+                assert!(noisy.requires_review);
             }
 
             #[test]
