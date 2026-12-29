@@ -125,18 +125,20 @@ pub(super) struct NativeUciInfoAccumulator {
 impl NativeUciInfoAccumulator {
     pub(super) fn new(fen: &str) -> Option<Self> {
         let position = crate::live::position::Position::parse(fen)?;
-        Some(Self::from_position(fen, position))
+        Some(Self::from_position(fen, position, 6))
     }
 
     fn from_position(
         fen: &str,
         position: crate::live::position::Position,
+        max_suggestions: usize,
     ) -> Self {
         Self {
             fen: fen.to_owned(),
             position,
             lines: BTreeMap::new(),
             mate_zero: false,
+            max_suggestions: max_suggestions.clamp(1, 6),
             last_published_at: None,
         }
     }
@@ -174,7 +176,7 @@ impl NativeUciInfoAccumulator {
         let lines_value = serde_json::Value::Array(self.lines.values().cloned().collect());
         let lines_json = lines_value.to_string();
         let suggestions = crate::live::quality::classify_engine_lines_json(
-            &self.fen, &lines_json, 6
+            &self.fen, &lines_json, self.max_suggestions
         ).and_then(|encoded| serde_json::from_str::<serde_json::Value>(&encoded).ok())
             .and_then(|value| value.get("suggestions").cloned())
             .filter(serde_json::Value::is_array)
@@ -1010,7 +1012,9 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
     // Aggregate synchronous JNI/Kotlin callback cost for this position. This is
     // intentionally observational: it does not throttle, skip, or reorder info lines.
     let mut callback_metrics = SearchCallbackMetrics::new(handle as u64, &fen);
-    let mut info_accumulator = NativeUciInfoAccumulator::from_position(&fen, search_position);
+    let mut info_accumulator = NativeUciInfoAccumulator::from_position(
+        &fen, search_position, multipv.clamp(1, 6) as usize
+    );
     let mut stop_sent_at = None;
     if stop_requested.swap(false, Ordering::AcqRel) {
         if let Err(error) = write("stop") {
@@ -16430,13 +16434,16 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpening
 fn opening_preference_payload(
     fen: &str,
     opening_key: &str,
+    mode: &str,
     has_suggestions: bool,
 ) -> Option<String> {
     use crate::live::position::Position;
-    if fen.len() > 160 || opening_key.len() > 64 || !fen.is_ascii() || !opening_key.is_ascii() {
+    if fen.len() > 160 || opening_key.len() > 64 || !fen.is_ascii() || !opening_key.is_ascii() ||
+        (mode != "candidate" && mode != "apply") {
         return None;
     }
     let position = Position::parse(fen)?;
+    let candidate_mode = mode == "candidate";
     let mut movement: Option<String> = None;
     let mut brilliant = false;
     let mut reason: Option<String> = None;
@@ -16453,7 +16460,8 @@ fn opening_preference_payload(
         }
     }
 
-    if movement.is_none() && opening_key == "alien_gambit" && position.white_to_move {
+    if movement.is_none() && opening_key == "alien_gambit" && position.white_to_move &&
+        (!candidate_mode || position.fullmove <= 16) {
         if let Some((guided_move, is_brilliant, guidance_reason)) = alien_guidance(&position) {
             movement = Some(guided_move);
             brilliant = is_brilliant;
@@ -16461,11 +16469,14 @@ fn opening_preference_payload(
         }
     }
 
-    let force_single = movement.is_none() && opening_key == "alien_gambit" &&
+    let force_single = !candidate_mode && movement.is_none() &&
+        opening_key == "alien_gambit" &&
         keep_single_alien_arrow(&position, has_suggestions);
+    let san = movement.as_deref().and_then(|uci| san_for_uci(&position, uci));
 
     Some(serde_json::json!({
         "move": movement,
+        "san": san,
         "brilliant": brilliant,
         "reason": reason,
         "force_single": force_single
@@ -16475,7 +16486,7 @@ fn opening_preference_payload(
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpeningPreference(
     mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>,
-    opening_key: JString<'_>, has_suggestions: jboolean
+    opening_key: JString<'_>, mode: JString<'_>, has_suggestions: jboolean
 ) -> jstring {
     let fen: String = match env.get_string(&fen) {
         Ok(value) => value.into(),
@@ -16485,8 +16496,12 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpening
         Ok(value) => value.into(),
         Err(_) => return std::ptr::null_mut(),
     };
+    let mode: String = match env.get_string(&mode) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
     let Some(payload) = opening_preference_payload(
-        &fen, &opening_key, has_suggestions == JNI_TRUE
+        &fen, &opening_key, &mode, has_suggestions == JNI_TRUE
     ) else { return std::ptr::null_mut(); };
     env.new_string(payload).map_or(std::ptr::null_mut(), |value| value.into_raw())
 }
@@ -16627,7 +16642,7 @@ mod opening_preference_tests {
 
     #[test]
     fn opening_preference_returns_the_native_book_move() {
-        let payload = opening_preference_payload(START, "italian", false).unwrap();
+        let payload = opening_preference_payload(START, "italian", "apply", false).unwrap();
         let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(value["move"], "e2e4");
         assert_eq!(value["reason"], "In opening book");
@@ -16636,7 +16651,7 @@ mod opening_preference_tests {
 
     #[test]
     fn empty_opening_has_no_native_preference() {
-        let payload = opening_preference_payload(START, "", true).unwrap();
+        let payload = opening_preference_payload(START, "", "apply", true).unwrap();
         let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert!(value["move"].is_null());
         assert_eq!(value["force_single"], false);
@@ -16644,7 +16659,7 @@ mod opening_preference_tests {
 
     #[test]
     fn invalid_fen_is_rejected_instead_of_using_a_kotlin_decision_path() {
-        assert!(opening_preference_payload("not-a-fen", "italian", true).is_none());
+        assert!(opening_preference_payload("not-a-fen", "italian", "apply", true).is_none());
     }
 }
 
