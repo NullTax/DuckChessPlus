@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-const MAX_UCI_LINE_BYTES: usize = 4096;
+pub(super) const MAX_UCI_LINE_BYTES: usize = 4096;
 const MAX_UCI_COMMAND_BYTES: usize = 8192;
 
 enum ReadEvent { Line(String), Eof, Error(String) }
@@ -1387,7 +1387,7 @@ fn begin_wasm_uci_info_accumulator(
 fn record_wasm_uci_info_line(
     session_id: i64, request_generation: u64, line: &str, stream_updates: bool
 ) -> Option<String> {
-    if session_id <= 0 || request_generation == 0 || line.len() > MAX_UCI_LINE_BYTES {
+    if session_id <= 0 || request_generation == 0 || line.len() > native_stockfish::MAX_UCI_LINE_BYTES {
         return None;
     }
     let accumulator = {
