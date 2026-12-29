@@ -27,7 +27,7 @@ fn core_log(event: &str) {
 
 mod native_stockfish {
 use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read, Write};
