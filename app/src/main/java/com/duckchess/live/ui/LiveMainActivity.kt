@@ -237,26 +237,51 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     }
 
     private fun maybePromptAccessibilityService(afterPrompt: (() -> Unit)? = null) {
-        if (isAccessibilityServiceEnabled() || accessibilityPromptShownThisActivity) {
+        val accessibilityPrefs = getSharedPreferences("accessibility_prompt", Context.MODE_PRIVATE)
+        if (isAccessibilityServiceEnabled() ||
+            accessibilityPromptShownThisActivity ||
+            accessibilityPrefs.getBoolean("dont_ask_again", false)
+        ) {
             afterPrompt?.invoke()
             return
         }
-        // Do not persist a permanent "shown" flag: if the user declines or disables
-        // the service later, offer the setup again on the next app launch.
         accessibilityPromptShownThisActivity = true
+
+        val promptContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(4))
+        }
+        promptContent.addView(TextView(this).apply {
+            text = "DuckChess+ uses Accessibility for optional window awareness and Wireless Debugging pairing. If you explicitly enable Auto Play in the floating HUD, it can send two taps for a suggested move on supported non-browser chess apps. MediaProjection and Vision remain responsible for board capture and verification."
+            setTextColor(Color.parseColor("#E8EBE2"))
+            textSize = 14f
+        })
+        val dontAskAgain = CheckBox(this).apply {
+            text = "Do not ask again"
+            setTextColor(Color.parseColor("#E8EBE2"))
+            buttonTintList = ColorStateList.valueOf(Color.parseColor("#D9FF61"))
+            setPadding(0, dp(12), 0, 0)
+        }
+        promptContent.addView(dontAskAgain)
+
         AlertDialog.Builder(this)
             .setTitle("Enable Window Awareness?")
-            .setMessage(
-                "DuckChess+ uses Accessibility for optional window awareness and Wireless Debugging pairing. If you explicitly enable Auto Play in the floating HUD, it can send two taps for a suggested move on supported non-browser chess apps. MediaProjection and Vision remain responsible for board capture and verification."
-            )
+            .setView(promptContent)
             .setPositiveButton("Open Accessibility Settings") { _, _ ->
+                if (dontAskAgain.isChecked) {
+                    accessibilityPrefs.edit().putBoolean("dont_ask_again", true).apply()
+                }
                 try {
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 } catch (_: Exception) {
                     Toast.makeText(this, "Unable to open Accessibility Settings", Toast.LENGTH_LONG).show()
                 }
             }
-            .setNegativeButton("Not now", null)
+            .setNegativeButton("Not now") { _, _ ->
+                if (dontAskAgain.isChecked) {
+                    accessibilityPrefs.edit().putBoolean("dont_ask_again", true).apply()
+                }
+            }
             .setOnDismissListener { afterPrompt?.invoke() }
             .show()
     }
