@@ -1447,6 +1447,78 @@ fn clear_wasm_uci_info_accumulator(session_id: i64, request_generation: u64) {
     }
 }
 
+fn clamp_uci_multipv_for_fen(fen: &str, requested: i32) -> Option<i32> {
+    if fen.len() > 160 || fen.is_empty() { return None; }
+    let position = crate::live::position::Position::parse(fen)?;
+    let legal_count = position.legal_uci().len().clamp(1, 6) as i32;
+    Some(requested.clamp(1, 6).min(legal_count))
+}
+
+fn wasm_skill_level_for_elo(elo: i32) -> i32 {
+    if elo < 0 { return 20; }
+    (((elo.clamp(200, 3_150) - 200) * 20) / (3_150 - 200)).clamp(0, 20)
+}
+
+fn wasm_hash_mb_for_profile(configured_hash_mb: i32) -> i32 {
+    configured_hash_mb.clamp(16, 1_024).min(128)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClampUciMultiPv(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>, requested: jint,
+) -> jint {
+    let fen: String = match env.get_string(&fen) {
+        Ok(value) => value.into(),
+        Err(_) => return 0,
+    };
+    clamp_uci_multipv_for_fen(&fen, requested).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeWasmSkillLevel(
+    _env: JNIEnv<'_>, _class: JClass<'_>, elo: jint,
+) -> jint {
+    wasm_skill_level_for_elo(elo)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeWasmHashMb(
+    _env: JNIEnv<'_>, _class: JClass<'_>, configured_hash_mb: jint,
+) -> jint {
+    wasm_hash_mb_for_profile(configured_hash_mb)
+}
+
+#[cfg(test)]
+mod wasm_engine_option_policy_tests {
+    use super::*;
+
+    #[test]
+    fn wasm_multipv_is_clamped_by_rust_legal_move_count() {
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let mate = "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1";
+        assert_eq!(clamp_uci_multipv_for_fen(start, 6), Some(6));
+        assert_eq!(clamp_uci_multipv_for_fen(start, 0), Some(1));
+        assert_eq!(clamp_uci_multipv_for_fen(mate, 6), Some(1));
+        assert_eq!(clamp_uci_multipv_for_fen("bad fen", 6), None);
+    }
+
+    #[test]
+    fn wasm_skill_level_mapping_matches_the_existing_200_to_3150_scale() {
+        assert_eq!(wasm_skill_level_for_elo(-1), 20);
+        assert_eq!(wasm_skill_level_for_elo(200), 0);
+        assert_eq!(wasm_skill_level_for_elo(1_675), 10);
+        assert_eq!(wasm_skill_level_for_elo(3_150), 20);
+        assert_eq!(wasm_skill_level_for_elo(9_999), 20);
+    }
+
+    #[test]
+    fn wasm_hash_cap_remains_128_mb() {
+        assert_eq!(wasm_hash_mb_for_profile(16), 16);
+        assert_eq!(wasm_hash_mb_for_profile(512), 128);
+        assert_eq!(wasm_hash_mb_for_profile(1_024), 128);
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBeginWasmUciAccumulator(
     mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
