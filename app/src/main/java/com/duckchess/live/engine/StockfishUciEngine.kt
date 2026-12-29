@@ -208,67 +208,44 @@ class StockfishUciEngine(private val context: Context) {
 
     private fun resourceProfile(hashMbOverride: Int? = null): Pair<Int, Int> {
         val level = SettingsStore.get(context).settings.thinkingLevel
-        // Maximum and Ultra use fixed Stockfish Hash sizes; ignore per-request adaptive overrides.
         val effectiveHashOverride = hashMbOverride.takeUnless { level == "maximum" || level == "ultra" }
         val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
-        if (level == "fast") return 1 to 16
-        if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
-        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val memoryAware = level == "maximum" || level == "ultra"
+
+        // Fast/Balanced keep their fixed profiles. Maximum/Ultra pass live Android
+        // resource signals to Rust, where the complete thread/hash policy is evaluated.
+        val activityManager = if (memoryAware) {
+            context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        } else null
+        val powerManager = if (memoryAware) {
+            context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        } else null
         val memoryInfo = ActivityManager.MemoryInfo()
-        try { activityManager?.getMemoryInfo(memoryInfo) } catch (_: Throwable) { }
-        val totalRamMb = (memoryInfo.totalMem / (1024L * 1024L))
-            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 2_048
-        val availableRamMb = (memoryInfo.availMem / (1024L * 1024L))
-            .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: totalRamMb
-        val lowMemory = memoryInfo.lowMemory || activityManager?.isLowRamDevice == true
-        val powerSave = powerManager?.isPowerSaveMode == true
-        val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (memoryAware) {
+            try { activityManager?.getMemoryInfo(memoryInfo) } catch (_: Throwable) { }
+        }
+        val totalRamMb = if (memoryAware) {
+            (memoryInfo.totalMem / (1024L * 1024L))
+                .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 2_048
+        } else 2_048
+        val availableRamMb = if (memoryAware) {
+            (memoryInfo.availMem / (1024L * 1024L))
+                .takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: totalRamMb
+        } else totalRamMb
+        val lowMemory = memoryAware && (memoryInfo.lowMemory || activityManager?.isLowRamDevice == true)
+        val powerSave = memoryAware && powerManager?.isPowerSaveMode == true
+        val thermalStatus = if (memoryAware && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try { powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE }
             catch (_: Throwable) { PowerManager.THERMAL_STATUS_NONE }
         } else PowerManager.THERMAL_STATUS_NONE
 
-        RustChessCore.computeNativeEngineResourceProfile(
+        val computed = RustChessCore.computeNativeEngineResourceProfile(
             totalRamMb, availableRamMb, availableCores, lowMemory, powerSave, thermalStatus,
             level, effectiveHashOverride ?: -1
-        )?.let { computed ->
-            return computed[0] to computed[1]
-        }
-
-        // Conservative fallback for unsupported ABIs and JVM-only tests.
-        var threads = min(8, availableCores)
-        if (lowMemory || powerSave) threads = min(threads, max(1, availableCores / 2))
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) threads = min(threads, max(1, (availableCores * 3) / 4))
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) threads = min(threads, 3)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) threads = 1
-        var maxHashMb = when {
-            totalRamMb <= 4_096 -> 512
-            totalRamMb <= 6_144 -> 768
-            else -> 1_024
-        }
-        if (lowMemory) maxHashMb = min(maxHashMb, 256)
-        if (powerSave) maxHashMb = min(maxHashMb, 512)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) maxHashMb = min(maxHashMb, 512)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) maxHashMb = min(maxHashMb, 384)
-        val physicalCeiling = min(totalRamMb - max(512, totalRamMb / 4),
-            availableRamMb - max(384, totalRamMb / 8)).coerceAtLeast(32).coerceAtMost(maxHashMb)
-        var fraction = 0.40
-        if (lowMemory) fraction = min(fraction, 0.16)
-        if (powerSave) fraction = min(fraction, 0.28)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) fraction = min(fraction, 0.32)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) fraction = min(fraction, 0.24)
-        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) fraction = min(fraction, 0.16)
-        val hashMb = (((totalRamMb * fraction).toInt() / 64) * 64).coerceAtLeast(32).coerceAtMost(physicalCeiling)
-        val absoluteHashCap = when (level) {
-            "maximum" -> 878
-            "ultra" -> 1_024
-            else -> Int.MAX_VALUE
-        }
-        val requestedCap = effectiveHashOverride?.takeIf { it >= 32 }?.coerceAtMost(absoluteHashCap)
-            ?: absoluteHashCap
-        val stableHashMb = if (level == "maximum" || level == "ultra") absoluteHashCap else min(hashMb, requestedCap)
-        return threads.coerceIn(1, availableCores) to stableHashMb
+        ) ?: error("Rust engine resource policy is unavailable")
+        return computed[0] to computed[1]
     }
+
     private fun nativeBackendLabel(profile: Pair<Int, Int>): String {
         val level = SettingsStore.get(context).settings.thinkingLevel
         val levelLabel = NativeEngineSelectionPolicy.thinkingLevelLabel(level)
