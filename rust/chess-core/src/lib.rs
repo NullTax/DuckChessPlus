@@ -13521,6 +13521,84 @@ fn record_native_engine_failure(state: &mut NativeEngineRecoveryState, now_elaps
     (state.failure_count, state.retry_at_ms)
 }
 
+fn native_engine_selection_key(
+    configured_mode: &str,
+    engine_version: &str,
+    thinking_level: &str,
+) -> Option<String> {
+    if configured_mode.len() > 16 || engine_version.is_empty() || engine_version.len() > 32 ||
+        thinking_level.len() > 16 || !configured_mode.is_ascii() || !engine_version.is_ascii() ||
+        !thinking_level.is_ascii() {
+        return None;
+    }
+    let (selected_mode, _, _, _) =
+        native_engine_selection_policy(configured_mode, thinking_level, -1);
+    let mut key = format!("{selected_mode}:{engine_version}");
+    match thinking_level {
+        "maximum" => key.push_str(":maximum"),
+        "ultra" => key.push_str(":ultra"),
+        _ => {}
+    }
+    Some(key)
+}
+
+fn update_native_engine_selection_state(
+    states: &mut HashMap<i64, String>,
+    session_id: i64,
+    configured_mode: &str,
+    engine_version: &str,
+    thinking_level: &str,
+) -> Option<bool> {
+    if session_id <= 0 { return None; }
+    let key = native_engine_selection_key(configured_mode, engine_version, thinking_level)?;
+    let changed = states.get(&session_id).map_or(true, |current| current != &key);
+    states.insert(session_id, key);
+    Some(changed)
+}
+
+fn native_engine_selection_states() -> &'static Mutex<HashMap<i64, String>> {
+    static STATES: OnceLock<Mutex<HashMap<i64, String>>> = OnceLock::new();
+    STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUpdateEngineSelection(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    configured_mode: JString<'_>, engine_version: JString<'_>, thinking_level: JString<'_>,
+) -> jint {
+    if session_id <= 0 { return -1; }
+    let configured_mode: String = match env.get_string(&configured_mode) {
+        Ok(value) => value.into(),
+        Err(_) => return -1,
+    };
+    let engine_version: String = match env.get_string(&engine_version) {
+        Ok(value) => value.into(),
+        Err(_) => return -1,
+    };
+    let thinking_level: String = match env.get_string(&thinking_level) {
+        Ok(value) => value.into(),
+        Err(_) => return -1,
+    };
+    let Ok(mut states) = native_engine_selection_states().lock() else { return -1; };
+    match update_native_engine_selection_state(
+        &mut states, session_id, &configured_mode, &engine_version, &thinking_level
+    ) {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClearEngineSelection(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+) -> jboolean {
+    if session_id <= 0 { return JNI_FALSE; }
+    let Ok(mut states) = native_engine_selection_states().lock() else { return JNI_FALSE; };
+    states.remove(&session_id);
+    JNI_TRUE
+}
+
 fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,_requested_hash_mb:i32)->(String,bool,String,i32) {
     let mode=if configured_mode=="full" {"full"} else {"lite"};
     let uses_history=thinking_level=="ultra";
@@ -13566,6 +13644,24 @@ mod engine_resource_profile_policy_tests {
         assert_eq!(native_resource_profile_for_level(
             "balanced", 8_192, 8_192, 1, false, false, 0
         ), (1, 32));
+    }
+}
+
+#[cfg(test)]
+mod engine_selection_state_tests {
+    use super::*;
+
+    #[test]
+    fn rust_owns_engine_selection_identity_and_reports_only_real_changes() {
+        let mut states = HashMap::new();
+        assert_eq!(update_native_engine_selection_state(&mut states, 7, "full", "stable", "balanced"), Some(true));
+        assert_eq!(update_native_engine_selection_state(&mut states, 7, "full", "stable", "balanced"), Some(false));
+        assert_eq!(update_native_engine_selection_state(&mut states, 7, "full", "pr", "balanced"), Some(true));
+        assert_eq!(update_native_engine_selection_state(&mut states, 7, "full", "pr", "ultra"), Some(true));
+        assert_eq!(update_native_engine_selection_state(&mut states, 8, "lite", "stable", "balanced"), Some(true));
+        assert_eq!(states.get(&7).map(String::as_str), Some("full:pr:ultra"));
+        assert_eq!(states.get(&8).map(String::as_str), Some("lite:stable"));
+        assert_eq!(update_native_engine_selection_state(&mut states, 0, "full", "stable", "maximum"), None);
     }
 }
 
