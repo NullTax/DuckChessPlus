@@ -3,7 +3,7 @@ use jni::sys::{jboolean, jint, jintArray, jchar, jfloat, jfloatArray, jlong, jlo
 use jni::JNIEnv;
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 const CORE_LOG_CAPACITY: usize = 6000;
 static CORE_LOG_BUFFER: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
@@ -1376,6 +1376,128 @@ mod stop_ack_timeout_tests {
 }
 
 }
+
+
+type SharedUciInfoAccumulator = Arc<Mutex<native_stockfish::NativeUciInfoAccumulator>>;
+static WASM_UCI_INFO_ACCUMULATORS: OnceLock<
+    Mutex<HashMap<(i64, u64), SharedUciInfoAccumulator>>
+> = OnceLock::new();
+
+fn wasm_uci_info_accumulators() -> &'static Mutex<HashMap<(i64, u64), SharedUciInfoAccumulator>> {
+    WASM_UCI_INFO_ACCUMULATORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn begin_wasm_uci_info_accumulator(
+    session_id: i64, request_generation: u64, fen: &str, multipv: usize
+) -> bool {
+    if session_id <= 0 || request_generation == 0 || fen.len() > 160 || fen.is_empty() {
+        return false;
+    }
+    let Some(accumulator) =
+        native_stockfish::NativeUciInfoAccumulator::with_max_suggestions(fen, multipv)
+    else { return false; };
+    let Ok(mut states) = wasm_uci_info_accumulators().lock() else { return false; };
+    // A new request supersedes any unfinished analysis accumulator in this session.
+    states.retain(|(existing_session, _), _| *existing_session != session_id);
+    states.insert((session_id, request_generation), Arc::new(Mutex::new(accumulator)));
+    true
+}
+
+fn record_wasm_uci_info_line(
+    session_id: i64, request_generation: u64, line: &str, stream_updates: bool
+) -> Option<String> {
+    if session_id <= 0 || request_generation == 0 || line.len() > MAX_UCI_LINE_BYTES {
+        return None;
+    }
+    let accumulator = {
+        let states = wasm_uci_info_accumulators().lock().ok()?;
+        states.get(&(session_id, request_generation))?.clone()
+    };
+    let Ok(mut accumulator) = accumulator.lock() else { return None; };
+    let accepted = accumulator.ingest(line);
+    if accepted && accumulator.should_publish(stream_updates, std::time::Instant::now()) {
+        Some(accumulator.snapshot_payload(None, false, false))
+    } else {
+        None
+    }
+}
+
+fn finish_wasm_uci_info_accumulator(
+    session_id: i64, request_generation: u64, best_move: &str, no_legal_best_move: bool
+) -> Option<String> {
+    if session_id <= 0 || request_generation == 0 || best_move.len() > 5 {
+        return None;
+    }
+    let accumulator = {
+        let mut states = wasm_uci_info_accumulators().lock().ok()?;
+        states.remove(&(session_id, request_generation))?
+    };
+    let mut accumulator = accumulator.lock().ok()?;
+    Some(accumulator.snapshot_payload(
+        (!best_move.is_empty()).then_some(best_move),
+        no_legal_best_move,
+        true
+    ))
+}
+
+fn clear_wasm_uci_info_accumulator(session_id: i64, request_generation: u64) {
+    if session_id <= 0 || request_generation == 0 { return; }
+    if let Ok(mut states) = wasm_uci_info_accumulators().lock() {
+        states.remove(&(session_id, request_generation));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBeginWasmUciAccumulator(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    request_generation: jlong, fen: JString<'_>, multipv: jint,
+) -> jboolean {
+    let fen: String = match env.get_string(&fen) {
+        Ok(value) => value.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if begin_wasm_uci_info_accumulator(
+        session_id, request_generation as u64, &fen, multipv.clamp(1, 6) as usize
+    ) { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeAccumulateWasmUciInfo(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    request_generation: jlong, line: JString<'_>, stream_updates: jboolean,
+) -> jstring {
+    let line: String = match env.get_string(&line) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let Some(payload) = record_wasm_uci_info_line(
+        session_id, request_generation as u64, &line, stream_updates == JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
+    env.new_string(payload).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeFinishWasmUciAccumulator(
+    mut env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong,
+    request_generation: jlong, best_move: JString<'_>, no_legal_best_move: jboolean,
+) -> jstring {
+    let best_move: String = match env.get_string(&best_move) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let Some(payload) = finish_wasm_uci_info_accumulator(
+        session_id, request_generation as u64, &best_move, no_legal_best_move == JNI_TRUE
+    ) else { return std::ptr::null_mut(); };
+    env.new_string(payload).map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClearWasmUciAccumulator(
+    _env: JNIEnv<'_>, _class: JClass<'_>, session_id: jlong, request_generation: jlong,
+) {
+    clear_wasm_uci_info_accumulator(session_id, request_generation as u64);
+}
+
 
 #[derive(Default)]
 struct VisionPerformance {
@@ -21058,6 +21180,45 @@ pub extern "system" fn JNI_OnLoad(
 ) -> jni::sys::jint {
     install_rust_crash_reporting();
     jni::sys::JNI_VERSION_1_6
+}
+
+#[cfg(test)]
+mod wasm_uci_accumulator_tests {
+    use super::*;
+
+    const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    #[test]
+    fn wasm_accumulator_aggregates_and_finishes_the_same_rust_snapshot_contract() {
+        assert!(begin_wasm_uci_info_accumulator(901, 7, START, 2));
+        assert!(record_wasm_uci_info_line(
+            901, 7, "info depth 18 multipv 1 score cp 42 nodes 100 pv e2e4 e7e5", false
+        ).is_none());
+        assert!(record_wasm_uci_info_line(
+            901, 7, "info depth 17 multipv 2 score cp 31 nodes 80 pv d2d4 d7d5", false
+        ).is_none());
+        let payload = finish_wasm_uci_info_accumulator(901, 7, "e2e4", false).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["fen"], START);
+        assert_eq!(value["bestMove"], "e2e4");
+        assert_eq!(value["bestSan"], "e4");
+        assert_eq!(value["suggestions"].as_array().unwrap().len(), 2);
+        assert_eq!(value["final"], true);
+        assert!(finish_wasm_uci_info_accumulator(901, 7, "", true).is_none());
+    }
+
+    #[test]
+    fn wasm_accumulator_is_generation_scoped_and_new_requests_replace_old_ones() {
+        assert!(begin_wasm_uci_info_accumulator(902, 1, START, 1));
+        assert!(begin_wasm_uci_info_accumulator(902, 2, START, 1));
+        assert!(finish_wasm_uci_info_accumulator(902, 1, "", false).is_none());
+        assert!(record_wasm_uci_info_line(
+            902, 2, "info depth 1 score cp 12 pv e2e4", false
+        ).is_none());
+        let payload = finish_wasm_uci_info_accumulator(902, 2, "e2e4", false).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["bestMove"], "e2e4");
+    }
 }
 
 #[cfg(test)]
