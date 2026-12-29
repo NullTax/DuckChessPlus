@@ -10322,7 +10322,7 @@ fn native_engine_selection_policy(configured_mode:&str,thinking_level:&str,_requ
     };
     let ceiling=match thinking_level {
         "maximum"=>Some(878),"ultra"=>Some(1_024),_=>None
-    }.map(|cap|if requested_hash_mb>=32 {requested_hash_mb.min(cap)} else {cap}).unwrap_or(-1);
+    }.unwrap_or(-1);
     (mode.to_owned(),uses_history,label.to_owned(),ceiling)
 }
 
@@ -10341,18 +10341,13 @@ mod engine_selection_policy_tests {
     }
 }
 
-fn cap_native_engine_hash_mb(thinking_level: &str, requested_hash_mb: i32, computed_hash_mb: i32) -> i32 {
-    let absolute_cap = match thinking_level {
-        "maximum" => Some(878),
-        "ultra" => Some(1_024),
-        _ => None,
-    };
-    match absolute_cap {
-        Some(cap) => {
-            let requested_cap = if requested_hash_mb >= 32 { requested_hash_mb.min(cap) } else { cap };
-            computed_hash_mb.min(requested_cap)
-        }
-        None => computed_hash_mb,
+fn cap_native_engine_hash_mb(thinking_level: &str, _requested_hash_mb: i32, computed_hash_mb: i32) -> i32 {
+    match thinking_level {
+        // Stockfish Hash is configured once at the fixed level-specific size.
+        // Device pressure must not repeatedly resize this table during analysis.
+        "maximum" => 878,
+        "ultra" => 1_024,
+        _ => computed_hash_mb,
     }
 }
 
@@ -15084,10 +15079,10 @@ mod tests {
 
     #[test]
     fn maximum_keeps_878_mb_while_ultra_can_use_1024_mb_hash() {
-        assert_eq!(cap_native_engine_hash_mb("maximum", -1, 1_024), 878);
-        assert_eq!(cap_native_engine_hash_mb("ultra", -1, 1_024), 1_024);
-        assert_eq!(cap_native_engine_hash_mb("maximum", 512, 1_024), 512);
-        assert_eq!(cap_native_engine_hash_mb("ultra", 512, 1_024), 512);
+        assert_eq!(cap_native_engine_hash_mb("maximum", -1, 32), 878);
+        assert_eq!(cap_native_engine_hash_mb("maximum", 512, 256), 878);
+        assert_eq!(cap_native_engine_hash_mb("ultra", -1, 32), 1_024);
+        assert_eq!(cap_native_engine_hash_mb("ultra", 512, 256), 1_024);
         assert_eq!(cap_native_engine_hash_mb("balanced", -1, 1_024), 1_024);
     }
 

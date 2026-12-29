@@ -69,8 +69,8 @@ internal object NativeEngineSelectionPolicy {
     fun hashCeiling(thinkingLevel: String, requestedHashMb: Int?): Int? =
         RustChessCore.engineSelectionPolicy("lite", thinkingLevel, requestedHashMb)?.hashCeilingMb
             ?: when (thinkingLevel) {
-                "maximum" -> requestedHashMb?.takeIf { it >= 32 }?.coerceAtMost(878) ?: 878
-                "ultra" -> requestedHashMb?.takeIf { it >= 32 }?.coerceAtMost(1_024) ?: 1_024
+                "maximum" -> 878
+                "ultra" -> 1_024
                 else -> null
             }
 }
@@ -223,6 +223,8 @@ class StockfishUciEngine(private val context: Context) {
 
     private fun resourceProfile(hashMbOverride: Int? = null): Pair<Int, Int> {
         val level = SettingsStore.get(context).settings.thinkingLevel
+        // Maximum and Ultra use fixed Stockfish Hash sizes; ignore per-request adaptive overrides.
+        val effectiveHashOverride = hashMbOverride.takeUnless { level == "maximum" || level == "ultra" }
         val availableCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
         if (level == "fast") return 1 to 16
         if (level != "maximum" && level != "ultra") return min(2, availableCores) to 32
@@ -243,7 +245,7 @@ class StockfishUciEngine(private val context: Context) {
 
         RustChessCore.computeNativeEngineResourceProfile(
             totalRamMb, availableRamMb, availableCores, lowMemory, powerSave, thermalStatus,
-            level, hashMbOverride ?: -1
+            level, effectiveHashOverride ?: -1
         )?.let { computed ->
             return computed[0] to computed[1]
         }
@@ -277,9 +279,10 @@ class StockfishUciEngine(private val context: Context) {
             "ultra" -> 1_024
             else -> Int.MAX_VALUE
         }
-        val requestedCap = hashMbOverride?.takeIf { it >= 32 }?.coerceAtMost(absoluteHashCap)
+        val requestedCap = effectiveHashOverride?.takeIf { it >= 32 }?.coerceAtMost(absoluteHashCap)
             ?: absoluteHashCap
-        return threads.coerceIn(1, availableCores) to min(hashMb, requestedCap)
+        val stableHashMb = if (level == "maximum" || level == "ultra") absoluteHashCap else min(hashMb, requestedCap)
+        return threads.coerceIn(1, availableCores) to stableHashMb
     }
     private fun nativeBackendLabel(profile: Pair<Int, Int>): String {
         val level = SettingsStore.get(context).settings.thinkingLevel
@@ -787,17 +790,19 @@ class StockfishUciEngine(private val context: Context) {
      * constantly, so Hash is only resized when the setting changes or it is off by over 2x.
      */
     private fun applyResourceProfile(handle: Long, hashMbOverride: Int?): Boolean {
-        val (threads, hashMb) = resourceProfile(hashMbOverride)
+        val level = SettingsStore.get(context).settings.thinkingLevel
+        val effectiveHashOverride = hashMbOverride.takeUnless { level == "maximum" || level == "ultra" }
+        val (threads, hashMb) = resourceProfile(effectiveHashOverride)
         if (threads != configuredNativeThreads) {
             if (!NativeStockfishTransport.write(handle, "setoption name Threads value $threads")) return false
             configuredNativeThreads = threads
         }
-        if (hashMbOverride != appliedHashOverride ||
-            configuredNativeHashMb !in (hashMb / 2)..(hashMb * 2)
+        if (effectiveHashOverride != appliedHashOverride ||
+            configuredNativeHashMb != hashMb
         ) {
             if (!NativeStockfishTransport.write(handle, "setoption name Hash value $hashMb")) return false
             configuredNativeHashMb = hashMb
-            appliedHashOverride = hashMbOverride
+            appliedHashOverride = effectiveHashOverride
         }
         return true
     }
@@ -852,7 +857,10 @@ class StockfishUciEngine(private val context: Context) {
             activeNativeEvalFileSmall = startup.optString("eval_file_small").takeIf { it.isNotBlank() } ?: "not reported"
             configuredNativeThreads = startup.optInt("threads", profile.first)
             configuredNativeHashMb = startup.optInt("hash_mb", profile.second)
-            appliedHashOverride = hashMbOverride
+            appliedHashOverride = hashMbOverride.takeUnless {
+                val level = SettingsStore.get(context).settings.thinkingLevel
+                level == "maximum" || level == "ultra"
+            }
             Log.i("DuckChessEngine", "native_process_started_rust launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()} threads=${configuredNativeThreads} hashMb=${configuredNativeHashMb}")
             val startedEngineName = activeNativeEngineName
             val startedEvalFile = activeNativeEvalFile
