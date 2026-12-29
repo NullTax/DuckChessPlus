@@ -5307,6 +5307,7 @@ pub mod live {
         const SQUARE_RECOGNITION_MODEL_VERSION: u32 = 1;
         const SQUARE_RECOGNITION_PREPROCESS_VERSION: u32 = 3;
         const FULL_RECOGNITION_INTERVAL: u64 = 60;
+        const FULL_RECOGNITION_GROUP_SIZE: usize = 8;
         const APR_MAX_SQUARES_PER_SCAN: usize = 16;
         const APR_CACHEABLE_CONFIDENCE: f32 = 0.82;
         const APR_CACHEABLE_MARGIN: f32 = 0.16;
@@ -5536,7 +5537,19 @@ pub mod live {
         }
 
         fn should_force_square_recognition(scan_sequence: u64, index: usize) -> bool {
-            scan_sequence % FULL_RECOGNITION_INTERVAL == index as u64 % FULL_RECOGNITION_INTERVAL
+            if index >= 64 || FULL_RECOGNITION_INTERVAL == 0 {
+                return false;
+            }
+            let sequence_in_cycle = scan_sequence.saturating_sub(1) % FULL_RECOGNITION_INTERVAL;
+            let group = sequence_in_cycle * FULL_RECOGNITION_GROUP_SIZE as u64
+                / FULL_RECOGNITION_INTERVAL;
+            let previous_group = if sequence_in_cycle == 0 {
+                FULL_RECOGNITION_GROUP_SIZE as u64 - 1
+            } else {
+                (sequence_in_cycle - 1) * FULL_RECOGNITION_GROUP_SIZE as u64
+                    / FULL_RECOGNITION_INTERVAL
+            };
+            group != previous_group && index / FULL_RECOGNITION_GROUP_SIZE == group as usize
         }
 
         // ---------------------------------------------------------------------
@@ -5555,6 +5568,8 @@ pub mod live {
         const V_CACHE_VARIANT_DISTANCE_LIMIT: u16 = 5;
 
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheSquareMemory {
             last_piece: Option<char>,
             last_confidence: f32,
@@ -5573,6 +5588,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheSquareDelta {
             changed: bool,
             piece_changed: bool,
@@ -5584,6 +5601,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheBoardSnapshot {
             sequence: u64,
             board: [u8; 64],
@@ -5593,6 +5612,8 @@ pub mod live {
             confidence_sum_milli: u32,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheBoardSnapshot {
             fn default() -> Self {
                 Self {
@@ -5607,6 +5628,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheAppearanceVariant {
             piece: u8,
             descriptor: [u8; 16],
@@ -5616,6 +5639,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheConfidenceWindow {
             values: [u16; V_CACHE_CONFIDENCE_WINDOW],
             cursor: usize,
@@ -5624,6 +5649,8 @@ pub mod live {
             low_count: u16,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheConfidenceWindow {
             fn push(&mut self, confidence: f32) {
                 let value = (confidence.clamp(0.0, 1.0) * 1000.0).round() as u16;
@@ -5658,6 +5685,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheTemporalMemory {
             squares: [VCacheSquareMemory; 64],
             confidence: [VCacheConfidenceWindow; 64],
@@ -5673,6 +5702,8 @@ pub mod live {
             total_appearance_misses: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheTemporalMemory {
             fn default() -> Self {
                 Self {
@@ -5692,7 +5723,11 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheTemporalMemory {
+            #[cfg(test)]
+            #[allow(dead_code)]
             fn reset(&mut self) {
                 *self = Self::default();
             }
@@ -5880,6 +5915,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheTransition {
             from_fingerprint: u64,
             to_fingerprint: u64,
@@ -5891,6 +5928,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheTransitionLedger {
             entries: Vec<VCacheTransition>,
             total_transitions: u64,
@@ -5899,6 +5938,8 @@ pub mod live {
             uncertain_transitions: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheTransitionLedger {
             fn default() -> Self {
                 Self {
@@ -5911,6 +5952,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheTransitionLedger {
             fn record(&mut self, previous: &VCacheBoardSnapshot, next: &VCacheBoardSnapshot) {
                 if next.sequence <= previous.sequence { return; }
@@ -5965,6 +6008,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheGeometryRecord {
             key: Option<VisionGeometryKey>,
             observations: u32,
@@ -5973,12 +6018,16 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheGeometryMemory {
             records: Vec<VCacheGeometryRecord>,
             active: Option<VisionGeometryKey>,
             total_changes: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheGeometryMemory {
             fn default() -> Self {
                 Self {
@@ -5989,6 +6038,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheGeometryMemory {
             fn observe(&mut self, key: VisionGeometryKey, sequence: u64) -> bool {
                 if self.active == Some(key) {
@@ -6042,6 +6093,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheSquareChangeSummary {
             changed_mask: u64,
             uncertain_mask: u64,
@@ -6050,6 +6103,8 @@ pub mod live {
             appearance_change_count: u8,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheSquareChangeSummary {
             fn from_deltas(deltas: &[VCacheSquareDelta; 64]) -> Self {
                 let mut summary = Self::default();
@@ -6085,13 +6140,17 @@ pub mod live {
         struct VCacheLookupStats {
             hits: u64,
             misses: u64,
+            #[cfg(test)]
             exact_pixel_checks: u64,
+            #[cfg(test)]
             fingerprint_rejects: u64,
+            #[cfg(test)]
             stale_rejects: u64,
             invalidation_count: u64,
         }
 
         impl VCacheLookupStats {
+            #[cfg(test)]
             fn hit_rate(&self) -> f32 {
                 let total = self.hits.saturating_add(self.misses);
                 if total == 0 { 0.0 } else { self.hits as f32 / total as f32 }
@@ -6099,28 +6158,35 @@ pub mod live {
 
             fn record_hit(&mut self) { self.hits = self.hits.saturating_add(1); }
             fn record_miss(&mut self) { self.misses = self.misses.saturating_add(1); }
+            #[cfg(test)]
+            #[allow(dead_code)]
             fn record_exact_check(&mut self) { self.exact_pixel_checks = self.exact_pixel_checks.saturating_add(1); }
+            #[cfg(test)]
+            #[allow(dead_code)]
             fn record_fingerprint_reject(&mut self) { self.fingerprint_rejects = self.fingerprint_rejects.saturating_add(1); }
+            #[cfg(test)]
+            #[allow(dead_code)]
             fn record_stale_reject(&mut self) { self.stale_rejects = self.stale_rejects.saturating_add(1); }
             fn record_invalidation(&mut self) { self.invalidation_count = self.invalidation_count.saturating_add(1); }
             fn reset(&mut self) { *self = Self::default(); }
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         enum VCacheSquareEventKind {
             #[default]
             FirstObservation,
             StableObservation,
             PieceIdentityChanged,
             AppearanceChanged,
-            ConfidenceRecovered,
-            ConfidenceDegraded,
             EmptySquareDetected,
-            OccupancyDetected,
             UncertainObservation,
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheSquareEvent {
             sequence: u64,
             square: u8,
@@ -6132,6 +6198,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheSquareEventHistory {
             events: [VCacheSquareEvent; 32],
             cursor: usize,
@@ -6140,6 +6208,8 @@ pub mod live {
             dropped_events: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheSquareEventHistory {
             fn default() -> Self {
                 Self {
@@ -6152,6 +6222,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheSquareEventHistory {
             fn push(&mut self, event: VCacheSquareEvent) {
                 if self.len == self.events.len() {
@@ -6182,6 +6254,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheRescanCandidate {
             square: u8,
             priority: u16,
@@ -6190,6 +6264,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheUncertaintyScheduler {
             candidates: [Option<VCacheRescanCandidate>; 64],
             scheduled_total: u64,
@@ -6197,6 +6273,8 @@ pub mod live {
             completed_total: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheUncertaintyScheduler {
             fn default() -> Self {
                 Self {
@@ -6208,6 +6286,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheUncertaintyScheduler {
             fn update(&mut self, deltas: &[VCacheSquareDelta; 64], sequence: u64) {
                 for (index, delta) in deltas.iter().enumerate() {
@@ -6274,6 +6354,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheBoardArchiveEntry {
             fingerprint: u64,
             first_seen_sequence: u64,
@@ -6284,6 +6366,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheBoardStateArchive {
             entries: Vec<VCacheBoardArchiveEntry>,
             repeated_state_hits: u64,
@@ -6291,6 +6375,8 @@ pub mod live {
             transitions: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheBoardStateArchive {
             fn default() -> Self {
                 Self {
@@ -6302,6 +6388,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheBoardStateArchive {
             fn observe(&mut self, snapshot: &VCacheBoardSnapshot) -> bool {
                 if let Some(entry) = self.entries.iter_mut()
@@ -6349,6 +6437,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCachePieceMovement {
             from_square: u8,
             to_square: u8,
@@ -6359,6 +6449,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheMovementHistory {
             movements: Vec<VCachePieceMovement>,
             candidate_pairs: u64,
@@ -6366,6 +6458,8 @@ pub mod live {
             rejected_pairs: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheMovementHistory {
             fn default() -> Self {
                 Self {
@@ -6377,6 +6471,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheMovementHistory {
             fn compare_boards(
                 &mut self,
@@ -6458,6 +6554,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         enum VCacheInvalidationReason {
             #[default]
             None,
@@ -6505,6 +6603,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheLineagePoint {
             fingerprint: u64,
             descriptor: [u8; 16],
@@ -6514,6 +6614,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheSquareLineage {
             points: [[VCacheLineagePoint; 8]; 64],
             cursors: [u8; 64],
@@ -6522,6 +6624,8 @@ pub mod live {
             changed_visuals: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheSquareLineage {
             fn default() -> Self {
                 Self {
@@ -6534,6 +6638,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheSquareLineage {
             fn record(
                 &mut self,
@@ -6666,6 +6772,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheFrameMetrics {
             sequence: u64,
             lookup_hits: u8,
@@ -6679,6 +6787,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheFrameHistory {
             frames: [VCacheFrameMetrics; 32],
             cursor: usize,
@@ -6688,6 +6798,8 @@ pub mod live {
             total_cache_misses: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheFrameHistory {
             fn default() -> Self {
                 Self {
@@ -6701,6 +6813,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheFrameHistory {
             fn push(&mut self, metrics: VCacheFrameMetrics) {
                 if self.len < self.frames.len() { self.len += 1; }
@@ -6732,6 +6846,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheConfidenceTrend {
             samples: u16,
             early_mean_milli: u16,
@@ -6740,6 +6856,8 @@ pub mod live {
             degrading: bool,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheConfidenceWindow {
             fn trend(&self) -> VCacheConfidenceTrend {
                 if self.len < 4 {
@@ -6782,6 +6900,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheSquareAnomaly {
             square: u8,
             piece_oscillations: u16,
@@ -6793,6 +6913,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheAnomalyDetector {
             squares: [VCacheSquareAnomaly; 64],
             total_anomalies: u64,
@@ -6800,6 +6922,8 @@ pub mod live {
             recovered_squares: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheAnomalyDetector {
             fn default() -> Self {
                 Self {
@@ -6811,6 +6935,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheAnomalyDetector {
             fn observe(&mut self, deltas: &[VCacheSquareDelta; 64], memory: &[VCacheSquareMemory; 64], sequence: u64) {
                 for index in 0..64 {
@@ -6877,6 +7003,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheConsensusResult {
             fingerprint: u64,
             matching_snapshots: u8,
@@ -6885,6 +7013,8 @@ pub mod live {
             latest_sequence: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheTemporalMemory {
             fn board_consensus(&self, fingerprint: u64, required: usize) -> VCacheConsensusResult {
                 let matches = self.board_history.iter()
@@ -6981,6 +7111,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheFrameCoherence {
             changed_squares: u8,
             uncertain_squares: u8,
@@ -6990,6 +7122,8 @@ pub mod live {
             requires_review: bool,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheFrameCoherence {
             fn evaluate(
                 summary: VCacheSquareChangeSummary,
@@ -7018,11 +7152,15 @@ pub mod live {
 
         const V_CACHE_PIECE_CLASSES: usize = 12;
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         fn v_cache_piece_index(piece: char) -> Option<usize> {
             b"PNBRQKpnbrqk".iter().position(|candidate| *candidate == piece as u8)
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCachePieceIdentityProfile {
             piece: u8,
             observations: u64,
@@ -7038,12 +7176,16 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCachePieceIdentityMemory {
             profiles: [VCachePieceIdentityProfile; V_CACHE_PIECE_CLASSES],
             total_classifications: u64,
             total_uncertain: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCachePieceIdentityMemory {
             fn default() -> Self {
                 Self {
@@ -7054,6 +7196,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCachePieceIdentityMemory {
             fn observe(
                 &mut self,
@@ -7117,6 +7261,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheMotionPattern {
             from_square: u8,
             to_square: u8,
@@ -7128,6 +7274,8 @@ pub mod live {
         }
 
         #[derive(Clone, Debug)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheMotionPatternMemory {
             patterns: Vec<VCacheMotionPattern>,
             repeated_patterns: u64,
@@ -7135,6 +7283,8 @@ pub mod live {
             corroborated_patterns: u64,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl Default for VCacheMotionPatternMemory {
             fn default() -> Self {
                 Self {
@@ -7146,6 +7296,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheMotionPatternMemory {
             fn observe(&mut self, movement: VCachePieceMovement) {
                 if let Some(pattern) = self.patterns.iter_mut().find(|pattern| {
@@ -7192,6 +7344,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheTemporalMemory {
             fn recent_change_mask(&self, since_sequence: u64) -> u64 {
                 self.squares.iter().enumerate().fold(0u64, |mask, (index, square)| {
@@ -7231,6 +7385,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheUncertaintyScheduler {
             fn pending_count(&self) -> usize {
                 self.candidates.iter().flatten().count()
@@ -7249,6 +7405,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheMotionPatternMemory {
             fn most_corroborated(&self) -> Option<&VCacheMotionPattern> {
                 self.patterns.iter().max_by_key(|pattern| {
@@ -7263,6 +7421,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheAnomalyDetector {
             fn severity_count(&self, minimum_severity: u8) -> usize {
                 self.squares.iter().filter(|square| square.severity >= minimum_severity).count()
@@ -7276,6 +7436,8 @@ pub mod live {
         }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        #[cfg(test)]
+        #[allow(dead_code)]
         struct VCacheTemporalDiagnostics {
             observations: u64,
             square_changes: u64,
@@ -7287,6 +7449,8 @@ pub mod live {
             cache_confidence_mean: f32,
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         impl VCacheTemporalDiagnostics {
             fn has_useful_history(&self) -> bool {
                 self.observations > 1 && self.board_history_len > 1
@@ -7304,6 +7468,8 @@ pub mod live {
             }
         }
 
+        #[cfg(test)]
+        #[allow(dead_code)]
         fn board_fingerprint(board: &[u8; 64]) -> u64 {
             board.iter().fold(0xcbf29ce484222325u64, |hash, piece| {
                 (hash ^ u64::from(*piece)).wrapping_mul(0x100000001b3)
@@ -7316,7 +7482,9 @@ pub mod live {
             overlay_original: Vec<u8>,
             apr_enhanced_squares: Vec<Image>,
             apr_indexes: Vec<usize>,
-            apr_considered_indexes: Vec<usize>,
+            apr_considered_mask: u64,
+            misses: Vec<(usize, u64)>,
+            uncertain_squares: Vec<(usize, f32, f32)>,
         }
 
         impl Default for ScanScratch {
@@ -7327,7 +7495,9 @@ pub mod live {
                     overlay_original: Vec::new(),
                     apr_enhanced_squares: Vec::with_capacity(APR_MAX_SQUARES_PER_SCAN),
                     apr_indexes: Vec::with_capacity(APR_MAX_SQUARES_PER_SCAN),
-                    apr_considered_indexes: Vec::with_capacity(APR_MAX_SQUARES_PER_SCAN),
+                    apr_considered_mask: 0,
+                    misses: Vec::with_capacity(64),
+                    uncertain_squares: Vec::with_capacity(64),
                 }
             }
         }
@@ -7335,19 +7505,8 @@ pub mod live {
         pub(super) struct VisionWorkspace {
             scratch: ScanScratch,
             cache: SquareRecognitionCache,
-            temporal: VCacheTemporalMemory,
-            transitions: VCacheTransitionLedger,
-            geometry_memory: VCacheGeometryMemory,
             lookup_stats: VCacheLookupStats,
-            event_history: [VCacheSquareEventHistory; 64],
-            uncertainty_scheduler: VCacheUncertaintyScheduler,
-            board_archive: VCacheBoardStateArchive,
-            movement_history: VCacheMovementHistory,
-            motion_patterns: VCacheMotionPatternMemory,
             model_epoch: VCacheModelEpoch,
-            square_lineage: VCacheSquareLineage,
-            frame_history: VCacheFrameHistory,
-            anomaly_detector: VCacheAnomalyDetector,
             scan_sequence: u64,
             geometry: Option<VisionGeometryKey>,
         }
@@ -7357,19 +7516,8 @@ pub mod live {
                 Self {
                     scratch: ScanScratch::default(),
                     cache: SquareRecognitionCache::default(),
-                    temporal: VCacheTemporalMemory::default(),
-                    transitions: VCacheTransitionLedger::default(),
-                    geometry_memory: VCacheGeometryMemory::default(),
                     lookup_stats: VCacheLookupStats::default(),
-                    event_history: std::array::from_fn(|_| VCacheSquareEventHistory::default()),
-                    uncertainty_scheduler: VCacheUncertaintyScheduler::default(),
-                    board_archive: VCacheBoardStateArchive::default(),
-                    movement_history: VCacheMovementHistory::default(),
-                    motion_patterns: VCacheMotionPatternMemory::default(),
                     model_epoch: VCacheModelEpoch::default(),
-                    square_lineage: VCacheSquareLineage::default(),
-                    frame_history: VCacheFrameHistory::default(),
-                    anomaly_detector: VCacheAnomalyDetector::default(),
                     scan_sequence: 0,
                     geometry: None,
                 }
@@ -7717,7 +7865,7 @@ pub mod live {
             let classify_started = Instant::now();
             let cache_lookup_started = Instant::now();
             let mut classified = [(None, 0.0f32, 0.0f32); 64];
-            let mut misses: Vec<(usize, u64)> = Vec::with_capacity(64);
+            scratch.misses.clear();
             for index in 0..64 {
                 let fingerprint = sampled_visual_fingerprint(&scratch.squares[index]);
                 if !should_force_square_recognition(scan_sequence, index) {
@@ -7730,11 +7878,11 @@ pub mod live {
                         continue;
                     }
                 }
-                misses.push((index, fingerprint));
+                scratch.misses.push((index, fingerprint));
                 workspace.lookup_stats.record_miss();
                 vision_performance().square_cache_misses.fetch_add(1, Ordering::Relaxed);
             }
-            let full_recognition_scan = misses.len() == 64;
+            let full_recognition_scan = scratch.misses.len() == 64;
             if full_recognition_scan {
                 vision_performance().full_recognition_scans.fetch_add(1, Ordering::Relaxed);
             }
@@ -7743,19 +7891,23 @@ pub mod live {
             );
             vision_performance().last_cnn_us.store(0, Ordering::Relaxed);
             vision_performance().last_apr_us.store(0, Ordering::Relaxed);
-            if !misses.is_empty() {
+            if !scratch.misses.is_empty() {
                 let engine = recognizer().ok_or("recognizer_unavailable")?;
                 let model = engine.lock().map_err(|_| "recognizer_lock_poisoned")?;
-                let uncached_squares: Vec<&Image> = misses.iter()
-                    .map(|(index, _)| &scratch.squares[*index]).collect();
+                let mut uncached_squares: [&Image; 64] =
+                    std::array::from_fn(|_| &scratch.squares[0]);
+                for (slot, (index, _)) in scratch.misses.iter().enumerate() {
+                    uncached_squares[slot] = &scratch.squares[*index];
+                }
                 let cnn_started = Instant::now();
-                let fresh = model.classify_board_refs_with_confidence(&uncached_squares)
-                    .map_err(|_| "piece_classifier_failed")?;
+                let fresh = model.classify_board_refs_with_confidence(
+                    &uncached_squares[..scratch.misses.len()]
+                ).map_err(|_| "piece_classifier_failed")?;
                 vision_performance().last_cnn_us.store(
                     cnn_started.elapsed().as_micros() as u64, Ordering::Relaxed
                 );
-                if fresh.len() != misses.len() { return Err("classifier_returned_wrong_square_count"); }
-                for ((index, _), result) in misses.iter().copied().zip(fresh.iter().copied()) {
+                if fresh.len() != scratch.misses.len() { return Err("classifier_returned_wrong_square_count"); }
+                for ((index, _), result) in scratch.misses.iter().copied().zip(fresh.iter().copied()) {
                     classified[index] = result;
                 }
 
@@ -7764,18 +7916,19 @@ pub mod live {
                 // untouched. V-Caching stores the final result after this one APR attempt.
                 let apr_started = Instant::now();
                 scratch.apr_indexes.clear();
-                scratch.apr_considered_indexes.clear();
-                let mut uncertain_squares: Vec<(usize, f32, f32)> = misses.iter()
-                    .zip(fresh.iter())
-                    .filter_map(|((index, _), (_, confidence, margin))| {
-                        let uncertain = !confidence.is_finite() || !margin.is_finite() ||
-                            *confidence < APR_CONFIDENCE_THRESHOLD || *margin < APR_MARGIN_THRESHOLD;
-                        uncertain.then_some((*index, *confidence, *margin))
-                    })
-                    .collect();
+                scratch.apr_considered_mask = 0;
+                scratch.uncertain_squares.clear();
+                scratch.uncertain_squares.extend(
+                    scratch.misses.iter().zip(fresh.iter())
+                        .filter_map(|((index, _), (_, confidence, margin))| {
+                            let uncertain = !confidence.is_finite() || !margin.is_finite() ||
+                                *confidence < APR_CONFIDENCE_THRESHOLD || *margin < APR_MARGIN_THRESHOLD;
+                            uncertain.then_some((*index, *confidence, *margin))
+                        })
+                );
                 // Spend the bounded APR budget on the weakest classifications first. Squares
                 // beyond this frame's cap remain uncached so later frames can process them.
-                uncertain_squares.sort_by(|left, right| {
+                scratch.uncertain_squares.sort_unstable_by(|left, right| {
                     let confidence_order = (if left.1.is_finite() { left.1 } else { f32::NEG_INFINITY })
                         .total_cmp(&(if right.1.is_finite() { right.1 } else { f32::NEG_INFINITY }));
                     confidence_order.then_with(|| {
@@ -7783,9 +7936,11 @@ pub mod live {
                             .total_cmp(&(if right.2.is_finite() { right.2 } else { f32::NEG_INFINITY }))
                     }).then_with(|| left.0.cmp(&right.0))
                 });
-                let apr_attempts = uncertain_squares.len().min(APR_MAX_SQUARES_PER_SCAN);
-                for (index, _, _) in uncertain_squares.into_iter().take(APR_MAX_SQUARES_PER_SCAN) {
-                    scratch.apr_considered_indexes.push(index);
+                let apr_attempts = scratch.uncertain_squares.len().min(APR_MAX_SQUARES_PER_SCAN);
+                for (index, _, _) in scratch.uncertain_squares.iter()
+                    .take(APR_MAX_SQUARES_PER_SCAN).copied()
+                {
+                    scratch.apr_considered_mask |= 1u64 << index;
                     let slot = scratch.apr_indexes.len();
                     if scratch.apr_enhanced_squares.len() <= slot {
                         scratch.apr_enhanced_squares.push(Image::new(0, 0, 1));
@@ -7801,9 +7956,13 @@ pub mod live {
                     vision_performance().apr_candidates.fetch_add(apr_attempts as u64, Ordering::Relaxed);
                 }
                 if !scratch.apr_indexes.is_empty() {
-                    let enhanced_images: Vec<&Image> = scratch.apr_indexes.iter().enumerate()
-                        .map(|(slot, _)| &scratch.apr_enhanced_squares[slot]).collect();
-                    match model.classify_board_refs_with_confidence(&enhanced_images) {
+                    let enhanced_count = scratch.apr_indexes.len();
+                    let mut enhanced_images: [&Image; APR_MAX_SQUARES_PER_SCAN] =
+                        std::array::from_fn(|_| &scratch.apr_enhanced_squares[0]);
+                    for (slot, image) in enhanced_images.iter_mut().enumerate().take(enhanced_count) {
+                        *image = &scratch.apr_enhanced_squares[slot];
+                    }
+                    match model.classify_board_refs_with_confidence(&enhanced_images[..enhanced_count]) {
                         Ok(enhanced_results) if enhanced_results.len() == scratch.apr_indexes.len() => {
                             for (slot, candidate) in enhanced_results.into_iter().enumerate() {
                                 let index = scratch.apr_indexes[slot];
@@ -7828,9 +7987,9 @@ pub mod live {
 
                 // A low-confidence fallback is deterministic for these exact pixels after its
                 // bounded APR attempt. StateOwner still enforces confidence and legal-move checks.
-                for (index, fingerprint) in misses.iter().copied() {
+                for (index, fingerprint) in scratch.misses.iter().copied() {
                     let result = classified[index];
-                    let apr_was_considered = scratch.apr_considered_indexes.contains(&index);
+                    let apr_was_considered = scratch.apr_considered_mask & (1u64 << index) != 0;
                     let safe_cached_result =
                         result.1.is_finite() && result.1 >= APR_CACHEABLE_CONFIDENCE &&
                         result.2.is_finite() && result.2 >= APR_CACHEABLE_MARGIN;
@@ -7848,7 +8007,6 @@ pub mod live {
                 }
             }
             vision_performance().last_classify_us.store(classify_started.elapsed().as_micros() as u64, Ordering::Relaxed);
-            let classified = classified.to_vec();
         
             // The CNN labels are in screen row-major order. Infer which army occupies the
             // lower ranks before converting to canonical a1..h8 square indexing.
@@ -8313,7 +8471,7 @@ pub mod live {
 
             #[test]
             fn frame_coherence_penalizes_uncertain_and_anomalous_squares() {
-                let mut history = VCacheFrameHistory::default();
+                let history = VCacheFrameHistory::default();
                 let mut summary = VCacheSquareChangeSummary::default();
                 summary.stable_mask = u64::MAX;
                 let clean = VCacheFrameCoherence::evaluate(summary, 0, &history);
@@ -8581,16 +8739,21 @@ pub mod live {
             }
 
             #[test]
-            fn periodic_recognition_is_spread_across_scans() {
+            fn periodic_recognition_batches_eight_squares_without_changing_refresh_cadence() {
                 let mut refreshed = [0u32; 64];
-                for sequence in 1..=60u64 {
+                let mut batches = 0usize;
+                for sequence in 1..=FULL_RECOGNITION_INTERVAL {
                     let forced: Vec<usize> = (0..64)
                         .filter(|index| should_force_square_recognition(sequence, *index))
                         .collect();
-                    assert!((1..=2).contains(&forced.len()));
+                    if !forced.is_empty() {
+                        assert_eq!(forced.len(), FULL_RECOGNITION_GROUP_SIZE);
+                        batches += 1;
+                    }
                     for index in forced { refreshed[index] += 1; }
                 }
                 assert_eq!(refreshed, [1u32; 64]);
+                assert_eq!(batches, FULL_RECOGNITION_GROUP_SIZE);
             }
 
             #[test]

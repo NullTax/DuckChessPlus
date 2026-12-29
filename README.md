@@ -21,18 +21,19 @@
 
 ### New
 
-- **Expanded Rust V Cache:** expanded the native visual cache with 16-byte visual descriptors, sampled fingerprints followed by exact visual verification, per-square temporal memory, confidence and stability histories, piece-identity profiles, appearance variants, visual lineage, board-position history, square-event histories, transition summaries, and board-geometry history.
+- **Expanded Rust V Cache:** expanded the active native visual cache with 16-byte visual descriptors, sampled fingerprints followed by mandatory exact-pixel verification, confidence-aware retention ranking, bounded per-square variants, periodic fresh recognition, and integrity auditing.
 - **Crash-report startup flow:** installs the crash handler from the Android Application lifecycle and presents pending crash/previous-exit reports at startup. The report dialog provides View and Close actions; View displays the first five report lines while the complete report remains stored. Pending reports are presented sequentially.
 
 ### Changes
 
-- **Larger but bounded visual cache:** increased the square-cache budget to 32 MiB and the per-square variant limit to eight. Cache retention uses confidence-aware ranking and bounded eviction; temporal histories and movement candidates also have explicit limits.
-- **Cache integrity and invalidation:** added integrity auditing, accounting repair, model/preprocessing epoch invalidation, uncertainty masks, anomaly/stability scoring, and frame-coherence diagnostics. Cache metrics expose invalidation and motion-hint activity.
+- **Larger but bounded visual cache:** increased the square-cache budget to 32 MiB and the per-square variant limit to eight. Cache retention uses confidence-aware ranking and bounded eviction. Periodic revalidation batches eight squares while preserving the previous 60-scan refresh interval for every square.
+- **Cache integrity and invalidation:** added integrity auditing, accounting repair, and model/preprocessing epoch invalidation. Cache hits still require compatible dimensions and versions, a matching sampled fingerprint, and exact pixel equality.
 - **Crash-report recovery:** supports JVM uncaught exceptions and Android historical process-exit reports where the OS provides them, including native crashes and ANRs. Reports use shared Crash storage when available and app-private fallback storage otherwise; duplicate historical reports are suppressed when a matching crash report already exists.
 
 ### Improvements
 
-- **Recognition continuity:** added bounded motion and transition hints plus uncertainty scheduling to help prioritize unstable or changed board regions without introducing adaptive memory allocation.
+- **Recognition hot-path efficiency:** reuses miss and APR candidate buffers, avoids a per-frame copy of all 64 classification results, and uses fixed-size reference arrays for CNN inputs. These changes reduce allocator activity without changing the recognizer, confidence thresholds, or APR acceptance rules.
+- **Endgame performance diagnostics:** existing search samples now also record board piece/pawn counts, capture-conversion time, native vision round-trip time, skipped-frame gaps, and the latest bounded vision diagnostic string alongside Stockfish depth, nodes/sec, Hash fill, RAM, and thermal state. The live-analysis publication interval is unchanged.
 - **Bounded report retention:** retains a limited number of reports per type and retries briefly when an Android historical exit report is still being written.
 
 ## v5.0

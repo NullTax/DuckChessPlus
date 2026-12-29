@@ -98,6 +98,11 @@ class LiveCaptureService : Service(), SettingsListener {
     @Volatile private var duckIdlerIdle = false
     @Volatile private var duckIdlerProbeIdle = false
     @Volatile private var lastDuckIdlerProbeAtMs = 0L
+    @Volatile private var lastVisionCaptureConvertUs = 0L
+    @Volatile private var lastVisionNativeRoundTripUs = 0L
+    @Volatile private var lastVisionFrameGap = 0L
+    @Volatile private var lastVisionFrameSequence = 0L
+    @Volatile private var lastVisionDiagnostics = "not-yet-available"
 
     private var mediaProjection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
@@ -685,6 +690,12 @@ class LiveCaptureService : Service(), SettingsListener {
     )
 
     private fun processCapturedFrame(frame: CapturedFrame) {
+        val previousSequence = lastVisionFrameSequence
+        lastVisionFrameGap = if (previousSequence > 0L) {
+            (frame.sequence - previousSequence - 1L).coerceAtLeast(0L)
+        } else 0L
+        lastVisionFrameSequence = frame.sequence
+        lastVisionCaptureConvertUs = frame.captureConvertUs
         val nativeStartedNs = SystemClock.elapsedRealtimeNanos()
         val result = NativeLivePipeline.processFrame(
             sessionId, frame.pixels, frame.width, frame.height, frame.sequence,
@@ -692,6 +703,8 @@ class LiveCaptureService : Service(), SettingsListener {
         )
         val nativeRoundTripUs =
             (SystemClock.elapsedRealtimeNanos() - nativeStartedNs) / 1_000L
+        lastVisionNativeRoundTripUs = nativeRoundTripUs
+        lastVisionDiagnostics = result?.diagnostics?.take(600) ?: "native-result-unavailable"
         if (result == null) {
             publishCaptureDiagnostic("Native Rust frame processing failed")
         } else {
@@ -1102,6 +1115,9 @@ class LiveCaptureService : Service(), SettingsListener {
             lastTelemetryGeneration = generation
             lastTelemetryElapsedMs = telemetryNow
             val metrics = snapshot.telemetry
+            val boardField = fen.substringBefore(' ')
+            val pieceCount = boardField.count { it in 'A'..'Z' || it in 'a'..'z' }
+            val pawnCount = boardField.count { it == 'P' || it == 'p' }
             ChessPlusStorage.recordEventDeferred(this, "search") {
                 JSONObject()
                     .put("request_generation", request)
@@ -1116,6 +1132,13 @@ class LiveCaptureService : Service(), SettingsListener {
                     .put("hashfull_permille", metrics?.hashFullPermille ?: 0)
                     .put("tablebase_hits", metrics?.tablebaseHits ?: 0L)
                     .put("elapsed_ms", metrics?.elapsedMs ?: 0L)
+                    .put("piece_count", pieceCount)
+                    .put("pawn_count", pawnCount)
+                    .put("non_pawn_piece_count", pieceCount - pawnCount)
+                    .put("capture_convert_us", lastVisionCaptureConvertUs)
+                    .put("vision_native_round_trip_us", lastVisionNativeRoundTripUs)
+                    .put("vision_frame_gap", lastVisionFrameGap)
+                    .put("vision_diagnostics", lastVisionDiagnostics)
                     .put("phase", "search_sample")
                     .put("device_and_applied_profile", stockfish.resourceTrackingSnapshot())
             }

@@ -16,6 +16,8 @@ jobs:
   verify:
     if: inputs.build_release
     runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: "-D warnings"
     steps:
       - name: Configure Git default branch
         run: git config --global init.defaultBranch main

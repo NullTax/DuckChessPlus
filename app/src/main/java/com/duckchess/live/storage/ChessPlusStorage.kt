@@ -74,7 +74,7 @@ object ChessPlusStorage {
             mainHandler.post { onComplete(false, null) }
             return
         }
-        enqueue(app) {
+        enqueue {
             try {
                 val root = sharedRoot()
                 // Rust idempotently creates Chess+ and its standard subfolders. Existing folders
@@ -143,7 +143,7 @@ object ChessPlusStorage {
      */
     private fun capturePreviousProcessExit(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        enqueue(context) {
+        enqueue {
             try {
                 val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@enqueue
                 if (hasValidAccess(context)) {
@@ -326,7 +326,7 @@ object ChessPlusStorage {
 
     fun exportSettings(context: Context, json: JSONObject) {
         val serialized = json.toString(2)
-        enqueue(context.applicationContext) {
+        enqueue {
             runCatching {
                 val config = requireWritableDirectory(File(sharedRoot(), "Config"))
                 writeTextFile(File(config, SETTINGS_FILE), serialized)
@@ -360,14 +360,14 @@ object ChessPlusStorage {
         addBreadcrumb(type)
         val payload = runCatching { JSONObject(details.toString()) }.getOrElse { JSONObject() }
         captureEngineContext(type, payload)
-        enqueue(context.applicationContext) { persistEvent(context.applicationContext, type, payload) }
+        enqueue { persistEvent(context.applicationContext, type, payload) }
     }
 
     fun recordEventDeferred(context: Context, type: String, details: () -> JSONObject) {
         if (type.isBlank()) return
         addBreadcrumb(type)
         val app = context.applicationContext
-        enqueue(app) {
+        enqueue {
             val payload = runCatching { JSONObject(details().toString()) }.getOrElse { JSONObject() }
             captureEngineContext(type, payload)
             persistEvent(app, type, payload)
@@ -439,14 +439,14 @@ object ChessPlusStorage {
             sessionStreamBytes[key] = 0L
         }
 
-        stream!!.write(encoded)
+        stream.write(encoded)
         stream.flush()
         sessionStreamBytes[key] = (sessionStreamBytes[key] ?: 0L) + encoded.size
     }
 
     private fun writeDeviceProfileAsync(context: Context) {
         val app = context.applicationContext
-        enqueue(app) {
+        enqueue {
             runCatching {
                 if (!hasValidAccess(app)) return@runCatching
                 val config = requireWritableDirectory(File(sharedRoot(), "Config"))
@@ -510,7 +510,7 @@ object ChessPlusStorage {
         return directory
     }
 
-    private fun enqueue(context: Context, action: () -> Unit) {
+    private fun enqueue(action: () -> Unit) {
         try {
             io.execute {
                 try { action() } catch (error: Exception) {
