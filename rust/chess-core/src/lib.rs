@@ -1251,7 +1251,7 @@ mod native_uci_info_accumulator_tests {
         assert!(accumulator.ingest("info depth 1 score cp 12 pv e2e4"));
         let start = Instant::now();
         assert!(accumulator.should_publish(true, start));
-        let _ = accumulator.payload(false, None);
+        let _ = accumulator.snapshot_payload(None, false, false);
         let published = Instant::now();
         assert!(!accumulator.should_publish(true, published + Duration::from_millis(39)));
         assert!(accumulator.should_publish(true, published + Duration::from_millis(40)));
@@ -1259,14 +1259,47 @@ mod native_uci_info_accumulator_tests {
     }
 
     #[test]
-    fn final_payload_contains_the_accumulated_lines_and_bestmove() {
+    fn native_snapshot_contains_the_complete_analysis_result() {
         let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
-        assert!(accumulator.ingest("info depth 9 score cp 22 pv e2e4 e7e5"));
-        let payload = accumulator.payload(true, Some("e2e4"));
+        assert!(accumulator.ingest(
+            "info depth 18 multipv 1 score cp 42 nodes 123 nps 4567 pv e2e4 e7e5 g1f3"
+        ));
+        let payload = accumulator.snapshot_payload(Some("e2e4"), false, true);
         let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["fen"], START);
         assert_eq!(value["final"], true);
-        assert_eq!(value["bestmove"], "e2e4");
-        assert_eq!(value["lines"][0]["move"], "e2e4");
+        assert_eq!(value["bestMove"], "e2e4");
+        assert_eq!(value["bestSan"], "e4");
+        assert_eq!(value["evaluation"]["type"], "CP");
+        assert_eq!(value["evaluation"]["value"], 42);
+        assert_eq!(value["depth"], 18);
+        assert_eq!(value["suggestions"][0]["move"], "e2e4");
+        assert_eq!(value["suggestions"][0]["category"], "best");
+        assert_eq!(value["telemetry"]["nodes"], 123);
+        assert_eq!(value["telemetry"]["nodesPerSecond"], 4567);
+        assert_eq!(value["isCheckmate"], false);
+    }
+
+    #[test]
+    fn native_snapshot_marks_mate_zero_only_when_bestmove_has_no_legal_move() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(!accumulator.ingest("info depth 0 score mate 0"));
+        assert!(accumulator.mate_zero);
+        let payload = accumulator.snapshot_payload(None, true, true);
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["isCheckmate"], true);
+        assert_eq!(value["evaluation"]["type"], "MATE");
+        assert_eq!(value["evaluation"]["value"], 0);
+    }
+
+    #[test]
+    fn non_checkmate_native_snapshot_does_not_promote_mate_zero_without_no_legal_bestmove() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(!accumulator.ingest("info depth 0 score mate 0"));
+        let payload = accumulator.snapshot_payload(None, false, true);
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["isCheckmate"], false);
+        assert!(value["evaluation"].is_null());
     }
 }
 
