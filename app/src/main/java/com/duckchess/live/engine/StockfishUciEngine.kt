@@ -14,7 +14,6 @@ import com.duckchess.live.model.AnalysisSnapshot
 import com.duckchess.live.model.EvalScore
 import com.duckchess.live.model.EvalType
 import com.duckchess.live.model.MoveSuggestion
-import com.duckchess.live.service.NativeLivePipeline
 import com.duckchess.live.storage.ChessPlusStorage
 import java.io.File
 import java.io.IOException
