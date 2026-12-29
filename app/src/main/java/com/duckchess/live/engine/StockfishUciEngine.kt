@@ -132,9 +132,6 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile
     private var nativeProcessHandle: Long? = null
 
-    @Volatile private var nativeFailed = false
-    @Volatile private var nativeFailureStreak = 0
-    @Volatile private var nextNativeRetryAtMs = 0L
     private val nativeRecoverySessionId = NEXT_NATIVE_RECOVERY_SESSION_ID.getAndIncrement()
     @Volatile private var lastNativeFailureDetail: String? = null
     @Volatile private var lastNativeLaunchFailure: String? = null
@@ -146,6 +143,14 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile private var activeNativeEngineName: String = "Stockfish native"
     @Volatile private var activeNativeEvalFile: String = "not reported"
     @Volatile private var activeNativeEvalFileSmall: String = "not reported"
+
+    private fun nativeRecoveryState() =
+        RustChessCore.nativeEngineRecoveryState(nativeRecoverySessionId)
+
+    private fun nativeRecoveryFailed(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        val state = nativeRecoveryState() ?: return true
+        return state.failureCount > 0 && !state.retryDue(nowElapsedMs)
+    }
 
     val engineStatus: String
         get() = activeBackendStatus
@@ -322,9 +327,9 @@ class StockfishUciEngine(private val context: Context) {
         requestActiveSearchStop()
         destroyProcess()
         wasmEngine.destroy()
-        nativeFailed = false
-        nativeFailureStreak = 0
-        nextNativeRetryAtMs = 0L
+        RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
+        lastNativeFailureDetail = null
+        lastNativeLaunchFailure = null
         activeEngineMode = null
         activeBackendStatus = "DuckIdler idle"
         synchronized(cacheLock) { analysisCache.clear() }
@@ -356,7 +361,7 @@ class StockfishUciEngine(private val context: Context) {
             }
         try {
             executor.execute {
-                if (nativeProcessHandle != null || nativeFailed) return@execute
+                if (nativeProcessHandle != null || nativeRecoveryFailed()) return@execute
                 activeEngineMode = selectedEngineKey
                 if (ensureNativeStartedOnce(settings.nativeEngineVersion)) {
                     activeBackendStatus = "Stockfish 19 Native · Ready"
@@ -496,8 +501,10 @@ class StockfishUciEngine(private val context: Context) {
         // A native crash is recoverable: retry after a bounded cooldown instead of
         // permanently pinning this engine selection to Lite until the user changes settings.
         val recoveryNowMs = SystemClock.elapsedRealtime()
-        val canRetryNative = RustChessCore.shouldRetryNativeEngine(nativeRecoverySessionId, recoveryNowMs) == true
-        if (selectedMode == "full" && nativeFailed && canRetryNative) nativeFailed = false
+        val recoveryState = RustChessCore.nativeEngineRecoveryState(nativeRecoverySessionId)
+        val nativeFailed = recoveryState == null ||
+            (recoveryState.failureCount > 0 && !recoveryState.retryDue(recoveryNowMs))
+        val nativeFailureStreak = recoveryState?.failureCount ?: 1
         // Never let a cached Lite result short-circuit a scheduled native Full recovery.
         if (!continuous && !(selectedMode == "full" &&
                 (nativeFailed || nativeFailureStreak > 0)
@@ -563,8 +570,7 @@ class StockfishUciEngine(private val context: Context) {
             StockfishEngineAssets.isFullInstalled(context)
         val wasmHashMb = resourceProfile().second.coerceAtMost(128)
         val recoverySuffix = if (selectedMode == "full" && nativeFailed) {
-            val retryNowMs = SystemClock.elapsedRealtime()
-            val remainingMs = RustChessCore.remainingNativeEngineRetryMs(nativeRecoverySessionId, retryNowMs)
+            val remainingMs = recoveryState?.remainingDelayMs(SystemClock.elapsedRealtime())
             if (remainingMs == null) " · Native retry coordinator unavailable"
             else " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
         } else ""
@@ -666,9 +672,6 @@ class StockfishUciEngine(private val context: Context) {
         ensureStarted(nativeEngineVersion, hashMbOverride)
 
     private fun clearNativeFailureState() {
-        nativeFailed = false
-        nativeFailureStreak = 0
-        nextNativeRetryAtMs = 0L
         lastNativeFailureDetail = null
         lastNativeLaunchFailure = null
         RustChessCore.resetNativeEngineRecovery(nativeRecoverySessionId)
@@ -681,20 +684,14 @@ class StockfishUciEngine(private val context: Context) {
     private fun recordNativeFailure(reason: String, error: Throwable?) {
         val nowElapsedMs = SystemClock.elapsedRealtime()
         val rustState = RustChessCore.recordNativeEngineFailure(nativeRecoverySessionId, nowElapsedMs)
-        nativeFailed = true
-        if (rustState == null || rustState.size < 2) {
-            nativeFailureStreak = 0
-            nextNativeRetryAtMs = Long.MAX_VALUE
+        if (rustState == null) {
             lastNativeFailureDetail = "$reason: Rust recovery coordinator unavailable"
             activeBackendStatus = "Native Full failed · Rust recovery coordinator unavailable"
             Log.e("DuckChessEngine", activeBackendStatus, error)
             return
         }
-        val streak = rustState[0].toInt().coerceIn(1, 6)
-        val retryAt = rustState[1].coerceAtLeast(nowElapsedMs)
-        val delayMs = (retryAt - nowElapsedMs).coerceAtLeast(0L)
-        nativeFailureStreak = streak
-        nextNativeRetryAtMs = retryAt
+        val streak = rustState.failureCount
+        val delayMs = rustState.remainingDelayMs(nowElapsedMs)
         lastNativeFailureDetail = "$reason: ${error?.message ?: lastNativeLaunchFailure ?: "no additional error detail"}"
         ChessPlusStorage.recordEvent(
             context, "engine_failure",
@@ -735,10 +732,11 @@ class StockfishUciEngine(private val context: Context) {
      * Any newer board request cancels this scheduled retry and always wins.
      */
     private fun scheduleNativeRecovery(expectedGeneration: Long, expectedFen: String) {
-        if (nextNativeRetryAtMs == Long.MAX_VALUE) return
+        val state = nativeRecoveryState() ?: return
+        if (state.failureCount == 0) return
         val request = latestAsyncRequest ?: return
         if (request.generation != expectedGeneration || request.position.toFen() != expectedFen) return
-        val delayMs = (nextNativeRetryAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(250L)
+        val delayMs = state.remainingDelayMs(SystemClock.elapsedRealtime()).coerceAtLeast(250L)
         synchronized(nativeRecoveryLock) {
             nativeRecoveryFuture?.cancel(false)
             nativeRecoveryFuture = try {
