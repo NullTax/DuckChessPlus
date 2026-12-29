@@ -5332,6 +5332,9 @@ pub mod live {
             model_version: u32,
             preprocess_version: u32,
             sampled_fingerprint: u64,
+            /// Coarse visual descriptor used only to reject obviously incompatible variants.
+            /// Exact pixels remain mandatory before a cached classification can be reused.
+            visual_descriptor: [u8; 16],
             pixels: Vec<u8>,
             result: (Option<char>, f32, f32),
             sequence: u64,
@@ -5373,6 +5376,7 @@ pub mod live {
                         continue;
                     }
                     if entry.sampled_fingerprint != sampled_fingerprint { continue; }
+                    if entry.visual_descriptor != visual_descriptor(image) { continue; }
                     fingerprint_candidate_seen = true;
                     // Fingerprints are rejection filters only. Exact bytes always decide a hit.
                     vision_performance().square_cache_exact_checks.fetch_add(1, Ordering::Relaxed);
@@ -5415,6 +5419,7 @@ pub mod live {
                         entry.model_version == SQUARE_RECOGNITION_MODEL_VERSION &&
                         entry.preprocess_version == SQUARE_RECOGNITION_PREPROCESS_VERSION &&
                         entry.sampled_fingerprint == sampled_fingerprint &&
+                        entry.visual_descriptor == visual_descriptor(image) &&
                         entry.pixels.as_slice() == image.data.as_slice()
                 }) {
                     if entry.sequence > sequence { return; }
@@ -5465,6 +5470,7 @@ pub mod live {
                         model_version: SQUARE_RECOGNITION_MODEL_VERSION,
                         preprocess_version: SQUARE_RECOGNITION_PREPROCESS_VERSION,
                         sampled_fingerprint,
+                        visual_descriptor: visual_descriptor(image),
                         pixels: image.data.clone(),
                         result,
                         sequence,
@@ -5502,6 +5508,32 @@ pub mod live {
                 removed
             }
 
+        }
+
+        /// Builds a deterministic, low-cost descriptor from a 4x4 grid of local
+        /// luminance samples. It is a cache candidate filter, never a recognition result.
+        fn visual_descriptor(image: &Image) -> [u8; 16] {
+            let mut descriptor = [0u8; 16];
+            if image.width == 0 || image.height == 0 || image.channels == 0 || image.data.is_empty() {
+                return descriptor;
+            }
+            for gy in 0..4usize {
+                for gx in 0..4usize {
+                    let x = ((gx * 2 + 1) * image.width / 8).min(image.width - 1);
+                    let y = ((gy * 2 + 1) * image.height / 8).min(image.height - 1);
+                    let offset = (y * image.width + x).saturating_mul(image.channels);
+                    descriptor[gy * 4 + gx] = image.data.get(offset).copied().unwrap_or(0);
+                }
+            }
+            descriptor
+        }
+
+        /// Hamming-like byte distance for coarse descriptors. Kept available for
+        /// diagnostics and future multi-variant lookup policies.
+        fn visual_descriptor_distance(left: &[u8; 16], right: &[u8; 16]) -> u16 {
+            left.iter().zip(right.iter())
+                .map(|(a, b)| (a.abs_diff(*b) > 24) as u16)
+                .sum()
         }
 
         fn sampled_visual_fingerprint(image: &Image) -> u64 {
@@ -6089,6 +6121,26 @@ pub mod live {
         mod tests {
             use super::*;
         
+            #[test]
+            fn visual_descriptor_is_deterministic_and_dimension_sensitive() {
+                let image = Image { width: 8, height: 8, channels: 1, data: (0..64).collect() };
+                let same = image.clone();
+                assert_eq!(visual_descriptor(&image), visual_descriptor(&same));
+                let mut changed = image.clone();
+                changed.data[0] = 255;
+                assert_eq!(visual_descriptor(&image), visual_descriptor(&changed));
+                changed.data[36] = 255;
+                assert_ne!(visual_descriptor(&image), visual_descriptor(&changed));
+            }
+
+            #[test]
+            fn visual_descriptor_distance_is_bounded_to_sixteen_cells() {
+                let a = [0u8; 16];
+                let b = [255u8; 16];
+                assert_eq!(visual_descriptor_distance(&a, &a), 0);
+                assert_eq!(visual_descriptor_distance(&a, &b), 16);
+            }
+
             #[test]
             fn dimensions_are_checked_before_allocating() {
                 assert!(scan_frame(&[], 100, 100, &[], false).is_err());

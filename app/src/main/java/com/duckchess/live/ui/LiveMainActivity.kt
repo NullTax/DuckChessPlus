@@ -110,8 +110,31 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         setContentView(buildContentView())
         applyWindowOverlayProtection(window)
+        window.decorView.post { showPendingCrashReport() }
         LiveStateRepository.addListener(this)
         checkForGitHubUpdateOnce(currentAppVersionName())
+    }
+
+    private fun showPendingCrashReport() {
+        if (isFinishing || isDestroyed) return
+        val pending = ChessPlusStorage.pendingCrashReport(this) ?: return
+        val (reportPath, preview) = pending
+        AlertDialog.Builder(this)
+            .setTitle("DuckChess+ Crashed")
+            .setPositiveButton("View") { _, _ ->
+                ChessPlusStorage.acknowledgeCrashReport(this, reportPath)
+                AlertDialog.Builder(this)
+                    .setMessage(preview)
+                    .setPositiveButton("Close", null)
+                    .show()
+            }
+            .setNegativeButton("Close") { _, _ ->
+                ChessPlusStorage.acknowledgeCrashReport(this, reportPath)
+            }
+            .setOnCancelListener {
+                ChessPlusStorage.acknowledgeCrashReport(this, reportPath)
+            }
+            .show()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {

@@ -270,6 +270,52 @@ object ChessPlusStorage {
         }
     }
 
+    /**
+     * Returns the newest crash report not yet acknowledged by the user.
+     * Both shared Chess+ storage and private app storage are checked so crash
+     * reporting remains functional when All files access was declined.
+     */
+    fun pendingCrashReport(context: Context): Pair<String, String>? {
+        val app = context.applicationContext
+        val candidates = linkedSetOf<File>()
+        if (hasValidAccess(app)) candidates += File(sharedRoot(), "Crash")
+        candidates += File(app.filesDir, "Crash")
+        val prefs = app.getSharedPreferences("chess_plus_crash_reports", Context.MODE_PRIVATE)
+        val handled = prefs.getStringSet("acknowledged_reports", emptySet()).orEmpty()
+        val report = candidates.asSequence()
+            .filter { it.isDirectory }
+            .flatMap { it.listFiles()?.asSequence() ?: emptySequence() }
+            .filter { file ->
+                file.isFile && file.length() in 1L..MAX_CRASH_REPORT_BYTES.toLong() &&
+                    (file.name.startsWith("crash-") || file.name.startsWith("previous-exit-")) &&
+                    file.name.endsWith(".txt") && file.absolutePath !in handled
+            }
+            .maxByOrNull { it.lastModified() } ?: return null
+        val preview = runCatching {
+            report.bufferedReader(Charsets.UTF_8).use { reader ->
+                buildList {
+                    repeat(5) {
+                        val line = reader.readLine() ?: return@repeat
+                        add(line.replace(Regex("[\\r\\n\\t]"), " ").take(180))
+                    }
+                }.joinToString("\n")
+            }
+        }.getOrDefault("")
+        if (preview.isBlank()) return null
+        return report.absolutePath to preview
+    }
+
+    /** Acknowledges one report without deleting the full diagnostic record. */
+    fun acknowledgeCrashReport(context: Context, reportPath: String) {
+        if (reportPath.isBlank()) return
+        val prefs = context.applicationContext.getSharedPreferences(
+            "chess_plus_crash_reports", Context.MODE_PRIVATE
+        )
+        val updated = prefs.getStringSet("acknowledged_reports", emptySet()).orEmpty().toMutableSet()
+        updated += reportPath
+        prefs.edit().putStringSet("acknowledged_reports", updated).apply()
+    }
+
     fun exportSettings(context: Context, json: JSONObject) {
         val serialized = json.toString(2)
         enqueue(context.applicationContext) {
