@@ -203,7 +203,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             if (connected) {
                 val restored = settingsJson?.let(settingsStore::restoreFromExternalJson) == true
                 if (settingsJson == null) {
-                    ChessPlusStorage.exportSettings(this, settingsStore.exportSettingsJson())
+                    ChessPlusStorage.exportSettings(settingsStore.exportSettingsJson())
                 }
                 if (restored) syncControlsFromSettings()
                 ChessPlusStorage.beginSession(this)

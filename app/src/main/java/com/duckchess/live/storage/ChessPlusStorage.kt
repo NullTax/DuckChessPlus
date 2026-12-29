@@ -324,7 +324,7 @@ object ChessPlusStorage {
         prefs.edit().putStringSet("acknowledged_reports", updated).apply()
     }
 
-    fun exportSettings(context: Context, json: JSONObject) {
+    fun exportSettings(json: JSONObject) {
         val serialized = json.toString(2)
         enqueue {
             runCatching {

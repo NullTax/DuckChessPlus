@@ -73,7 +73,7 @@ class SettingsStore private constructor(context: Context) {
             .putBoolean(KEY_UNCLEAR_PROTECTION, next.unclearProtectionEnabled)
             .putBoolean(KEY_AUTO_PLAY, next.autoPlayEnabled)
             .apply()
-        ChessPlusStorage.exportSettings(appContext, settingsToJson(next))
+        ChessPlusStorage.exportSettings(settingsToJson(next))
         for (l in listeners) {
             l.onSettingsChanged(next)
         }
