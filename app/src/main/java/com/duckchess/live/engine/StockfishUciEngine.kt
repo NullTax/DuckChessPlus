@@ -213,6 +213,7 @@ class StockfishUciEngine(private val context: Context) {
     @Volatile private var configuredNativeThreads: Int = -1
     @Volatile private var configuredNativeHashMb: Int = -1
     private var configuredWasmSkill: Int = -1
+    private var appliedHashOverride: Int? = null
     @Volatile private var configuredWasmHashMb: Int = -1
     private var pendingWasmBestMoves: Int = 0
     private var consecutiveWasmTimeouts: Int = 0
@@ -781,6 +782,26 @@ class StockfishUciEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Updates the running, idle engine in place instead of restarting it. Free RAM moves
+     * constantly, so Hash is only resized when the setting changes or it is off by over 2x.
+     */
+    private fun applyResourceProfile(handle: Long, hashMbOverride: Int?): Boolean {
+        val (threads, hashMb) = resourceProfile(hashMbOverride)
+        if (threads != configuredNativeThreads) {
+            if (!NativeStockfishTransport.write(handle, "setoption name Threads value $threads")) return false
+            configuredNativeThreads = threads
+        }
+        if (hashMbOverride != appliedHashOverride ||
+            configuredNativeHashMb !in (hashMb / 2)..(hashMb * 2)
+        ) {
+            if (!NativeStockfishTransport.write(handle, "setoption name Hash value $hashMb")) return false
+            configuredNativeHashMb = hashMb
+            appliedHashOverride = hashMbOverride
+        }
+        return true
+    }
+
     private fun ensureStarted(nativeEngineVersion: String, hashMbOverride: Int? = null): Boolean {
         lastNativeLaunchFailure = null
         val launchStartedAtMs = SystemClock.elapsedRealtime()
@@ -788,14 +809,10 @@ class StockfishUciEngine(private val context: Context) {
         if (existing != null) {
             val ready = NativeStockfishTransport.isAlive(existing)
             if (ready) {
-                val desiredProfile = resourceProfile(hashMbOverride)
-                if (configuredNativeThreads == desiredProfile.first &&
-                    configuredNativeHashMb == desiredProfile.second
-                ) {
+                if (applyResourceProfile(existing, hashMbOverride)) {
                     Log.i("DuckChessEngine", "native_process_reused warmReadyMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} threads=${configuredNativeThreads} hashMb=${configuredNativeHashMb}")
                     return true
                 }
-                Log.i("DuckChessEngine", "native_resource_profile_refresh oldThreads=${configuredNativeThreads} oldHashMb=${configuredNativeHashMb} newThreads=${desiredProfile.first} newHashMb=${desiredProfile.second}")
             }
             destroyProcess()
         }
@@ -835,6 +852,7 @@ class StockfishUciEngine(private val context: Context) {
             activeNativeEvalFileSmall = startup.optString("eval_file_small").takeIf { it.isNotBlank() } ?: "not reported"
             configuredNativeThreads = startup.optInt("threads", profile.first)
             configuredNativeHashMb = startup.optInt("hash_mb", profile.second)
+            appliedHashOverride = hashMbOverride
             Log.i("DuckChessEngine", "native_process_started_rust launchMs=${SystemClock.elapsedRealtime() - launchStartedAtMs} bytes=${bin.length()} threads=${configuredNativeThreads} hashMb=${configuredNativeHashMb}")
             val startedEngineName = activeNativeEngineName
             val startedEvalFile = activeNativeEvalFile
