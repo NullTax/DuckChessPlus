@@ -18,8 +18,8 @@ object OpeningBook {
         .map { it.key }
         .toSet()
 
-    // Opening move sequences are stored and resolved only by the Rust catalogue.
-    // Kotlin retains display labels above for the Android settings UI.
+    // Rust owns the opening catalogue and all guidance decisions.
+    // This object adapts native entries and preferences to Android UI models.
     private fun nativeLines(white: Boolean, entries: List<OpeningEntry>): Map<String, List<List<String>>> {
         if (!RustChessCore.isNativeAvailable) return emptyMap()
         return entries.asSequence()
