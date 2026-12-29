@@ -960,8 +960,6 @@ class StockfishUciEngine(private val context: Context) {
         onUpdate: ((AnalysisSnapshot) -> Unit)? = null,
         positionCommand: String? = null
     ): AnalysisSnapshot {
-        val legalCount = pos.legalMoves().size
-
         // Drain any pending bestmove from a previously interrupted search BEFORE sending isready
         if (pendingWasmBestMoves > 0) {
             wasmEngine.sendCommand("stop")
@@ -993,19 +991,18 @@ class StockfishUciEngine(private val context: Context) {
         // stockfish.wasm supports Skill Level (0..20), NOT UCI_LimitStrength / UCI_Elo
         // Stockfish.js Lite and Full expose the same Skill Level range (0..20).
         // The UI maps its approximate 200..3150 strength scale onto that range.
-        val targetSkill = if (elo == null) {
-            20
-        } else {
-            (((elo.coerceIn(200, 3150) - 200) * 20) / (3150 - 200)).coerceIn(0, 20)
-        }
+        val targetSkill = RustChessCore.wasmSkillLevel(elo)
+            ?: throw IOException("Rust WASM skill policy is unavailable")
         if (targetSkill != configuredWasmSkill) {
             wasmEngine.sendCommand("setoption name Skill Level value $targetSkill")
             configuredWasmSkill = targetSkill
         }
 
         wasmEngine.sendCommand("setoption name UCI_ShowWDL value true")
-        val searchPv = multipv.coerceIn(1, min(MAX_MULTIPV, legalCount.coerceAtLeast(1)))
-        val wasmHashMb = resourceProfile().second.coerceAtMost(128)
+        val searchPv = RustChessCore.clampUciMultiPv(pos.toFen(), multipv)
+            ?: throw IOException("Rust WASM MultiPV policy is unavailable")
+        val wasmHashMb = RustChessCore.wasmHashMb(resourceProfile().second)
+            ?: throw IOException("Rust WASM Hash policy is unavailable")
         if (wasmHashMb != configuredWasmHashMb) {
             wasmEngine.sendCommand("setoption name Hash value $wasmHashMb")
             configuredWasmHashMb = wasmHashMb
@@ -1019,7 +1016,15 @@ class StockfishUciEngine(private val context: Context) {
         wasmSearchActive = true
         var sentStop = false
         var stopRequestedAtMs = 0L
+        var wasmAccumulatorStarted = false
         try {
+            if (!RustChessCore.beginWasmUciAccumulator(
+                    nativeRecoverySessionId, reqGen, pos.toFen(), searchPv
+                )
+            ) {
+                throw IOException("Rust WASM UCI accumulator could not be initialized")
+            }
+            wasmAccumulatorStarted = true
             pendingWasmBestMoves++
             wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
             // Mirror the native stop-before-go guard for the WASM engine path.
@@ -1029,14 +1034,12 @@ class StockfishUciEngine(private val context: Context) {
                 stopRequestedAtMs = System.currentTimeMillis()
             }
 
-            val pvMap = HashMap<Int, EngineLine>()
             var bestMove: String? = null
             var gotBestMove = false
             var noLegalBestMove = false
-            var sawMateZero = false
+            var firstInfoLogged = false
             val timeoutAt = if (continuous) Long.MAX_VALUE else System.currentTimeMillis() + clampedMovetime + 2800L
 
-            var lastUpdateAt = 0L
             var lastEngineActivityAt = System.currentTimeMillis()
             while (continuous || System.currentTimeMillis() < timeoutAt) {
                 if (!sentStop && !isCurrentRequest(reqGen)) {
@@ -1063,16 +1066,22 @@ class StockfishUciEngine(private val context: Context) {
                     is WebViewStockfishEngine.EngineEvent.UciLine -> {
                         val line = ev.text
                         if (line.startsWith("info ")) {
-                            if (NativeLivePipeline.uciLineReportsMateZero(line)) sawMateZero = true
-                            if (line.contains(" pv ")) {
-                                val parsed = parseInfoLine(pos, line)
-                                if (parsed != null) {
-                                    pvMap[parsed.rank] = parsed
-                                    val now = System.currentTimeMillis()
-                                    if (onUpdate != null && now - lastUpdateAt >= LIVE_UPDATE_INTERVAL_MS && isCurrentRequest(reqGen)) {
-                                        lastUpdateAt = now
-                                        onUpdate(buildSnapshotFromPvMap(pos, pvMap, null, multipv))
+                            val payload = RustChessCore.accumulateWasmUciInfo(
+                                nativeRecoverySessionId, reqGen, line, onUpdate != null
+                            )
+                            if (payload != null && isCurrentRequest(reqGen)) {
+                                runCatching {
+                                    val snapshot = decodeNativeAnalysisSnapshot(pos, payload)
+                                    if (!firstInfoLogged && snapshot.depth > 0) {
+                                        firstInfoLogged = true
+                                        Log.i(
+                                            "DuckChessEngine",
+                                            "wasm_first_info generation=${reqGen} firstInfoMs=${SystemClock.elapsedRealtime() - searchStartedAtMs} depth=${snapshot.depth}"
+                                        )
                                     }
+                                    onUpdate?.invoke(snapshot)
+                                }.onFailure { error ->
+                                    Log.w("DuckChessEngine", "wasm_analysis_snapshot_decode_failed generation=${reqGen}", error)
                                 }
                             }
                         } else if (line.startsWith("bestmove ")) {
@@ -1081,7 +1090,7 @@ class StockfishUciEngine(private val context: Context) {
                             val parts = line.split(Regex("\\s+"))
                             noLegalBestMove = parts.getOrNull(1) == "(none)"
                             if (parts.size >= 2 && parts[1] != "(none)") {
-                                bestMove = pos.parseUciMove(parts[1])?.uci()
+                                bestMove = parts[1].takeIf { it.length in 4..5 }
                             }
                             break
                         }
@@ -1089,19 +1098,23 @@ class StockfishUciEngine(private val context: Context) {
                 }
             }
 
-            if (!gotBestMove && (pvMap.isEmpty() || continuous)) {
-                throw IOException("WASM Stockfish ended continuous search before a clean bestmove")
+            if (!gotBestMove) {
+                throw IOException("WASM Stockfish ended search before a clean bestmove")
             }
 
-            val baseSnapshot = buildSnapshotFromPvMap(pos, pvMap, bestMove, multipv)
-            val snapshot = if (sawMateZero && gotBestMove && noLegalBestMove) {
-                baseSnapshot.copy(evaluation = EvalScore(EvalType.MATE, 0), isCheckmate = true)
-            } else baseSnapshot
+            val snapshotPayload = RustChessCore.finishWasmUciAccumulator(
+                nativeRecoverySessionId, reqGen, bestMove, noLegalBestMove
+            ) ?: throw IOException("Rust WASM UCI accumulator did not return a final snapshot")
+            wasmAccumulatorStarted = false
+            val snapshot = decodeNativeAnalysisSnapshot(pos, snapshotPayload)
             if (!sentStop && gotBestMove && isCurrentRequest(reqGen) && snapshot.bestMove != null) {
                 putCachedAnalysis(cacheKey, snapshot)
             }
             return snapshot
         } finally {
+            if (wasmAccumulatorStarted) {
+                RustChessCore.clearWasmUciAccumulator(nativeRecoverySessionId, reqGen)
+            }
             wasmSearchActive = false
         }
     }
