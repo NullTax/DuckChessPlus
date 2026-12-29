@@ -10,10 +10,10 @@ internal object NativeStockfishTransport {
     } catch (_: UnsatisfiedLinkError) { false }
       catch (_: SecurityException) { false }
 
-    fun start(handle: Long, executablePath: String, threads: Int, hashMb: Int): JSONObject {
+    fun start(handle: Long, executablePath: String, hashKey: String, threads: Int, hashMb: Int): JSONObject {
         if (!loaded || handle <= 0L) throw java.io.IOException("Native Stockfish transport unavailable")
         val result = runCatching {
-            nativeStart(handle, executablePath, threads, hashMb)
+            nativeStart(handle, executablePath, hashKey, threads, hashMb)
         }.getOrElse { throw java.io.IOException("Rust Stockfish startup failed", it) }
             ?: throw java.io.IOException("Rust Stockfish startup returned no result")
         if (result.startsWith(ERROR_PREFIX)) throw java.io.IOException(result.removePrefix(ERROR_PREFIX))
@@ -80,7 +80,7 @@ internal object NativeStockfishTransport {
     }
 
     private const val ERROR_PREFIX = "\u0000ERROR:"
-    @JvmStatic private external fun nativeStart(handle: Long, executablePath: String, threads: Int, hashMb: Int): String?
+    @JvmStatic private external fun nativeStart(handle: Long, executablePath: String, hashKey: String, threads: Int, hashMb: Int): String?
     @JvmStatic private external fun nativeIsAlive(handle: Long): Boolean
     @JvmStatic private external fun nativeWrite(handle: Long, command: String): Boolean
     @JvmStatic private external fun nativeApplyResourceProfile(
