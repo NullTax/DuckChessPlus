@@ -7777,6 +7777,9 @@ pub mod live {
         ) -> Result<VisionObservation, &'static str> {
             if width < 160 || height < 160 || width > 4096 || height > 4096 ||
                 width.checked_mul(height).ok_or("frame_size_overflow")? != argb.len() || argb.len() > 16_000_000 { return Err("invalid_frame_dimensions"); }
+            let scan_started = std::time::Instant::now();
+            let mut cache_prune_us = 0u64;
+            let mut cache_audit_us = 0u64;
             workspace.scan_sequence = workspace.scan_sequence.wrapping_add(1).max(1);
             let scan_sequence = workspace.scan_sequence;
             if workspace.model_epoch.observe_versions(
@@ -7788,7 +7791,9 @@ pub mod live {
                 vision_performance().square_cache_bytes.store(0, Ordering::Relaxed);
             }
             if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
+                let maintenance_started = Instant::now();
                 workspace.cache.prune_stale(scan_sequence);
+                cache_prune_us = maintenance_started.elapsed().as_micros() as u64;
             }
             let locate_started = Instant::now();
             let located = crate::locate_board_tracked_rust(argb, width, height)
@@ -8004,7 +8009,9 @@ pub mod live {
                 }
             }
             if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
+                let maintenance_started = Instant::now();
                 let integrity = workspace.cache.audit_integrity(scan_sequence, true);
+                cache_audit_us = maintenance_started.elapsed().as_micros() as u64;
                 if integrity.repaired {
                     workspace.lookup_stats.record_invalidation();
                 }
@@ -8058,7 +8065,7 @@ pub mod live {
             if left < 0 || top < 0 || size < 120 || left + size > width as i32 ||
                 top + size > height as i32 { return Err("invalid_board_bounds"); }
         
-            Ok(VisionObservation {
+            let observation = VisionObservation {
                 board,
                 square_confidences: confidences,
                 square_margins: margins,
@@ -8068,7 +8075,45 @@ pub mod live {
                 left,
                 top,
                 size,
-            })
+            };
+            let total_scan_us = scan_started.elapsed().as_micros() as u64;
+            if total_scan_us >= 40_000 {
+                let now_unix_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let previous_log_ms = crate::LAST_SLOW_VISION_LOG_UNIX_MS.load(Ordering::Relaxed);
+                if now_unix_ms.saturating_sub(previous_log_ms) >= 1_000 &&
+                    crate::LAST_SLOW_VISION_LOG_UNIX_MS.compare_exchange(
+                        previous_log_ms, now_unix_ms, Ordering::Relaxed, Ordering::Relaxed
+                    ).is_ok()
+                {
+                    let piece_count = observation.board.iter().filter(|piece| **piece != b'.').count();
+                    let performance = vision_performance();
+                    crate::core_log(&format!(
+                        "vision.slow_scan total_us={} sequence={} pieces={} misses={} uncertain={} apr_used={} cache_bytes={} locate_us={} prepare_us={} cache_lookup_us={} cnn_us={} apr_us={} classify_us={} cache_prune_us={} cache_audit_us={} track_hits={} full_searches={} workspace_bypasses={}",
+                        total_scan_us,
+                        scan_sequence,
+                        piece_count,
+                        scratch.misses.len(),
+                        scratch.uncertain_squares.len(),
+                        scratch.apr_indexes.len(),
+                        performance.square_cache_bytes.load(Ordering::Relaxed),
+                        performance.last_locate_us.load(Ordering::Relaxed),
+                        performance.last_prepare_us.load(Ordering::Relaxed),
+                        performance.last_cache_lookup_us.load(Ordering::Relaxed),
+                        performance.last_cnn_us.load(Ordering::Relaxed),
+                        performance.last_apr_us.load(Ordering::Relaxed),
+                        performance.last_classify_us.load(Ordering::Relaxed),
+                        cache_prune_us,
+                        cache_audit_us,
+                        performance.board_track_hits.load(Ordering::Relaxed),
+                        performance.board_track_full_searches.load(Ordering::Relaxed),
+                        performance.workspace_lock_bypasses.load(Ordering::Relaxed),
+                    ));
+                }
+            }
+            Ok(observation)
         }
         
         #[cfg(test)]
@@ -19926,6 +19971,7 @@ const RUST_CRASH_REPORT_MAX_BYTES: usize = 96 * 1024;
 const RUST_CRASH_REPORT_MAX_FILES: usize = 50;
 static RUST_CRASH_DIRECTORY: OnceLock<std::path::PathBuf> = OnceLock::new();
 static RUST_CRASH_REPORT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static LAST_SLOW_VISION_LOG_UNIX_MS: AtomicU64 = AtomicU64::new(0);
 static RUST_CRASH_REPORTING_INSTALL: std::sync::Once = std::sync::Once::new();
 
 fn rust_crash_package_name() -> Option<String> {
@@ -20170,7 +20216,9 @@ mod rust_crash_reporting_tests {
         assert!(name.starts_with("crash-rust-"));
         assert!(name.ends_with(".txt"));
         assert_eq!(std::fs::read(&path).expect("report should be readable"), report);
-        assert!(!directory.join(format!(".{}.tmp", name)).exists());
+        assert!(!std::fs::read_dir(&directory).expect("report directory should be readable")
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp")));
 
         let _ = std::fs::remove_dir_all(directory);
     }
