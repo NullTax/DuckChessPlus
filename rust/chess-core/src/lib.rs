@@ -13483,6 +13483,24 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRecordE
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeGetEngineRecoveryState(
+    mut env: JNIEnv<'_>, _class: JClass, session_id: jlong,
+) -> jlongArray {
+    if session_id <= 0 { return std::ptr::null_mut(); }
+    let (failure_count, retry_at_ms) = {
+        let states = native_engine_recovery_states().lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        states.get(&session_id)
+            .map(|state| (state.failure_count, state.retry_at_ms))
+            .unwrap_or((0, 0))
+    };
+    let values = [failure_count as jlong, retry_at_ms as jlong];
+    let output = match env.new_long_array(2) { Ok(array) => array, Err(_) => return std::ptr::null_mut() };
+    if env.set_long_array_region(&output, 0, &values).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeShouldRetryEngine(
     _env: JNIEnv<'_>, _class: JClass, session_id: jlong, now_elapsed_ms: jlong,
 ) -> jboolean {
@@ -18239,6 +18257,19 @@ mod tests {
         assert_eq!(record_native_engine_failure(&mut second, 5_000), (1, 6_000));
         assert_eq!(second.failure_count, 1);
         assert_eq!(first.failure_count, 6);
+    }
+
+    #[test]
+    fn engine_recovery_state_is_session_scoped_and_reports_retry_deadline() {
+        let mut first = NativeEngineRecoveryState::default();
+        let mut second = NativeEngineRecoveryState::default();
+        assert_eq!(first.failure_count, 0);
+        assert_eq!(first.retry_at_ms, 0);
+        assert_eq!(record_native_engine_failure(&mut first, 5_000), (1, 6_000));
+        assert_eq!((first.failure_count, first.retry_at_ms), (1, 6_000));
+        assert_eq!((second.failure_count, second.retry_at_ms), (0, 0));
+        assert!(6_000 >= first.retry_at_ms);
+        assert!(5_999 < first.retry_at_ms);
     }
 
     #[test]
