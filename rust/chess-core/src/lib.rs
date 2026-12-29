@@ -1018,6 +1018,62 @@ mod uci_info_parser_tests {
 
 
 #[cfg(test)]
+mod native_uci_info_accumulator_tests {
+    use super::NativeUciInfoAccumulator;
+    use std::time::{Duration, Instant};
+
+    const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    #[test]
+    fn accumulator_keeps_latest_valid_line_for_each_multipv_rank() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(accumulator.ingest(
+            "info depth 18 multipv 1 score cp 42 nodes 123 pv e2e4 e7e5 g1f3"
+        ));
+        assert!(accumulator.ingest(
+            "info depth 17 multipv 2 score cp 31 nodes 100 pv d2d4 d7d5 c2c4"
+        ));
+        assert!(accumulator.ingest(
+            "info depth 19 multipv 1 score cp 44 nodes 150 pv e2e4 c7c5 g1f3"
+        ));
+        assert_eq!(accumulator.lines.len(), 2);
+        assert_eq!(accumulator.lines.get(&1).and_then(|line| line["depth"].as_i64()), Some(19));
+        assert_eq!(accumulator.lines.get(&1).and_then(|line| line["san"].as_str()), Some("e4"));
+        assert_eq!(accumulator.lines.get(&2).and_then(|line| line["san"].as_str()), Some("d4"));
+    }
+
+    #[test]
+    fn accumulator_tracks_mate_zero_without_requiring_a_principal_variation() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(!accumulator.ingest("info depth 0 score mate 0"));
+        assert!(accumulator.mate_zero);
+    }
+
+    #[test]
+    fn callback_publication_keeps_the_existing_forty_millisecond_interval() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        assert!(accumulator.ingest("info depth 1 score cp 12 pv e2e4"));
+        let start = Instant::now();
+        assert!(accumulator.should_publish(true, start));
+        let _ = accumulator.payload(false, None);
+        assert!(!accumulator.should_publish(true, start + Duration::from_millis(39)));
+        assert!(accumulator.should_publish(true, start + Duration::from_millis(40)));
+        assert!(!accumulator.should_publish(false, start + Duration::from_millis(80)));
+    }
+
+    #[test]
+    fn final_payload_contains_the_accumulated_lines_and_bestmove() {
+        let mut accumulator = NativeUciInfoAccumulator::new(START).unwrap();
+        accumulator.ingest("info depth 9 score cp 22 pv e2e4 e7e5").then_some(());
+        let payload = accumulator.payload(true, Some("e2e4"));
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["final"], true);
+        assert_eq!(value["bestmove"], "e2e4");
+        assert_eq!(value["lines"][0]["move"], "e2e4");
+    }
+}
+
+#[cfg(test)]
 mod reader_queue_tests {
     use super::{enqueue_reader_event, ReadEvent};
     use std::sync::mpsc;
@@ -15961,10 +16017,14 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpening
     mut env: JNIEnv<'_>, _class: JClass<'_>, fen: JString<'_>,
     opening_key: JString<'_>, has_suggestions: jboolean
 ) -> jstring {
-    let (Some(fen), Some(opening_key)) = (
-        env.get_string(&fen).ok().map(|value| value.into()),
-        env.get_string(&opening_key).ok().map(|value| value.into())
-    ) else { return std::ptr::null_mut(); };
+    let fen: String = match env.get_string(&fen) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let opening_key: String = match env.get_string(&opening_key) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
     let Some(payload) = opening_preference_payload(
         &fen, &opening_key, has_suggestions == JNI_TRUE
     ) else { return std::ptr::null_mut(); };
