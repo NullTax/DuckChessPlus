@@ -2292,15 +2292,16 @@ pub mod live {
                 ) => (None, Some("board_not_detected")),
                 Err(reason) => (None, Some(reason)),
             };
-            // A verified starting layout is the only automatic event that may replace
-            // the previous game's orientation. Otherwise preserve the accepted orientation.
+            // Keep a selected player-side lock during an active game, release it while
+            // waiting after checkmate, and apply it again only when the next start is verified.
+            // Auto mode changes its stored orientation only for a verified starting layout.
             if let Some(obs) = observation.as_mut() {
                 if let Ok(pipeline) = s.lock() {
                     let checkmate_probe = pipeline.duck_idler.mode() == DuckIdlerMode::Checkmate;
                     let starting_layout_probe = is_confirmed_starting_position(obs);
                     let desired = match preferred_side.as_str() {
-                        "white" => Some("white"),
-                        "black" => Some("black"),
+                        "white" if !checkmate_probe || starting_layout_probe => Some("white"),
+                        "black" if !checkmate_probe || starting_layout_probe => Some("black"),
                         _ if starting_layout_probe => None,
                         _ if pipeline.state.snapshot.position.is_some() && !checkmate_probe =>
                             match pipeline.state.snapshot.orientation.as_str() {
