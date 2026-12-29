@@ -5571,7 +5571,7 @@ pub mod live {
         const V_CACHE_BOARD_HISTORY: usize = 12;
         const V_CACHE_APPEARANCE_VARIANTS: usize = 6;
         const V_CACHE_CONFIDENCE_WINDOW: usize = 16;
-        const V_CACHE_STABLE_OBSERVATIONS: u16 = 3;
+        const V_CACHE_STABLE_OBSERVATIONS: u16 = 2;
         const V_CACHE_VARIANT_DISTANCE_LIMIT: u16 = 5;
 
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -5891,6 +5891,233 @@ pub mod live {
             }
         }
 
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheTransition {
+            from_fingerprint: u64,
+            to_fingerprint: u64,
+            from_sequence: u64,
+            to_sequence: u64,
+            changed_squares: u8,
+            uncertain_squares: u8,
+            accepted_as_stable: bool,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheTransitionLedger {
+            entries: Vec<VCacheTransition>,
+            total_transitions: u64,
+            repeated_transitions: u64,
+            high_change_transitions: u64,
+            uncertain_transitions: u64,
+        }
+
+        impl Default for VCacheTransitionLedger {
+            fn default() -> Self {
+                Self {
+                    entries: Vec::with_capacity(V_CACHE_BOARD_HISTORY),
+                    total_transitions: 0,
+                    repeated_transitions: 0,
+                    high_change_transitions: 0,
+                    uncertain_transitions: 0,
+                }
+            }
+        }
+
+        impl VCacheTransitionLedger {
+            fn record(&mut self, previous: &VCacheBoardSnapshot, next: &VCacheBoardSnapshot) {
+                if next.sequence <= previous.sequence { return; }
+                let changed = next.changed_mask.count_ones().min(64) as u8;
+                let uncertain = next.uncertain_mask.count_ones().min(64) as u8;
+                let accepted = changed <= 4 && uncertain <= 8;
+                let transition = VCacheTransition {
+                    from_fingerprint: previous.fingerprint,
+                    to_fingerprint: next.fingerprint,
+                    from_sequence: previous.sequence,
+                    to_sequence: next.sequence,
+                    changed_squares: changed,
+                    uncertain_squares: uncertain,
+                    accepted_as_stable: accepted,
+                };
+                if self.entries.iter().any(|entry| {
+                    entry.from_fingerprint == transition.from_fingerprint &&
+                        entry.to_fingerprint == transition.to_fingerprint
+                }) {
+                    self.repeated_transitions = self.repeated_transitions.saturating_add(1);
+                }
+                if changed > 4 {
+                    self.high_change_transitions = self.high_change_transitions.saturating_add(1);
+                }
+                if uncertain > 8 {
+                    self.uncertain_transitions = self.uncertain_transitions.saturating_add(1);
+                }
+                self.total_transitions = self.total_transitions.saturating_add(1);
+                if self.entries.len() == V_CACHE_BOARD_HISTORY { self.entries.remove(0); }
+                self.entries.push(transition);
+            }
+
+            fn find(&self, from: u64, to: u64) -> Option<&VCacheTransition> {
+                self.entries.iter().rev().find(|entry| {
+                    entry.from_fingerprint == from && entry.to_fingerprint == to
+                })
+            }
+
+            fn recent_change_average(&self) -> f32 {
+                if self.entries.is_empty() { return 0.0; }
+                self.entries.iter().map(|entry| entry.changed_squares as u32).sum::<u32>() as f32
+                    / self.entries.len() as f32
+            }
+
+            fn clear(&mut self) {
+                self.entries.clear();
+                self.total_transitions = 0;
+                self.repeated_transitions = 0;
+                self.high_change_transitions = 0;
+                self.uncertain_transitions = 0;
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheGeometryRecord {
+            key: Option<VisionGeometryKey>,
+            observations: u32,
+            last_seen_sequence: u64,
+            changes_after: u32,
+        }
+
+        #[derive(Clone, Debug)]
+        struct VCacheGeometryMemory {
+            records: Vec<VCacheGeometryRecord>,
+            active: Option<VisionGeometryKey>,
+            total_changes: u64,
+        }
+
+        impl Default for VCacheGeometryMemory {
+            fn default() -> Self {
+                Self {
+                    records: Vec::with_capacity(16),
+                    active: None,
+                    total_changes: 0,
+                }
+            }
+        }
+
+        impl VCacheGeometryMemory {
+            fn observe(&mut self, key: VisionGeometryKey, sequence: u64) -> bool {
+                if self.active == Some(key) {
+                    if let Some(record) = self.records.iter_mut().find(|record| record.key == Some(key)) {
+                        record.observations = record.observations.saturating_add(1);
+                        record.last_seen_sequence = sequence;
+                    }
+                    return false;
+                }
+                let changed = self.active.is_some();
+                if changed {
+                    self.total_changes = self.total_changes.saturating_add(1);
+                    if let Some(previous) = self.records.iter_mut().find(|record| record.key == self.active) {
+                        previous.changes_after = previous.changes_after.saturating_add(1);
+                    }
+                }
+                self.active = Some(key);
+                if let Some(record) = self.records.iter_mut().find(|record| record.key == Some(key)) {
+                    record.observations = record.observations.saturating_add(1);
+                    record.last_seen_sequence = sequence;
+                } else {
+                    if self.records.len() >= 16 {
+                        if let Some(victim) = self.records.iter().enumerate()
+                            .min_by_key(|(_, record)| (record.observations, record.last_seen_sequence))
+                            .map(|(index, _)| index) {
+                            self.records.remove(victim);
+                        }
+                    }
+                    self.records.push(VCacheGeometryRecord {
+                        key: Some(key), observations: 1, last_seen_sequence: sequence, changes_after: 0,
+                    });
+                }
+                changed
+            }
+
+            fn frequency(&self, key: VisionGeometryKey) -> u32 {
+                self.records.iter().find(|record| record.key == Some(key))
+                    .map(|record| record.observations).unwrap_or(0)
+            }
+
+            fn most_frequent(&self) -> Option<VisionGeometryKey> {
+                self.records.iter().max_by_key(|record| record.observations)
+                    .and_then(|record| record.key)
+            }
+
+            fn clear(&mut self) {
+                self.records.clear();
+                self.active = None;
+                self.total_changes = 0;
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheSquareChangeSummary {
+            changed_mask: u64,
+            uncertain_mask: u64,
+            stable_mask: u64,
+            piece_change_count: u8,
+            appearance_change_count: u8,
+        }
+
+        impl VCacheSquareChangeSummary {
+            fn from_deltas(deltas: &[VCacheSquareDelta; 64]) -> Self {
+                let mut summary = Self::default();
+                for (index, delta) in deltas.iter().enumerate() {
+                    let bit = 1u64 << index;
+                    if delta.changed { summary.changed_mask |= bit; }
+                    if delta.uncertain { summary.uncertain_mask |= bit; }
+                    if delta.stable { summary.stable_mask |= bit; }
+                    if delta.piece_changed {
+                        summary.piece_change_count = summary.piece_change_count.saturating_add(1);
+                    }
+                    if delta.appearance_changed {
+                        summary.appearance_change_count = summary.appearance_change_count.saturating_add(1);
+                    }
+                }
+                summary
+            }
+
+            fn changed_count(&self) -> u32 { self.changed_mask.count_ones() }
+            fn uncertain_count(&self) -> u32 { self.uncertain_mask.count_ones() }
+            fn stable_count(&self) -> u32 { self.stable_mask.count_ones() }
+
+            fn is_quiet(&self) -> bool {
+                self.changed_mask == 0 && self.uncertain_count() <= 2
+            }
+
+            fn needs_rescan(&self) -> bool {
+                self.uncertain_count() > 8 || self.piece_change_count > 4
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct VCacheLookupStats {
+            hits: u64,
+            misses: u64,
+            exact_pixel_checks: u64,
+            fingerprint_rejects: u64,
+            stale_rejects: u64,
+            invalidation_count: u64,
+        }
+
+        impl VCacheLookupStats {
+            fn hit_rate(&self) -> f32 {
+                let total = self.hits.saturating_add(self.misses);
+                if total == 0 { 0.0 } else { self.hits as f32 / total as f32 }
+            }
+
+            fn record_hit(&mut self) { self.hits = self.hits.saturating_add(1); }
+            fn record_miss(&mut self) { self.misses = self.misses.saturating_add(1); }
+            fn record_exact_check(&mut self) { self.exact_pixel_checks = self.exact_pixel_checks.saturating_add(1); }
+            fn record_fingerprint_reject(&mut self) { self.fingerprint_rejects = self.fingerprint_rejects.saturating_add(1); }
+            fn record_stale_reject(&mut self) { self.stale_rejects = self.stale_rejects.saturating_add(1); }
+            fn record_invalidation(&mut self) { self.invalidation_count = self.invalidation_count.saturating_add(1); }
+            fn reset(&mut self) { *self = Self::default(); }
+        }
+
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
         struct VCacheTemporalDiagnostics {
             observations: u64,
@@ -5935,6 +6162,9 @@ pub mod live {
             scratch: ScanScratch,
             cache: SquareRecognitionCache,
             temporal: VCacheTemporalMemory,
+            transitions: VCacheTransitionLedger,
+            geometry_memory: VCacheGeometryMemory,
+            lookup_stats: VCacheLookupStats,
             scan_sequence: u64,
             geometry: Option<VisionGeometryKey>,
         }
@@ -5945,6 +6175,9 @@ pub mod live {
                     scratch: ScanScratch::default(),
                     cache: SquareRecognitionCache::default(),
                     temporal: VCacheTemporalMemory::default(),
+                    transitions: VCacheTransitionLedger::default(),
+                    geometry_memory: VCacheGeometryMemory::default(),
+                    lookup_stats: VCacheLookupStats::default(),
                     scan_sequence: 0,
                     geometry: None,
                 }
@@ -6264,6 +6497,7 @@ pub mod live {
                 bottom: bottom.max(0) as usize,
                 direct_crop: located.is_some(),
             };
+            let _geometry_changed = workspace.geometry_memory.observe(geometry_key, scan_sequence);
             if workspace.geometry != Some(geometry_key) {
                 if workspace.geometry.is_some() {
                     // Geometry changes do not invalidate exact crop classifications:
@@ -6296,11 +6530,13 @@ pub mod live {
                         index, &scratch.squares[index], fingerprint, scan_sequence
                     ) {
                         classified[index] = result;
+                        workspace.lookup_stats.record_hit();
                         vision_performance().square_cache_hits.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
                 }
                 misses.push((index, fingerprint));
+                workspace.lookup_stats.record_miss();
                 vision_performance().square_cache_misses.fetch_add(1, Ordering::Relaxed);
             }
             vision_performance().last_cache_lookup_us.store(
@@ -6408,9 +6644,16 @@ pub mod live {
             }
             // Record the fresh per-square outcomes for temporal diagnostics and
             // later transition validation. This memory never overrides classifier output.
-            let _temporal_deltas = workspace.temporal.observe(
+            let temporal_deltas = workspace.temporal.observe(
                 &classified, &scratch.squares, scan_sequence
             );
+            let change_summary = VCacheSquareChangeSummary::from_deltas(&temporal_deltas);
+            if let Some(previous) = workspace.temporal.board_history.iter().rev().nth(1).cloned() {
+                if let Some(current) = workspace.temporal.latest_snapshot().cloned() {
+                    workspace.transitions.record(&previous, &current);
+                }
+            }
+            let _change_summary = change_summary;
             vision_performance().last_classify_us.store(classify_started.elapsed().as_micros() as u64, Ordering::Relaxed);
             let classified = classified.to_vec();
         
@@ -6574,6 +6817,81 @@ pub mod live {
                 assert_eq!(memory.appearance_variant_count('P'), 2);
                 assert_eq!(memory.appearance_variant_count('N'), 1);
                 assert_eq!(memory.total_appearance_misses, 3);
+            }
+
+            #[test]
+            fn transition_ledger_tracks_repeats_and_bounds_history() {
+                let mut ledger = VCacheTransitionLedger::default();
+                let first = VCacheBoardSnapshot {
+                    sequence: 1, fingerprint: 11, ..VCacheBoardSnapshot::default()
+                };
+                let second = VCacheBoardSnapshot {
+                    sequence: 2, fingerprint: 12, changed_mask: 0b11,
+                    ..VCacheBoardSnapshot::default()
+                };
+                ledger.record(&first, &second);
+                ledger.record(&first, &second);
+                assert_eq!(ledger.total_transitions, 2);
+                assert_eq!(ledger.repeated_transitions, 1);
+                assert_eq!(ledger.find(11, 12).map(|entry| entry.changed_squares), Some(2));
+                assert!((ledger.recent_change_average() - 2.0).abs() < f32::EPSILON);
+                ledger.clear();
+                assert!(ledger.entries.is_empty());
+            }
+
+            #[test]
+            fn geometry_memory_tracks_reuse_and_limits_history() {
+                let mut memory = VCacheGeometryMemory::default();
+                let key = VisionGeometryKey {
+                    frame_width: 800, frame_height: 600, left: 10, top: 20,
+                    right: 490, bottom: 500, direct_crop: true,
+                };
+                assert!(!memory.observe(key, 1));
+                assert!(!memory.observe(key, 2));
+                assert_eq!(memory.frequency(key), 2);
+                let mut next = key;
+                next.left += 1;
+                assert!(memory.observe(next, 3));
+                assert_eq!(memory.most_frequent(), Some(key));
+                for index in 0..20 {
+                    let mut other = key;
+                    other.left = index + 100;
+                    memory.observe(other, index as u64 + 4);
+                }
+                assert!(memory.records.len() <= 16);
+                memory.clear();
+                assert!(memory.active.is_none());
+            }
+
+            #[test]
+            fn square_change_summary_uses_independent_bitmasks() {
+                let mut deltas = [VCacheSquareDelta::default(); 64];
+                deltas[0].changed = true;
+                deltas[0].piece_changed = true;
+                deltas[1].uncertain = true;
+                deltas[2].stable = true;
+                let summary = VCacheSquareChangeSummary::from_deltas(&deltas);
+                assert_eq!(summary.changed_count(), 1);
+                assert_eq!(summary.uncertain_count(), 1);
+                assert_eq!(summary.stable_count(), 1);
+                assert_eq!(summary.piece_change_count, 1);
+                assert!(!summary.is_quiet());
+                assert!(!summary.needs_rescan());
+            }
+
+            #[test]
+            fn lookup_stats_report_safe_empty_and_nonempty_hit_rates() {
+                let mut stats = VCacheLookupStats::default();
+                assert_eq!(stats.hit_rate(), 0.0);
+                stats.record_hit();
+                stats.record_miss();
+                stats.record_exact_check();
+                stats.record_fingerprint_reject();
+                assert!((stats.hit_rate() - 0.5).abs() < f32::EPSILON);
+                assert_eq!(stats.exact_pixel_checks, 1);
+                assert_eq!(stats.fingerprint_rejects, 1);
+                stats.reset();
+                assert_eq!(stats.hits, 0);
             }
 
             #[test]
