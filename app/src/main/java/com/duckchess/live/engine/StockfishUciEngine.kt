@@ -30,50 +30,29 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 
-internal object NativeEngineRecoveryPolicy {
-    fun retryDelayMs(failureCount: Int): Long {
-        val exponent = (failureCount.coerceAtLeast(1) - 1).coerceAtMost(5)
-        return (1_000L shl exponent).coerceAtMost(30_000L)
-    }
-
-    fun shouldRetry(nowElapsedMs: Long, retryAtElapsedMs: Long): Boolean =
-        nowElapsedMs >= retryAtElapsedMs
-
-    fun remainingDelayMs(nowElapsedMs: Long, retryAtElapsedMs: Long): Long =
-        (retryAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
-}
-
 internal object WasmEngineStopPolicy {
     const val ACK_TIMEOUT_MS = 2_500L
 }
 
 internal object NativeEngineSelectionPolicy {
+    private fun policy(
+        configuredEngineMode: String,
+        thinkingLevel: String,
+        requestedHashMb: Int? = null
+    ) = RustChessCore.engineSelectionPolicy(configuredEngineMode, thinkingLevel, requestedHashMb)
+        ?: error("Rust engine-selection policy is unavailable")
+
     fun selectedMode(configuredEngineMode: String): String =
-        RustChessCore.engineSelectionPolicy(configuredEngineMode, "balanced")?.selectedMode
-            ?: if (configuredEngineMode == "full") "full" else "lite"
+        policy(configuredEngineMode, "balanced").selectedMode
 
     fun usesConfirmedMoveHistory(thinkingLevel: String): Boolean =
-        RustChessCore.engineSelectionPolicy("lite", thinkingLevel)?.usesConfirmedMoveHistory
-            ?: (thinkingLevel == "ultra")
+        policy("lite", thinkingLevel).usesConfirmedMoveHistory
 
     fun thinkingLevelLabel(thinkingLevel: String): String =
-        RustChessCore.engineSelectionPolicy("lite", thinkingLevel)?.thinkingLevelLabel
-            ?: when (thinkingLevel) {
-                "fast" -> "Fast"
-                "balanced" -> "Balanced"
-                "maximum" -> "Maximum"
-                "ultra" -> "Ultra"
-                else -> "Analysis"
-            }
+        policy("lite", thinkingLevel).thinkingLevelLabel
 
     fun hashCeiling(thinkingLevel: String, requestedHashMb: Int?): Int? =
-        RustChessCore.engineSelectionPolicy("lite", thinkingLevel, requestedHashMb)?.hashCeilingMb
-            ?: when (thinkingLevel) {
-                "maximum" -> 878
-                "ultra" -> 1_024
-                else -> null
-            }
-}
+        policy("lite", thinkingLevel, requestedHashMb).hashCeilingMb
 
 /**
  * Stockfish native ARM64 Universal UCI executable launched from app-private storage or nativeLibraryDir.
@@ -516,8 +495,7 @@ class StockfishUciEngine(private val context: Context) {
         // A native crash is recoverable: retry after a bounded cooldown instead of
         // permanently pinning this engine selection to Lite until the user changes settings.
         val recoveryNowMs = SystemClock.elapsedRealtime()
-        val canRetryNative = RustChessCore.shouldRetryNativeEngine(nativeRecoverySessionId, recoveryNowMs)
-            ?: NativeEngineRecoveryPolicy.shouldRetry(recoveryNowMs, nextNativeRetryAtMs)
+        val canRetryNative = RustChessCore.shouldRetryNativeEngine(nativeRecoverySessionId, recoveryNowMs) == true
         if (selectedMode == "full" && nativeFailed && canRetryNative) nativeFailed = false
         // Never let a cached Lite result short-circuit a scheduled native Full recovery.
         if (!continuous && !(selectedMode == "full" &&
@@ -586,8 +564,8 @@ class StockfishUciEngine(private val context: Context) {
         val recoverySuffix = if (selectedMode == "full" && nativeFailed) {
             val retryNowMs = SystemClock.elapsedRealtime()
             val remainingMs = RustChessCore.remainingNativeEngineRetryMs(nativeRecoverySessionId, retryNowMs)
-                ?: NativeEngineRecoveryPolicy.remainingDelayMs(retryNowMs, nextNativeRetryAtMs)
-            " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
+            if (remainingMs == null) " · Native retry coordinator unavailable"
+            else " · Full retry in ${((remainingMs + 999L) / 1000L)}s"
         } else ""
         val levelLabel = NativeEngineSelectionPolicy.thinkingLevelLabel(thinkingLevel)
         // Native Full is authoritative for every Full/Maximum/Ultra selection.
@@ -701,14 +679,21 @@ class StockfishUciEngine(private val context: Context) {
 
     private fun recordNativeFailure(reason: String, error: Throwable?) {
         val nowElapsedMs = SystemClock.elapsedRealtime()
-        val fallbackStreak = (nativeFailureStreak + 1).coerceAtMost(6)
         val rustState = RustChessCore.recordNativeEngineFailure(nativeRecoverySessionId, nowElapsedMs)
-        val streak = rustState?.getOrNull(0)?.toInt()?.coerceIn(1, 6) ?: fallbackStreak
-        val retryAt = rustState?.getOrNull(1) ?: (nowElapsedMs + NativeEngineRecoveryPolicy.retryDelayMs(streak))
+        nativeFailed = true
+        if (rustState == null || rustState.size < 2) {
+            nativeFailureStreak = 0
+            nextNativeRetryAtMs = Long.MAX_VALUE
+            lastNativeFailureDetail = "$reason: Rust recovery coordinator unavailable"
+            activeBackendStatus = "Native Full failed · Rust recovery coordinator unavailable"
+            Log.e("DuckChessEngine", activeBackendStatus, error)
+            return
+        }
+        val streak = rustState[0].toInt().coerceIn(1, 6)
+        val retryAt = rustState[1].coerceAtLeast(nowElapsedMs)
         val delayMs = (retryAt - nowElapsedMs).coerceAtLeast(0L)
         nativeFailureStreak = streak
         nextNativeRetryAtMs = retryAt
-        nativeFailed = true
         lastNativeFailureDetail = "$reason: ${error?.message ?: lastNativeLaunchFailure ?: "no additional error detail"}"
         ChessPlusStorage.recordEvent(
             context, "engine_failure",
@@ -749,6 +734,7 @@ class StockfishUciEngine(private val context: Context) {
      * Any newer board request cancels this scheduled retry and always wins.
      */
     private fun scheduleNativeRecovery(expectedGeneration: Long, expectedFen: String) {
+        if (nextNativeRetryAtMs == Long.MAX_VALUE) return
         val request = latestAsyncRequest ?: return
         if (request.generation != expectedGeneration || request.position.toFen() != expectedFen) return
         val delayMs = (nextNativeRetryAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(250L)
