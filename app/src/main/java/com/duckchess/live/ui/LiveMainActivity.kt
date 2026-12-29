@@ -143,6 +143,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             .setNegativeButton("Close") { _, _ ->
                 ChessPlusStorage.acknowledgeCrashReport(this, reportPath)
             }
+            .setCancelable(false)
             .setOnCancelListener {
                 ChessPlusStorage.acknowledgeCrashReport(this, reportPath)
             }
