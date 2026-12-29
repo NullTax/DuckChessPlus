@@ -6238,20 +6238,19 @@ pub mod live {
 
     // This runs against the same live scan already used for the frame; it does not
     // trigger a second capture or vision pass. Unknown squares are tolerated, but every
-    // confident square must agree with the exact initial arrangement.
-    fn is_confirmed_starting_position(observed: &VisionObservation) -> bool {
-        if !observed.overall_confidence.is_finite() ||
-            observed.overall_confidence < ORIENTATION_LOCK_MIN_OVERALL_CONFIDENCE ||
-            !crate::plausible_position(&observed.board) {
-            return false;
-        }
-
+    // confident square must agree with the exact initial arrangement. A 180-degree
+    // transform is also checked because a manual player-side override can normalize it.
+    fn starting_layout_matches(observed: &VisionObservation, rotated: bool) -> bool {
         let mut recognized_pieces = 0usize;
         let mut white_king_recognized = false;
         let mut black_king_recognized = false;
 
         for square in 0..64 {
-            let expected = STARTING_POSITION_BOARD[square];
+            let expected = if rotated {
+                STARTING_POSITION_BOARD[63 - square]
+            } else {
+                STARTING_POSITION_BOARD[square]
+            };
             let actual = observed.board[square];
             let confidence = observed.square_confidences[square];
             let margin = observed.square_margins[square];
@@ -6278,6 +6277,15 @@ pub mod live {
 
         recognized_pieces >= ORIENTATION_LOCK_MIN_RECOGNIZED_PIECES &&
             white_king_recognized && black_king_recognized
+    }
+
+    // This uses the current frame's live vision result; no second capture is triggered.
+    fn is_confirmed_starting_position(observed: &VisionObservation) -> bool {
+        observed.overall_confidence.is_finite() &&
+            observed.overall_confidence >= ORIENTATION_LOCK_MIN_OVERALL_CONFIDENCE &&
+            crate::plausible_position(&observed.board) &&
+            (starting_layout_matches(observed, false) ||
+             starting_layout_matches(observed, true))
     }
 
     const DUCKIDLER_ABSENT_CONFIRM_FRAMES: u8 = 2;
@@ -6400,6 +6408,12 @@ pub mod live {
             moved.board[12] = b'.';
             moved.board[28] = b'P';
             assert!(!is_confirmed_starting_position(&moved));
+
+            let mut manually_rotated = vision_observation([b'.'; 64], 0.99);
+            for square in 0..64 {
+                manually_rotated.board[square] = START[63 - square];
+            }
+            assert!(is_confirmed_starting_position(&manually_rotated));
         }
 
         #[test]
