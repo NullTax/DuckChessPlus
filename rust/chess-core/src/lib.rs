@@ -5535,8 +5535,8 @@ pub mod live {
             hash
         }
 
-        fn should_force_full_recognition(scan_sequence: u64) -> bool {
-            scan_sequence > 0 && scan_sequence % FULL_RECOGNITION_INTERVAL == 0
+        fn should_force_square_recognition(scan_sequence: u64, index: usize) -> bool {
+            scan_sequence % FULL_RECOGNITION_INTERVAL == index as u64 % FULL_RECOGNITION_INTERVAL
         }
 
         // ---------------------------------------------------------------------
@@ -7716,16 +7716,12 @@ pub mod live {
             vision_performance().last_overlay_us.store(overlay_started.elapsed().as_micros() as u64, Ordering::Relaxed);
 
             let classify_started = Instant::now();
-            let full_recognition_scan = should_force_full_recognition(scan_sequence);
-            if full_recognition_scan {
-                vision_performance().full_recognition_scans.fetch_add(1, Ordering::Relaxed);
-            }
             let cache_lookup_started = Instant::now();
             let mut classified = [(None, 0.0f32, 0.0f32); 64];
             let mut misses: Vec<(usize, u64)> = Vec::with_capacity(64);
             for index in 0..64 {
                 let fingerprint = sampled_visual_fingerprint(&scratch.squares[index]);
-                if !full_recognition_scan {
+                if !should_force_square_recognition(scan_sequence, index) {
                     if let Some(result) = workspace.cache.lookup(
                         index, &scratch.squares[index], fingerprint, scan_sequence
                     ) {
@@ -7738,6 +7734,10 @@ pub mod live {
                 misses.push((index, fingerprint));
                 workspace.lookup_stats.record_miss();
                 vision_performance().square_cache_misses.fetch_add(1, Ordering::Relaxed);
+            }
+            let full_recognition_scan = misses.len() == 64;
+            if full_recognition_scan {
+                vision_performance().full_recognition_scans.fetch_add(1, Ordering::Relaxed);
             }
             vision_performance().last_cache_lookup_us.store(
                 cache_lookup_started.elapsed().as_micros() as u64, Ordering::Relaxed
@@ -8663,11 +8663,16 @@ pub mod live {
             }
 
             #[test]
-            fn periodic_full_recognition_bypasses_the_square_cache() {
-                assert!(!should_force_full_recognition(59));
-                assert!(should_force_full_recognition(60));
-                assert!(should_force_full_recognition(120));
-                assert!(!should_force_full_recognition(121));
+            fn periodic_recognition_is_spread_across_scans() {
+                let mut refreshed = [0u32; 64];
+                for sequence in 1..=60u64 {
+                    let forced: Vec<usize> = (0..64)
+                        .filter(|index| should_force_square_recognition(sequence, *index))
+                        .collect();
+                    assert!((1..=2).contains(&forced.len()));
+                    for index in forced { refreshed[index] += 1; }
+                }
+                assert_eq!(refreshed, [1u32; 64]);
             }
 
             #[test]
