@@ -2281,7 +2281,7 @@ pub mod live {
                     )
                 }
             };
-            let (observation, scan_failure) = match scan_result {
+            let (mut observation, scan_failure) = match scan_result {
                 Ok(observation) => (Some(observation), None),
                 // Geometry/crop failures mean the board was not found. Feed these
                 // through DuckIdler's bounded absence counter instead of leaving it
@@ -2292,6 +2292,39 @@ pub mod live {
                 ) => (None, Some("board_not_detected")),
                 Err(reason) => (None, Some(reason)),
             };
+            // Keep the canonical board orientation stable once a game is recognized.
+            // An explicit player-side choice always wins; automatic mode follows the first
+            // accepted orientation until DuckIdler confirms a fresh game after checkmate.
+            if let Some(obs) = observation.as_mut() {
+                if let Ok(pipeline) = s.lock() {
+                    let checkmate_probe = pipeline.duck_idler.mode() == DuckIdlerMode::Checkmate;
+                    let desired = match preferred_side.as_str() {
+                        "white" => Some("white"),
+                        "black" => Some("black"),
+                        _ if pipeline.state.snapshot.position.is_some() && !checkmate_probe =>
+                            match pipeline.state.snapshot.orientation.as_str() {
+                                "white" => Some("white"),
+                                "black" => Some("black"),
+                                _ => None,
+                            },
+                        _ => None,
+                    };
+                    if let Some(desired) = desired {
+                        if obs.orientation != desired {
+                            let old_board = obs.board;
+                            let old_confidences = obs.square_confidences;
+                            let old_margins = obs.square_margins;
+                            for square in 0..64 {
+                                let rotated = 63 - square;
+                                obs.board[square] = old_board[rotated];
+                                obs.square_confidences[square] = old_confidences[rotated];
+                                obs.square_margins[square] = old_margins[rotated];
+                            }
+                        }
+                        obs.orientation = desired.to_owned();
+                    }
+                }
+            }
             let vision_elapsed_us = vision_started.elapsed().as_micros() as u64;
             // The native frame is no longer borrowed; release the per-session capture buffer
             // before taking the state lock or publishing any board/engine decisions.
@@ -4351,6 +4384,8 @@ pub mod live {
                 self.snapshot.board_left = obs.left;
                 self.snapshot.board_top = obs.top;
                 self.snapshot.board_size = obs.size;
+                // Orientation is already normalized against the manual selection or
+                // the previously accepted game orientation before this observation arrives.
                 self.snapshot.orientation = obs.orientation.clone();
                 self.snapshot.confidence = obs.overall_confidence;
         
