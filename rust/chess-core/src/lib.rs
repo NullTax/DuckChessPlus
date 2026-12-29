@@ -5376,7 +5376,7 @@ pub mod live {
                         continue;
                     }
                     if entry.sampled_fingerprint != sampled_fingerprint { continue; }
-                    if entry.visual_descriptor != visual_descriptor(image) { continue; }
+                    if visual_descriptor_distance(&entry.visual_descriptor, &visual_descriptor(image)) != 0 { continue; }
                     fingerprint_candidate_seen = true;
                     // Fingerprints are rejection filters only. Exact bytes always decide a hit.
                     vision_performance().square_cache_exact_checks.fetch_add(1, Ordering::Relaxed);
@@ -6129,7 +6129,7 @@ pub mod live {
                 let mut changed = image.clone();
                 changed.data[0] = 255;
                 assert_eq!(visual_descriptor(&image), visual_descriptor(&changed));
-                changed.data[36] = 255;
+                changed.data[45] = 255;
                 assert_ne!(visual_descriptor(&image), visual_descriptor(&changed));
             }
 

@@ -110,7 +110,9 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         setContentView(buildContentView())
         applyWindowOverlayProtection(window)
-        window.decorView.post { showPendingCrashReport() }
+        // Historical native-exit reports are collected on the storage worker during
+        // handler installation; defer the first scan so that recovery can finish.
+        window.decorView.postDelayed({ showPendingCrashReport() }, 900L)
         LiveStateRepository.addListener(this)
         checkForGitHubUpdateOnce(currentAppVersionName())
     }
