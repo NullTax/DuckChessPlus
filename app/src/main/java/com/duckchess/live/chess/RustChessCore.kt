@@ -809,6 +809,62 @@ object RustChessCore {
           catch (_: SecurityException) { null }
     }
 
+    fun beginWasmUciAccumulator(
+        sessionId: Long,
+        requestGeneration: Long,
+        fen: String,
+        multipv: Int
+    ): Boolean {
+        if (!available || sessionId <= 0L || requestGeneration <= 0L ||
+            fen.isBlank() || fen.length > 160 || multipv !in 1..6) return false
+        return try {
+            nativeBeginWasmUciAccumulator(sessionId, requestGeneration, fen, multipv)
+        } catch (_: UnsatisfiedLinkError) { false }
+          catch (_: SecurityException) { false }
+          catch (_: RuntimeException) { false }
+    }
+
+    fun accumulateWasmUciInfo(
+        sessionId: Long,
+        requestGeneration: Long,
+        line: String,
+        streamUpdates: Boolean
+    ): String? {
+        if (!available || sessionId <= 0L || requestGeneration <= 0L ||
+            line.isBlank() || line.length > 4096) return null
+        return try {
+            nativeAccumulateWasmUciInfo(sessionId, requestGeneration, line, streamUpdates)
+                ?.takeIf { it.isNotBlank() && it.length <= 65_536 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun finishWasmUciAccumulator(
+        sessionId: Long,
+        requestGeneration: Long,
+        bestMove: String?,
+        noLegalBestMove: Boolean
+    ): String? {
+        if (!available || sessionId <= 0L || requestGeneration <= 0L ||
+            (bestMove?.length ?: 0) > 5) return null
+        return try {
+            nativeFinishWasmUciAccumulator(
+                sessionId, requestGeneration, bestMove.orEmpty(), noLegalBestMove
+            )?.takeIf { it.isNotBlank() && it.length <= 65_536 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
+    fun clearWasmUciAccumulator(sessionId: Long, requestGeneration: Long) {
+        if (!available || sessionId <= 0L || requestGeneration <= 0L) return
+        try { nativeClearWasmUciAccumulator(sessionId, requestGeneration) }
+        catch (_: UnsatisfiedLinkError) { }
+        catch (_: SecurityException) { }
+        catch (_: RuntimeException) { }
+    }
+
     fun openingEntries(white: Boolean): List<RustOpeningEntry>? {
         if (!available) return null
         return try {
@@ -1436,6 +1492,24 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeAlienGambitGuidance(fen: String): String
+
+    @JvmStatic
+    private external fun nativeBeginWasmUciAccumulator(
+        sessionId: Long, requestGeneration: Long, fen: String, multipv: Int
+    ): Boolean
+
+    @JvmStatic
+    private external fun nativeAccumulateWasmUciInfo(
+        sessionId: Long, requestGeneration: Long, line: String, streamUpdates: Boolean
+    ): String?
+
+    @JvmStatic
+    private external fun nativeFinishWasmUciAccumulator(
+        sessionId: Long, requestGeneration: Long, bestMove: String, noLegalBestMove: Boolean
+    ): String?
+
+    @JvmStatic
+    private external fun nativeClearWasmUciAccumulator(sessionId: Long, requestGeneration: Long)
 
     @JvmStatic
     private external fun nativeOpeningEntries(white: Boolean): String
