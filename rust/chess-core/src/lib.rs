@@ -835,9 +835,6 @@ pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_n
                     }
                     Err(_) => {
                         callback_failed = true;
-                        if env.exception_check().unwrap_or(false) {
-                            let _ = env.exception_clear();
-                        }
                     }
                 }
                 callback_metrics.record_callback(callback_started.elapsed(), callback_failed);
