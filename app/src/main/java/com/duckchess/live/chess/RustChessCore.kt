@@ -33,8 +33,6 @@ internal data class RustMotionTrack(
     val confidence: Float
 )
 
-data class RustAlienGuidance(val uci: String, val brilliant: Boolean, val reason: String)
-data class RustGuidanceClassification(val brilliant: Boolean, val reason: String)
 data class RustOpeningPreference(
     val move: String?,
     val san: String?,
@@ -786,29 +784,6 @@ object RustChessCore {
         }
     }
 
-    fun classifyOpeningGuidance(fen: String, uci: String, openingKey: String): RustGuidanceClassification? {
-        if (!available || fen.length > 160 || uci.length !in 4..5 || openingKey.length > 64) return null
-        return try {
-            val fields = nativeClassifyOpeningGuidance(fen, uci, openingKey).split('\n', limit = 2)
-            if (fields.size != 2 || fields[0] !in setOf("BEST", "BRILLIANT") || fields[1].isBlank()) null
-            else RustGuidanceClassification(fields[0] == "BRILLIANT", fields[1])
-        } catch (_: NullPointerException) { null }
-          catch (_: UnsatisfiedLinkError) { null }
-          catch (_: SecurityException) { null }
-    }
-
-    fun alienGambitGuidance(fen: String): RustAlienGuidance? {
-        if (!available || fen.length > 160) return null
-        return try {
-            val fields = nativeAlienGambitGuidance(fen).split('\n', limit = 3)
-            if (fields.size != 3 || fields[0].length !in 4..5 ||
-                fields[1] !in setOf("BEST", "BRILLIANT") || fields[2].isBlank()) null
-            else RustAlienGuidance(fields[0], fields[1] == "BRILLIANT", fields[2])
-        } catch (_: NullPointerException) { null }
-          catch (_: UnsatisfiedLinkError) { null }
-          catch (_: SecurityException) { null }
-    }
-
     fun clampUciMultiPv(fen: String, requested: Int): Int? {
         if (!available || fen.isBlank() || fen.length > 160 || requested !in 1..6) return null
         return try {
@@ -938,14 +913,6 @@ object RustChessCore {
           catch (_: UnsatisfiedLinkError) { null }
           catch (_: SecurityException) { null }
           catch (_: RuntimeException) { null }
-    }
-
-    fun shouldKeepAlienSingleArrow(fen: String, hasSuggestions: Boolean): Boolean {
-        if (!available || fen.length > 160 || !hasSuggestions) return false
-        return try { nativeShouldKeepAlienSingleArrow(fen, hasSuggestions) }
-        catch (_: NullPointerException) { false }
-        catch (_: UnsatisfiedLinkError) { false }
-        catch (_: SecurityException) { false }
     }
 
     fun beginEngineRequest(sessionId: Long, fen: String, minimumGeneration: Long): Long? {
@@ -1515,12 +1482,6 @@ object RustChessCore {
     ): IntArray
 
     @JvmStatic
-    private external fun nativeClassifyOpeningGuidance(fen: String, uci: String, openingKey: String): String
-
-    @JvmStatic
-    private external fun nativeAlienGambitGuidance(fen: String): String
-
-    @JvmStatic
     private external fun nativeClampUciMultiPv(fen: String, requested: Int): Int
 
     @JvmStatic
@@ -1554,9 +1515,6 @@ object RustChessCore {
     private external fun nativeOpeningPreference(
         fen: String, openingKey: String, mode: String, hasSuggestions: Boolean
     ): String
-
-    @JvmStatic
-    private external fun nativeShouldKeepAlienSingleArrow(fen: String, hasSuggestions: Boolean): Boolean
 
     @JvmStatic
     private external fun nativeBeginEngineRequest(sessionId: Long, fen: String, minimumGeneration: Long): Long
