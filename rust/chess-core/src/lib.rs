@@ -6953,7 +6953,7 @@ pub mod live {
             fn for_entry(entry: &SquareCacheEntry, sequence: u64) -> Self {
                 Self {
                     reuse_count: entry.hit_count,
-                    recency: entry.last_used_sequence,
+                    recency: entry.last_used_sequence.min(sequence),
                     confidence_milli: (entry.result.1.clamp(0.0, 1.0) * 1000.0).round() as u16,
                     protected: entry.result.1 >= 0.97 && entry.result.2 >= 0.45,
                 }
@@ -7546,7 +7546,6 @@ pub mod live {
             ) {
                 workspace.cache.entries.iter_mut().for_each(Vec::clear);
                 workspace.cache.bytes = 0;
-                workspace.model_epoch.reset();
             }
             if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
                 workspace.cache.prune_stale(scan_sequence);
@@ -8321,7 +8320,7 @@ pub mod live {
             fn piece_identity_profiles_track_confidence_and_stability() {
                 let mut profiles = VCachePieceIdentityMemory::default();
                 profiles.observe('N', 0.95, 0.5, 1, true);
-                profiles.observe('N', 0.85, 0.4, 2, false);
+                profiles.observe('N', 0.75, 0.4, 2, false);
                 profiles.observe('B', 0.70, 0.2, 3, false);
                 let knight = profiles.profile('N').unwrap();
                 assert_eq!(knight.observations, 2);
