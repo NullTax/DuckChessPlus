@@ -215,12 +215,15 @@ tasks.register("buildRustCoreHostForUnitTests", Exec) {
     commandLine "cargo", "build",
         "--manifest-path", rootProject.file("rust/chess-core/Cargo.toml").absolutePath
 }
-tasks.withType(Test).configureEach {
-    dependsOn("buildRustCoreHostForUnitTests")
+android.testOptions.unitTests.all { testTask ->
+    // Android Gradle Plugin creates its own unit-test worker configuration. Set the
+    // native-library properties on each Android unit-test task, not only generic
+    // Gradle Test tasks, so OpeningBook and all chess operations execute in Rust.
     def hostNativeLibrary = new File(rustHostLibraryDir, System.mapLibraryName("duckchess_core"))
-    systemProperty "java.library.path", rustHostLibraryDir.absolutePath
-    systemProperty "duckchess.native.library", hostNativeLibrary.absolutePath
-    doFirst {
+    testTask.dependsOn("buildRustCoreHostForUnitTests")
+    testTask.systemProperty "java.library.path", rustHostLibraryDir.absolutePath
+    testTask.systemProperty "duckchess.native.library", hostNativeLibrary.absolutePath
+    testTask.doFirst {
         if (!hostNativeLibrary.isFile()) {
             throw new GradleException("Rust host JNI library was not produced: ${hostNativeLibrary.absolutePath}")
         }
