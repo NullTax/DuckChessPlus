@@ -25,6 +25,20 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+internal object NativeEngineRecoveryPolicy {
+    fun retryDelayMs(failureCount: Int): Long =
+        RustChessCore.engineRetryDelayMs(failureCount)
+            ?: error("Rust native-engine retry policy is unavailable")
+
+    fun shouldRetry(nowElapsedMs: Long, retryAtElapsedMs: Long): Boolean =
+        RustChessCore.engineShouldRetry(nowElapsedMs, retryAtElapsedMs)
+            ?: error("Rust native-engine retry policy is unavailable")
+
+    fun remainingDelayMs(nowElapsedMs: Long, retryAtElapsedMs: Long): Long =
+        RustChessCore.engineRemainingDelayMs(nowElapsedMs, retryAtElapsedMs)
+            ?: error("Rust native-engine retry policy is unavailable")
+}
+
 internal object WasmEngineStopPolicy {
     const val ACK_TIMEOUT_MS = 2_500L
 }
