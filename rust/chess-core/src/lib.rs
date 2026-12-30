@@ -264,6 +264,7 @@ pub(super) struct NativeUciInfoAccumulator {
 }
 
 impl NativeUciInfoAccumulator {
+    #[cfg(test)]
     pub(super) fn new(fen: &str) -> Option<Self> {
         Self::with_max_suggestions(fen, 6)
     }
