@@ -223,6 +223,16 @@ android.testOptions.unitTests.all { testTask ->
     testTask.dependsOn("buildRustCoreHostForUnitTests")
     testTask.systemProperty "java.library.path", rustHostLibraryDir.absolutePath
     testTask.systemProperty "duckchess.native.library", hostNativeLibrary.absolutePath
+    // AGP's unit-test worker can launch a separate JVM. JAVA_TOOL_OPTIONS makes
+    // the absolute JNI path visible to that worker before RustChessCore initializes.
+    testTask.jvmArgs(
+        "-Djava.library.path=${rustHostLibraryDir.absolutePath}",
+        "-Dduckchess.native.library=${hostNativeLibrary.absolutePath}"
+    )
+    testTask.environment(
+        "JAVA_TOOL_OPTIONS",
+        "-Djava.library.path=${rustHostLibraryDir.absolutePath} -Dduckchess.native.library=${hostNativeLibrary.absolutePath}"
+    )
     testTask.doFirst {
         if (!hostNativeLibrary.isFile()) {
             throw new GradleException("Rust host JNI library was not produced: ${hostNativeLibrary.absolutePath}")
