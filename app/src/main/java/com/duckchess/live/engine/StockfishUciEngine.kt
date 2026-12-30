@@ -527,7 +527,6 @@ class StockfishUciEngine(private val context: Context) {
         nativeFailed = recoveryState == null ||
             (recoveryState.failureCount > 0 &&
                 !recoveryState.retryDue(SystemClock.elapsedRealtime()))
-        nativeFailureStreak = recoveryState?.failureCount ?: 1
 
         // During native Full recovery, use Lite for analysis and keep a scheduled retry
         // for the newest trusted position instead of waiting for another player move.
