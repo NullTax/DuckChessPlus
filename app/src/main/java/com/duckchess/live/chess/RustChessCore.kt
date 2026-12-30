@@ -978,10 +978,27 @@ object RustChessCore {
                 entries.add(RustOpeningEntry(key, label, item.optBoolean("warning")))
             }
             entries
-        } catch (_: NullPointerException) { null }
-          catch (_: UnsatisfiedLinkError) { null }
-          catch (_: SecurityException) { null }
-          catch (_: RuntimeException) { null }
+        } catch (error: NullPointerException) {
+            if (System.getProperty("duckchess.native.library") != null) {
+                throw IllegalStateException("Rust opening-entry response was null", error)
+            }
+            null
+        } catch (error: UnsatisfiedLinkError) {
+            if (System.getProperty("duckchess.native.library") != null) {
+                throw IllegalStateException("Rust opening-entry JNI symbol is unavailable", error)
+            }
+            null
+        } catch (error: SecurityException) {
+            if (System.getProperty("duckchess.native.library") != null) {
+                throw IllegalStateException("Rust opening-entry JNI call was denied", error)
+            }
+            null
+        } catch (error: RuntimeException) {
+            if (System.getProperty("duckchess.native.library") != null) {
+                throw IllegalStateException("Rust opening-entry response was invalid: ${error.message}", error)
+            }
+            null
+        }
     }
 
     fun openingPreference(
