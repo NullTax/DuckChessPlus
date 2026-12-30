@@ -16553,7 +16553,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSanForM
 
 #[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpeningEntries(
-    mut env: JNIEnv<'_>, _class: JClass<'_>, white: jboolean
+    env: JNIEnv<'_>, _class: JClass<'_>, white: jboolean
 ) -> jstring {
     env.new_string(opening_display_entries_json(white == JNI_TRUE))
         .map_or(std::ptr::null_mut(), |value| value.into_raw())
@@ -18903,7 +18903,7 @@ mod tests {
     #[test]
     fn native_engine_recovery_backoff_is_bounded_and_session_state_is_independent() {
         let mut first = NativeEngineRecoveryState::default();
-        let second = NativeEngineRecoveryState::default();
+        let mut second = NativeEngineRecoveryState::default();
         assert_eq!(record_native_engine_failure(&mut first, 10_000), (1, 11_000));
         assert_eq!(record_native_engine_failure(&mut first, 20_000), (2, 22_000));
         assert_eq!(record_native_engine_failure(&mut first, 30_000), (3, 34_000));
@@ -18919,7 +18919,7 @@ mod tests {
     #[test]
     fn engine_recovery_state_is_session_scoped_and_reports_retry_deadline() {
         let mut first = NativeEngineRecoveryState::default();
-        let mut second = NativeEngineRecoveryState::default();
+        let second = NativeEngineRecoveryState::default();
         assert_eq!(first.failure_count, 0);
         assert_eq!(first.retry_at_ms, 0);
         assert_eq!(record_native_engine_failure(&mut first, 5_000), (1, 6_000));
