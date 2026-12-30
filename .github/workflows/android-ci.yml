@@ -70,6 +70,8 @@ jobs:
       - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v4
         with:
+          # Match the pinned parser used by build.yml to avoid SDK XML version warnings.
+          cmdline-tools-version: 15859902
           accept-android-sdk-licenses: false
           # Package installation is handled below by the supported Android CLI.
           packages: ""
