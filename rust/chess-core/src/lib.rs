@@ -13966,6 +13966,35 @@ fn record_native_engine_failure(state: &mut NativeEngineRecoveryState, now_elaps
     (state.failure_count, state.retry_at_ms)
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEngineRetryDelayMs(
+    _env: JNIEnv<'_>,
+    _class: JClass,
+    failure_count: jint,
+) -> jlong {
+    native_engine_retry_delay_ms(failure_count.max(1) as u32) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEngineShouldRetry(
+    _env: JNIEnv<'_>,
+    _class: JClass,
+    now_elapsed_ms: jlong,
+    retry_at_elapsed_ms: jlong,
+) -> jboolean {
+    if now_elapsed_ms >= retry_at_elapsed_ms { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEngineRemainingDelayMs(
+    _env: JNIEnv<'_>,
+    _class: JClass,
+    now_elapsed_ms: jlong,
+    retry_at_elapsed_ms: jlong,
+) -> jlong {
+    retry_at_elapsed_ms.saturating_sub(now_elapsed_ms).max(0)
+}
+
 fn native_engine_selection_key(
     configured_mode: &str,
     engine_version: &str,
