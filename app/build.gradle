@@ -217,9 +217,14 @@ tasks.register("buildRustCoreHostForUnitTests", Exec) {
 }
 tasks.withType(Test).configureEach {
     dependsOn("buildRustCoreHostForUnitTests")
+    def hostNativeLibrary = new File(rustHostLibraryDir, System.mapLibraryName("duckchess_core"))
     systemProperty "java.library.path", rustHostLibraryDir.absolutePath
-    systemProperty "duckchess.native.library",
-        new File(rustHostLibraryDir, System.mapLibraryName("duckchess_core")).absolutePath
+    systemProperty "duckchess.native.library", hostNativeLibrary.absolutePath
+    doFirst {
+        if (!hostNativeLibrary.isFile()) {
+            throw new GradleException("Rust host JNI library was not produced: ${hostNativeLibrary.absolutePath}")
+        }
+    }
 }
 
 tasks.named("preBuild").configure {
