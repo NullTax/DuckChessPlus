@@ -192,6 +192,30 @@ object RustChessCore {
         catch (_: SecurityException) { }
     }
 
+    internal fun engineRetryDelayMs(failureCount: Int): Long? {
+        if (!available || failureCount < 1) return null
+        return try { nativeEngineRetryDelayMs(failureCount).takeIf { it in 1L..30_000L } }
+        catch (_: NullPointerException) { null }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+    }
+
+    internal fun engineShouldRetry(nowElapsedMs: Long, retryAtElapsedMs: Long): Boolean? {
+        if (!available || nowElapsedMs < 0L || retryAtElapsedMs < 0L) return null
+        return try { nativeEngineShouldRetry(nowElapsedMs, retryAtElapsedMs) }
+        catch (_: NullPointerException) { null }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+    }
+
+    internal fun engineRemainingDelayMs(nowElapsedMs: Long, retryAtElapsedMs: Long): Long? {
+        if (!available || nowElapsedMs < 0L || retryAtElapsedMs < 0L) return null
+        return try { nativeEngineRemainingDelayMs(nowElapsedMs, retryAtElapsedMs).coerceAtLeast(0L) }
+        catch (_: NullPointerException) { null }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+    }
+
     fun computeNativeEngineResourceProfile(
         totalRamMb: Int,
         availableRamMb: Int,
@@ -1715,6 +1739,15 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeResetEngineRecovery(sessionId: Long)
+    @JvmStatic
+    private external fun nativeEngineRetryDelayMs(failureCount: Int): Long
+
+    @JvmStatic
+    private external fun nativeEngineShouldRetry(nowElapsedMs: Long, retryAtElapsedMs: Long): Boolean
+
+    @JvmStatic
+    private external fun nativeEngineRemainingDelayMs(nowElapsedMs: Long, retryAtElapsedMs: Long): Long
+
 
     @JvmStatic
     private external fun nativeComputeEngineResourceProfile(
