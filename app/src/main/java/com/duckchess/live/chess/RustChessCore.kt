@@ -104,18 +104,30 @@ object RustChessCore {
     }
 
 
-    private val available: Boolean = try {
+    private val available: Boolean = run {
         val hostLibrary = System.getProperty("duckchess.native.library")
-        if (!hostLibrary.isNullOrBlank()) {
-            System.load(hostLibrary)
-        } else {
-            System.loadLibrary("duckchess_core")
+        try {
+            if (!hostLibrary.isNullOrBlank()) {
+                System.load(hostLibrary)
+            } else {
+                System.loadLibrary("duckchess_core")
+            }
+            true
+        } catch (error: UnsatisfiedLinkError) {
+            if (!hostLibrary.isNullOrBlank()) {
+                throw IllegalStateException(
+                    "Failed to load Rust host JNI library at $hostLibrary: ${error.message}", error
+                )
+            }
+            false
+        } catch (error: SecurityException) {
+            if (!hostLibrary.isNullOrBlank()) {
+                throw IllegalStateException(
+                    "Access denied loading Rust host JNI library at $hostLibrary", error
+                )
+            }
+            false
         }
-        true
-    } catch (_: UnsatisfiedLinkError) {
-        false
-    } catch (_: SecurityException) {
-        false
     }
 
 
