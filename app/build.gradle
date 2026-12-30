@@ -218,6 +218,8 @@ tasks.register("buildRustCoreHostForUnitTests", Exec) {
 tasks.withType(Test).configureEach {
     dependsOn("buildRustCoreHostForUnitTests")
     systemProperty "java.library.path", rustHostLibraryDir.absolutePath
+    systemProperty "duckchess.native.library",
+        new File(rustHostLibraryDir, System.mapLibraryName("duckchess_core")).absolutePath
 }
 
 tasks.named("preBuild").configure {
