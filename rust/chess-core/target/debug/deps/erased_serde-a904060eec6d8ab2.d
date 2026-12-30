@@ -1,0 +1,14 @@
+/home/user/rust/chess-core/target/debug/deps/erased_serde-a904060eec6d8ab2.d: /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/lib.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/macros.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/any.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/de.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/error.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/features_check/mod.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/map.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/sealed.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/ser.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/private.rs
+
+/home/user/rust/chess-core/target/debug/deps/liberased_serde-a904060eec6d8ab2.rmeta: /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/lib.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/macros.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/any.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/de.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/error.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/features_check/mod.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/map.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/sealed.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/ser.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/private.rs
+
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/lib.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/macros.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/any.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/de.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/error.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/features_check/mod.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/map.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/sealed.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/ser.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/erased-serde-0.4.12/src/private.rs:
