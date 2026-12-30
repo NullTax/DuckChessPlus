@@ -105,7 +105,12 @@ object RustChessCore {
 
 
     private val available: Boolean = try {
-        System.loadLibrary("duckchess_core")
+        val hostLibrary = System.getProperty("duckchess.native.library")
+        if (!hostLibrary.isNullOrBlank()) {
+            System.load(hostLibrary)
+        } else {
+            System.loadLibrary("duckchess_core")
+        }
         true
     } catch (_: UnsatisfiedLinkError) {
         false
