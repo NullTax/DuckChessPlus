@@ -62,6 +62,7 @@ class FloatingHudView(
     private val bubbleRoot: LinearLayout
     private val quickPanel = LinearLayout(context)
     private val summaryText: TextView
+    private val depthText: TextView
     private val statusText: TextView
     private val eloTitle: TextView
     private val eloLabel: TextView
@@ -135,6 +136,13 @@ class FloatingHudView(
             textSize = 12.5f
             paint.isFakeBoldText = true
         }
+        depthText = TextView(context).apply {
+            text = ""
+            setTextColor(Color.parseColor("#8F9A83"))
+            textSize = 8f
+            visibility = View.GONE
+            maxLines = 1
+        }
         statusText = TextView(context).apply {
             text = "Tap Sync to refresh"
             setTextColor(Color.parseColor("#9DA893"))
@@ -144,6 +152,7 @@ class FloatingHudView(
             ellipsize = TextUtils.TruncateAt.END
         }
         infoCol.addView(summaryText)
+        infoCol.addView(depthText)
         infoCol.addView(statusText)
         pillRoot.addView(infoCol, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginEnd = dp(8)
@@ -465,6 +474,9 @@ class FloatingHudView(
         }
         // The prominent top line is the activity state, not the old "… · -" placeholder.
         summaryText.text = activityLabel
+        val liveDepth = snapshot.analysis?.depth?.takeIf { it > 0 }
+        depthText.text = liveDepth?.let { "Depth $it" }.orEmpty()
+        depthText.visibility = if (liveDepth != null) View.VISIBLE else View.GONE
         val operation = when {
             snapshot.isProtectedBlackFrame && windowManager != null -> "Capture blocked by chess app"
             statusSource.contains("checkmate") -> "Board complete · analysis paused"
