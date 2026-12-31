@@ -70,7 +70,7 @@ android {
             shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasReleaseKeystore) {
-                signingConfig signingConfigs.release
+                signingConfig = signingConfigs.getByName("release")
             }
         }
         debug {
@@ -100,6 +100,8 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.browser:browser:1.8.0'
     testImplementation 'junit:junit:4.13.2'
+    // Use a real JVM JSON implementation instead of Android's no-op unit-test stubs.
+    testImplementation 'org.json:json:20240303'
 }
 
 
