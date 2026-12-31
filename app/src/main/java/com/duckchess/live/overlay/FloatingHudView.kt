@@ -63,6 +63,7 @@ class FloatingHudView(
     private val quickPanel = LinearLayout(context)
     private val summaryText: TextView
     private val statusText: TextView
+    private val eloTitle: TextView
     private val eloLabel: TextView
     private val eloSeek: SeekBar
     private val arrowsCb: CheckBox
@@ -203,7 +204,7 @@ class FloatingHudView(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val eloTitle = TextView(context).apply {
+        eloTitle = TextView(context).apply {
             text = "ELO: "
             setTextColor(Color.parseColor("#9DA893"))
             textSize = 11f
@@ -501,9 +502,14 @@ class FloatingHudView(
         }
 
         val cfg = settingsStore.settings
+        val fullStrengthLevel = cfg.thinkingLevel == "maximum" || cfg.thinkingLevel == "ultra"
+        eloSeek.isEnabled = !fullStrengthLevel
+        eloSeek.alpha = if (fullStrengthLevel) 0.38f else 1f
+        eloTitle.alpha = if (fullStrengthLevel) 0.38f else 1f
         if (!isTrackingEloSeek) {
             val eloVal = cfg.elo ?: 3200
-            eloLabel.text = if (cfg.elo == null) "Maximum" else "$eloVal"
+            eloLabel.text = if (fullStrengthLevel) "Ignored" else if (cfg.elo == null) "Maximum" else "$eloVal"
+            eloLabel.alpha = if (fullStrengthLevel) 0.38f else 1f
             val targetProg = ((eloVal - 200) / 50).coerceIn(0, eloSeek.max)
             if (eloSeek.progress != targetProg) eloSeek.progress = targetProg
         }
