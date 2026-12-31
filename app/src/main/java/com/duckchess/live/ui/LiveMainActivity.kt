@@ -1206,7 +1206,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
         val timeOptions = listOf("0.2 s" to 200, "0.4 s" to 400, "1 s" to 1000, "2.5 s" to 2500)
         box.addView(makeInfoLabel(
             "THINKING TIME",
-            "Sets the requested search time for timed analysis. Maximum and Ultra use continuous, position-driven live search instead of stopping at this timer."
+            "Ignored by Maximum and Ultra, which use continuous position-driven search. Your saved time setting is preserved for Fast and Balanced."
         ))
         val timeSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LiveMainActivity, android.R.layout.simple_spinner_dropdown_item, timeOptions.map { it.first })
@@ -1281,7 +1281,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
         box.addView(makeInfoLabel(
             "SUGGESTED MOVES",
-            "Controls how many candidate moves are shown. More variations require additional engine work."
+            "Maximum and Ultra use their fixed single-suggestion policy. Your saved move count is preserved for Fast and Balanced."
         ))
         val countOptions = listOf("1 move" to 1, "2 moves" to 2, "3 moves" to 3, "4 moves" to 4, "5 moves" to 5, "6 moves" to 6)
         val countSpinner = Spinner(this).apply {
@@ -1289,6 +1289,28 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             setSelection((cfg.moveCount - 1).coerceIn(0, 5))
         }
         box.addView(countSpinner)
+
+        fun refreshThinkingControlAvailability() {
+            val selectedLevel = thinkingOptions[
+                thinkingSpinner.selectedItemPosition.coerceIn(0, thinkingOptions.lastIndex)
+            ].second
+            val controlsIgnored = selectedLevel == "maximum" || selectedLevel == "ultra"
+            val controlAlpha = if (controlsIgnored) 0.38f else 1f
+            timeSpinner.isEnabled = !controlsIgnored
+            timeSpinner.alpha = controlAlpha
+            countSpinner.isEnabled = !controlsIgnored
+            countSpinner.alpha = controlAlpha
+        }
+        thinkingSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                refreshThinkingControlAvailability()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {
+                refreshThinkingControlAvailability()
+            }
+        }
+        refreshThinkingControlAvailability()
 
         box.addView(makeInfoLabel(
             "UNCLEAR PROTECTION",
