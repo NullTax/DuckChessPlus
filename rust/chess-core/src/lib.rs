@@ -4372,7 +4372,7 @@ pub mod live {
                         {
                             pipeline
                                 .duck_idler
-                                .lock_orientation_and_player_color(preferred_side, desired);
+                                .lock_orientation_and_player_color(&preferred_side, desired);
                         }
                     }
                 }
