@@ -9,13 +9,28 @@
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android)
 ![Architecture](https://img.shields.io/badge/Architecture-Rust%20Core%20%2B%20Android%20Kotlin-7F52FF?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Stockfish%2019%20Lite%20%2F%20Full-black?style=flat-square)
-![Current version](https://img.shields.io/badge/Current-v5.1-blue?style=flat-square)
+![Current version](https://img.shields.io/badge/Current-v5.2-blue?style=flat-square)
 
 </div>
 
 > Original project credit: [duckconvitt/duckchess](https://github.com/duckconvitt/duckchess). Android source lineage: [NullTax/duckchess-android](https://github.com/NullTax/duckchess-android).
 >
 > **Project note:** DuckChess+ is a new, actively evolving community project. Expect bugs, occasional board-recognition mistakes, device-specific performance differences, and unfinished edges. Check that the recognized board matches the actual position before relying on an analysis suggestion.
+
+## v5.2
+
+### New
+
+- **Live manual orientation and player-side switching:** selecting I'm White or I'm Black immediately applies the corresponding board orientation and updates the player piece-color lock during an active game. Switching back to Auto keeps and locks the currently accepted orientation instead of allowing later recognition frames to flip it unexpectedly.
+- **Synchronized orientation and piece locks:** the Rust live pipeline keeps the board orientation and player-color lock in sync. Both locks are released at checkmate and can be reacquired for a verified new game after the starting layout is recognized.
+
+### Changes
+
+- **Continuous Ultra depth progression — target specification:** retain live intermediate evaluations and suggestions while search deepens toward depth 120; depth 120 is a milestone, not a ceiling. There must be no hardcoded depth cap or one-shot search that pauses live updates. New accepted positions must supersede stale searches immediately. This remains a target specification until implemented and verified; it is not represented as a completed engine change in this APK.
+
+### Improvements
+
+- **Orientation regression coverage:** added Rust tests for manual White/Black switching, Auto retaining the current accepted orientation, and releasing both locks at checkmate.
 
 ## v5.1
 
