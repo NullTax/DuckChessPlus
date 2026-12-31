@@ -461,7 +461,7 @@ class FloatingHudView(
             snapshot.boardNormRect == null && !snapshot.inAppModeActive -> "Scanning for board"
             snapshot.whiteToMove != playingWhite -> "Waiting for your turn"
             snapshot.analysis == null -> engineActivityStatus
-            else -> "Playing"
+            else -> "Running"
         }
         // The prominent top line is the activity state, not the old "… · -" placeholder.
         summaryText.text = activityLabel
