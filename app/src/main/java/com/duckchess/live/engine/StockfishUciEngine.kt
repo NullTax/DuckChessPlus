@@ -889,6 +889,9 @@ class StockfishUciEngine(private val context: Context) {
             ?.takeIf { it.startsWith("position fen ") && it.length <= MAX_UCI_CMD_LEN }
             ?: "position fen ${pos.toFen()}"
         val clampedMovetime = movetimeMs.coerceIn(50, 120_000)
+        val thinkingLevel = SettingsStore.get(context).settings.thinkingLevel
+        val forcedDepth = RustChessCore.engineSearchDepth(thinkingLevel)
+            ?: throw IOException("Rust engine search-depth policy is unavailable")
         // Rust acquires the exclusive native-process search lease inside nativeSearch().
         val searchStartedAtMs = SystemClock.elapsedRealtime()
         // A newer board may supersede this request between executor dispatch and
@@ -924,6 +927,7 @@ class StockfishUciEngine(private val context: Context) {
             multipv = searchPv,
             elo = elo,
             continuous = continuous,
+            searchDepth = forcedDepth,
             streamUpdates = onUpdate != null,
             onInfo = infoCallback
         )
@@ -1023,6 +1027,10 @@ class StockfishUciEngine(private val context: Context) {
                 ?: "position fen ${pos.toFen()}"
             wasmEngine.sendCommand(safePositionCommand)
         val clampedMovetime = movetimeMs.coerceIn(80, 120_000)
+        val forcedDepth = RustChessCore.engineSearchDepth(SettingsStore.get(context).settings.thinkingLevel)
+            ?: throw IOException("Rust engine search-depth policy is unavailable")
+        val goCommand = RustChessCore.stockfishGoCommand(forcedDepth, continuous, clampedMovetime)
+            ?: throw IOException("Rust UCI go-command policy is unavailable")
         val searchStartedAtMs = SystemClock.elapsedRealtime()
         wasmSearchActive = true
         var sentStop = false
@@ -1037,7 +1045,7 @@ class StockfishUciEngine(private val context: Context) {
             }
             wasmAccumulatorStarted = true
             pendingWasmBestMoves++
-            wasmEngine.sendCommand(if (continuous) "go infinite" else "go movetime $clampedMovetime")
+            wasmEngine.sendCommand(goCommand)
             // Mirror the native stop-before-go guard for the WASM engine path.
             if (!isCurrentRequest(reqGen)) {
                 wasmEngine.sendCommand("stop")
@@ -1049,6 +1057,7 @@ class StockfishUciEngine(private val context: Context) {
             var gotBestMove = false
             var noLegalBestMove = false
             var firstInfoLogged = false
+            var depthLimitReached = forcedDepth <= 0
             val timeoutAt = if (continuous) Long.MAX_VALUE else System.currentTimeMillis() + clampedMovetime + 2800L
 
             var lastEngineActivityAt = System.currentTimeMillis()
@@ -1065,7 +1074,7 @@ class StockfishUciEngine(private val context: Context) {
                     throw WasmEngineFatalException("WASM Stockfish did not acknowledge stop within ${WasmEngineStopPolicy.ACK_TIMEOUT_MS}ms")
                 }
                 if (ev == null) {
-                    if (continuous && System.currentTimeMillis() - lastEngineActivityAt > CONTINUOUS_IDLE_TIMEOUT_MS) {
+                    if (continuous && !depthLimitReached && System.currentTimeMillis() - lastEngineActivityAt > CONTINUOUS_IDLE_TIMEOUT_MS) {
                         throw WasmEngineFatalException("WASM Stockfish stopped streaming analysis")
                     }
                     continue
@@ -1077,6 +1086,9 @@ class StockfishUciEngine(private val context: Context) {
                     is WebViewStockfishEngine.EngineEvent.UciLine -> {
                         val line = ev.text
                         if (line.startsWith("info ")) {
+                            if (forcedDepth > 0 && RustChessCore.uciInfoDepth(line)?.let { it >= forcedDepth } == true) {
+                                depthLimitReached = true
+                            }
                             val payload = RustChessCore.accumulateWasmUciInfo(
                                 nativeRecoverySessionId, reqGen, line, onUpdate != null
                             )

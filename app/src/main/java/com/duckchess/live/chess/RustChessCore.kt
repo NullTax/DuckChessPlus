@@ -852,6 +852,32 @@ object RustChessCore {
           catch (_: RuntimeException) { null }
     }
 
+    fun engineSearchDepth(thinkingLevel: String): Int? {
+        if (!available || thinkingLevel.isBlank() || thinkingLevel.length > 16) return null
+        return try { nativeEngineSearchDepth(thinkingLevel).takeIf { it in 0..120 } }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+        catch (_: RuntimeException) { null }
+    }
+
+    fun uciInfoDepth(line: String): Int? {
+        if (!available || !line.startsWith("info ") || line.length > 65_536) return null
+        return try { nativeUciInfoDepth(line).takeIf { it >= 0 } }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+        catch (_: RuntimeException) { null }
+    }
+
+    fun stockfishGoCommand(searchDepth: Int, continuous: Boolean, movetimeMs: Int): String? {
+        if (!available || searchDepth !in 0..120 || movetimeMs !in 50..120_000) return null
+        return try {
+            nativeStockfishGoCommand(searchDepth, continuous, movetimeMs)
+                .takeIf { it.isNotBlank() && it.length <= 64 }
+        } catch (_: UnsatisfiedLinkError) { null }
+          catch (_: SecurityException) { null }
+          catch (_: RuntimeException) { null }
+    }
+
     fun getEngineAnalysisCache(
         sessionId: Long,
         fen: String,
@@ -1601,6 +1627,15 @@ object RustChessCore {
 
     @JvmStatic
     private external fun nativeWasmHashMb(configuredHashMb: Int): Int
+
+    @JvmStatic
+    private external fun nativeEngineSearchDepth(thinkingLevel: String): Int
+
+    @JvmStatic
+    private external fun nativeUciInfoDepth(line: String): Int
+
+    @JvmStatic
+    private external fun nativeStockfishGoCommand(searchDepth: Int, continuous: Boolean, movetimeMs: Int): String
 
     @JvmStatic
     private external fun nativeGetEngineAnalysisCache(

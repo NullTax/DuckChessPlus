@@ -1465,10 +1465,11 @@ mod native_stockfish {
         multipv: jint,
         elo: jint,
         continuous: jboolean,
+        search_depth: jint,
         stream_updates: jboolean,
         callback: JObject<'_>,
     ) -> jstring {
-        if handle <= 0 || movetime_ms < 0 {
+        if handle <= 0 || movetime_ms < 0 || !(0..=120).contains(&search_depth) {
             return return_java_string(&mut env, "\0ERROR:Invalid native search arguments");
         }
         let Some(position_command) = read_java_string(&mut env, &position_command) else {
@@ -1665,11 +1666,8 @@ mod native_stockfish {
         }
 
         let clamped_movetime = movetime_ms.clamp(50, 120_000);
-        let go_command = if continuous == JNI_TRUE {
-            "go infinite".to_owned()
-        } else {
-            format!("go movetime {clamped_movetime}")
-        };
+        let go_command =
+            super::stockfish_go_command(search_depth, continuous == JNI_TRUE, clamped_movetime);
         if let Err(error) = write(&go_command) {
             super::core_log(&format!(
                 "stockfish.search.error handle={} stage=go error={}",
@@ -1705,6 +1703,8 @@ mod native_stockfish {
         const READ_POLL_INTERVAL: Duration = Duration::from_millis(40);
         let idle_timeout = Duration::from_secs(120);
         let mut last_output_at = std::time::Instant::now();
+        // With a depth target plus infinite, Stockfish waits for stop after the target.
+        let mut depth_limit_reached = search_depth <= 0;
         let search_deadline =
             std::time::Instant::now() + Duration::from_millis(clamped_movetime as u64 + 2_500);
         loop {
@@ -1743,7 +1743,7 @@ mod native_stockfish {
                 );
             }
             let wait = if continuous == JNI_TRUE {
-                if last_output_at.elapsed() >= idle_timeout {
+                if !depth_limit_reached && last_output_at.elapsed() >= idle_timeout {
                     search_active.store(false, Ordering::Release);
                     go_sent.store(false, Ordering::Release);
                     super::core_log(&format!(
@@ -1773,6 +1773,15 @@ mod native_stockfish {
             match read(wait) {
                 Ok(Some(line)) if line.starts_with("info ") => {
                     last_output_at = std::time::Instant::now();
+                    if search_depth > 0
+                        && super::uci_info_depth(&line).is_some_and(|depth| depth >= search_depth)
+                    {
+                        depth_limit_reached = true;
+                        super::core_log(&format!(
+                            "stockfish.search.depth_target_reached handle={} depth={}",
+                            handle, search_depth
+                        ));
+                    }
                     let processing_started = std::time::Instant::now();
                     let has_valid_pv = info_accumulator.ingest(&line);
                     let payload = if has_valid_pv
@@ -2231,6 +2240,41 @@ fn clamp_uci_multipv_for_fen(fen: &str, requested: i32) -> Option<i32> {
     Some(requested.clamp(1, 6).min(legal_count))
 }
 
+fn engine_search_depth(thinking_level: &str) -> i32 {
+    if thinking_level.eq_ignore_ascii_case("ultra") {
+        120
+    } else {
+        0
+    }
+}
+
+fn stockfish_go_command(search_depth: i32, continuous: bool, movetime_ms: i64) -> String {
+    let depth = (1..=120).contains(&search_depth).then_some(search_depth);
+    match (depth, continuous) {
+        (Some(depth), true) => format!("go depth {depth} infinite"),
+        (Some(depth), false) => format!("go depth {depth}"),
+        (None, true) => "go infinite".to_owned(),
+        (None, false) => format!("go movetime {}", movetime_ms.clamp(50, 120_000)),
+    }
+}
+
+fn uci_info_depth(line: &str) -> Option<i32> {
+    if !line.starts_with("info ") || line.len() > 65_536 {
+        return None;
+    }
+    let mut tokens = line.split_whitespace();
+    while let Some(token) = tokens.next() {
+        if token == "depth" {
+            return tokens
+                .next()?
+                .parse::<i32>()
+                .ok()
+                .filter(|depth| *depth >= 0);
+        }
+    }
+    None
+}
+
 fn wasm_skill_level_for_elo(elo: i32) -> i32 {
     if elo < 0 {
         return 20;
@@ -2257,6 +2301,51 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClampUc
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEngineSearchDepth(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    thinking_level: JString<'_>,
+) -> jint {
+    let level: String = match env.get_string(&thinking_level) {
+        Ok(value) => value.into(),
+        Err(_) => return 0,
+    };
+    engine_search_depth(&level) as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeUciInfoDepth(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    line: JString<'_>,
+) -> jint {
+    let line: String = match env.get_string(&line) {
+        Ok(value) => value.into(),
+        Err(_) => return -1,
+    };
+    uci_info_depth(&line).unwrap_or(-1) as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeStockfishGoCommand(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    search_depth: jint,
+    continuous: jboolean,
+    movetime_ms: jint,
+) -> jstring {
+    if !(0..=120).contains(&search_depth) || !(50..=120_000).contains(&movetime_ms) {
+        return env
+            .new_string("")
+            .map_or(std::ptr::null_mut(), |value| value.into_raw());
+    }
+    let command =
+        stockfish_go_command(search_depth, continuous == JNI_TRUE, i64::from(movetime_ms));
+    env.new_string(command)
+        .map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeWasmSkillLevel(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -2272,6 +2361,40 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeWasmHas
     configured_hash_mb: jint,
 ) -> jint {
     wasm_hash_mb_for_profile(configured_hash_mb)
+}
+
+#[cfg(test)]
+mod engine_search_depth_policy_tests {
+    use super::{engine_search_depth, stockfish_go_command, uci_info_depth};
+
+    #[test]
+    fn forced_depth_is_exclusive_to_ultra() {
+        assert_eq!(engine_search_depth("ultra"), 120);
+        assert_eq!(engine_search_depth("ULTRA"), 120);
+        assert_eq!(engine_search_depth("maximum"), 0);
+        assert_eq!(engine_search_depth("balanced"), 0);
+        assert_eq!(engine_search_depth("fast"), 0);
+    }
+
+    #[test]
+    fn ultra_stacks_depth_target_with_infinite_lifecycle() {
+        assert_eq!(
+            stockfish_go_command(120, true, 120_000),
+            "go depth 120 infinite"
+        );
+        assert_eq!(stockfish_go_command(0, true, 120_000), "go infinite");
+        assert_eq!(stockfish_go_command(0, false, 4_000), "go movetime 4000");
+    }
+
+    #[test]
+    fn uci_info_depth_parser_reads_root_depth() {
+        assert_eq!(
+            uci_info_depth("info depth 120 seldepth 131 nodes 42"),
+            Some(120)
+        );
+        assert_eq!(uci_info_depth("info seldepth 131 nodes 42"), None);
+        assert_eq!(uci_info_depth("bestmove e2e4"), None);
+    }
 }
 
 #[cfg(test)]

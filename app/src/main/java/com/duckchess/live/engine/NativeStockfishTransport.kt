@@ -63,12 +63,13 @@ internal object NativeStockfishTransport {
         multipv: Int,
         elo: Int?,
         continuous: Boolean,
+        searchDepth: Int,
         streamUpdates: Boolean,
         onInfo: java.util.function.Consumer<String>
     ): String {
         if (!loaded || handle <= 0L) throw java.io.IOException("Native Stockfish transport unavailable")
         val result = runCatching {
-            nativeSearch(handle, positionCommand, fen, movetimeMs, multipv, elo ?: -1, continuous, streamUpdates, onInfo)
+            nativeSearch(handle, positionCommand, fen, movetimeMs, multipv, elo ?: -1, continuous, searchDepth, streamUpdates, onInfo)
         }.getOrElse { throw java.io.IOException("Rust Stockfish search failed", it) }
             ?: throw java.io.IOException("Rust Stockfish search returned no result")
         if (result.startsWith(ERROR_PREFIX)) throw java.io.IOException(result.removePrefix(ERROR_PREFIX))
@@ -89,7 +90,7 @@ internal object NativeStockfishTransport {
     @JvmStatic private external fun nativeGetResourceProfile(handle: Long): IntArray?
     @JvmStatic private external fun nativeSearch(
         handle: Long, positionCommand: String, fen: String, movetimeMs: Long, multipv: Int,
-        elo: Int, continuous: Boolean, streamUpdates: Boolean, onInfo: java.util.function.Consumer<String>
+        elo: Int, continuous: Boolean, searchDepth: Int, streamUpdates: Boolean, onInfo: java.util.function.Consumer<String>
     ): String?
     @JvmStatic private external fun nativeDestroy(handle: Long)
 }
