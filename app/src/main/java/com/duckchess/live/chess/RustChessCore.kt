@@ -965,7 +965,7 @@ object RustChessCore {
     fun openingEntries(white: Boolean): List<RustOpeningEntry>? {
         if (!available) return null
         return try {
-            val raw = nativeOpeningEntries(white)
+            val raw = if (white) nativeWhiteOpeningEntries() else nativeBlackOpeningEntries()
             if (raw.isBlank() || raw.length > 32_768) return null
             val array = org.json.JSONArray(raw)
             if (array.length() !in 1..64) return null
@@ -1636,7 +1636,10 @@ object RustChessCore {
     private external fun nativeClearWasmUciAccumulator(sessionId: Long, requestGeneration: Long)
 
     @JvmStatic
-    private external fun nativeOpeningEntries(white: Boolean): String
+    private external fun nativeWhiteOpeningEntries(): String
+
+    @JvmStatic
+    private external fun nativeBlackOpeningEntries(): String
 
     @JvmStatic
     private external fun nativeOpeningPreference(

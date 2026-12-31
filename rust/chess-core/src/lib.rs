@@ -16582,10 +16582,18 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSanForM
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOpeningEntries(
-    env: JNIEnv<'_>, _class: JClass<'_>, white: jboolean
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeWhiteOpeningEntries(
+    env: JNIEnv<'_>, _class: JClass<'_>
 ) -> jstring {
-    env.new_string(opening_display_entries_json(white == JNI_TRUE))
+    env.new_string(opening_display_entries_json(true))
+        .map_or(std::ptr::null_mut(), |value| value.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeBlackOpeningEntries(
+    env: JNIEnv<'_>, _class: JClass<'_>
+) -> jstring {
+    env.new_string(opening_display_entries_json(false))
         .map_or(std::ptr::null_mut(), |value| value.into_raw())
 }
 
