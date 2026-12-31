@@ -73,7 +73,7 @@ class FloatingHudView(
     private val sideAutoBtn: TextView
     private val sideWhiteBtn: TextView
     private val sideBlackBtn: TextView
-    private lateinit var openingDropdownScroll: ScrollView
+    private val openingDropdownScroll: ScrollView
     private val openingDropdownList: LinearLayout
     private val syncButton: ImageButton
     private var syncRotationAnimator: ObjectAnimator? = null
