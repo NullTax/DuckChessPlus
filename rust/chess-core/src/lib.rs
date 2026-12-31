@@ -673,13 +673,13 @@ mod native_stockfish {
             match tokens[index] {
                 "depth" => {
                     if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i32>().ok()) {
-                        depth = v.clamp(0, 256);
+                        depth = v.max(0);
                         index += 1;
                     }
                 }
                 "seldepth" => {
                     if let Some(v) = tokens.get(index + 1).and_then(|v| v.parse::<i32>().ok()) {
-                        sel_depth = v.clamp(0, 256);
+                        sel_depth = v.max(0);
                         index += 1;
                     }
                 }
@@ -1925,6 +1925,18 @@ mod native_stockfish {
             assert_eq!(value["score_value"], 42);
             assert_eq!(value["white_expected_score"].as_f64(), Some(0.75));
             assert_eq!(value["nodes"], 123456);
+        }
+
+        #[test]
+        fn preserves_depth_telemetry_above_the_old_256_limit() {
+            let raw = parse_uci_info_json(
+                START,
+                "info depth 300 seldepth 312 multipv 1 score cp 42 nodes 123456 pv e2e4 e7e5",
+            )
+            .unwrap();
+            let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(value["depth"], 300);
+            assert_eq!(value["sel_depth"], 312);
         }
 
         #[test]
@@ -3689,11 +3701,16 @@ pub mod live {
             }
 
             #[test]
-            fn maximum_keeps_878_mb_and_ultra_uses_1024_mb_hash_budget() {
-                assert_eq!(profile("maximum", true, 400, 6, Some(1600)).hash_mb, 878);
-                assert_eq!(profile("ultra", true, 400, 6, Some(1600)).hash_mb, 1_024);
-                assert!(profile("ultra", true, 400, 6, Some(1600)).continuous);
-                assert_eq!(profile("ultra", true, 400, 6, Some(1600)).target_elo, None);
+            fn maximum_and_ultra_keep_full_strength_continuous_profiles() {
+                let maximum = profile("maximum", true, 400, 6, Some(1600));
+                let ultra = profile("ultra", true, 400, 6, Some(1600));
+                assert_eq!(maximum.hash_mb, 878);
+                assert_eq!(ultra.hash_mb, 1_024);
+                for full_strength in [&maximum, &ultra] {
+                    assert!(full_strength.continuous);
+                    assert_eq!(full_strength.target_elo, None);
+                    assert_eq!(full_strength.multipv, 1);
+                }
             }
             #[test]
             fn stale_engine_generations_are_rejected() {
@@ -6303,7 +6320,7 @@ pub mod live {
                     .get("depth")
                     .and_then(Value::as_i64)
                     .unwrap_or(0)
-                    .clamp(0, 256) as i32;
+                    .clamp(0, i32::MAX as i64) as i32;
                 let rank = item
                     .get("rank")
                     .and_then(Value::as_u64)
