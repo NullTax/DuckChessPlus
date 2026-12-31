@@ -4362,6 +4362,18 @@ pub mod live {
                             }
                         }
                         obs.orientation = desired.to_owned();
+
+                        // Keep the orientation and player-color locks synchronized
+                        // with live manual White/Black changes. Returning to Auto
+                        // re-locks the orientation already accepted for this board.
+                        if pipeline.state.snapshot.position.is_some()
+                            && !checkmate_probe
+                            && !starting_layout_probe
+                        {
+                            pipeline
+                                .duck_idler
+                                .lock_orientation_and_player_color(preferred_side, desired);
+                        }
                     }
                 }
             }
@@ -13576,7 +13588,25 @@ pub mod live {
         }
 
         #[test]
-        fn orientation_and_player_color_locks_sleep_until_checkmate() {
+        fn manual_side_changes_update_orientation_and_piece_color_locks() {
+            let mut idler = DuckIdler::default();
+
+            idler.lock_orientation_and_player_color("white", "black");
+            assert!(idler.orientation_locked());
+            assert_eq!(idler.locked_player_white(), Some(true));
+
+            idler.lock_orientation_and_player_color("black", "white");
+            assert!(idler.orientation_locked());
+            assert_eq!(idler.locked_player_white(), Some(false));
+
+            // Auto keeps the currently accepted black orientation.
+            idler.lock_orientation_and_player_color("auto", "black");
+            assert!(idler.orientation_locked());
+            assert_eq!(idler.locked_player_white(), Some(false));
+        }
+
+        #[test]
+        fn orientation_and_player_color_locks_release_on_checkmate() {
             let mut idler = DuckIdler::default();
             idler.lock_orientation_and_player_color("black", "white");
             assert!(idler.orientation_locked());
