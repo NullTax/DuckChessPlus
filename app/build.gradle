@@ -20,7 +20,7 @@ def resolvedStoreFile = resolvedStorePath ? file(resolvedStorePath) : null
 def hasReleaseKeystore = resolvedStoreFile != null && resolvedStoreFile.exists()
 
 android {
-    namespace 'com.duckchess.live'
+    namespace = 'com.duckchess.live'
     compileSdk 35
 
     sourceSets {
@@ -56,9 +56,9 @@ android {
                 storePassword(System.getenv("DUCKCHESS_KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword", ""))
                 keyAlias(System.getenv("DUCKCHESS_KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias", ""))
                 keyPassword(System.getenv("DUCKCHESS_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword", ""))
-                enableV1Signing false
-                enableV2Signing true
-                enableV3Signing true
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
