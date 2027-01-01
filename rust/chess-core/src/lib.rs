@@ -338,12 +338,12 @@ mod native_stockfish {
             description: "Stockfish 19 HalfKAv2_hm legacy architecture",
         },
         NnueSchema {
-            id: "stockfish17_1_halfka_big",
+            id: "stockfish_2025_fullthreats_halfka_big",
             version: 0x7AF3_2F20,
             architecture_hash: 0xEC10_2EF2,
             expected_payload_bytes: 108_919_498,
             stockfish19_compatible: false,
-            description: "Stockfish 17.1 HalfKAv2_hm big-network architecture",
+            description: "Stockfish 2025 FullThreats / HalfKAv2_hm big-network architecture",
         },
         NnueSchema {
             id: "stockfish_current_k32h3",
@@ -404,6 +404,76 @@ mod native_stockfish {
         };
         (false, detail, "unknown".to_owned(), None)
     }
+    fn read_signed_leb128_block(
+        reader: &mut impl std::io::Read,
+        count: usize,
+        bits: u32,
+        minimum: i64,
+        maximum: i64,
+    ) -> Result<Vec<i64>, String> {
+        const MAGIC: &[u8] = b"COMPRESSED_LEB128";
+        let mut magic = [0u8; 17];
+        reader
+            .read_exact(&mut magic)
+            .map_err(|e| format!("Truncated LEB128 marker: {e}"))?;
+        if magic != MAGIC {
+            return Err("Invalid signed LEB128 marker".to_owned());
+        }
+        let mut size = [0u8; 4];
+        reader
+            .read_exact(&mut size)
+            .map_err(|e| format!("Truncated LEB128 block size: {e}"))?;
+        let encoded_len = u32::from_le_bytes(size) as usize;
+        if encoded_len > 16 * 1024 * 1024 || encoded_len < count {
+            return Err(format!("LEB128 encoded block size rejected: {encoded_len}"));
+        }
+        let mut encoded = vec![0u8; encoded_len];
+        reader
+            .read_exact(&mut encoded)
+            .map_err(|e| format!("Truncated LEB128 values: {e}"))?;
+        let max_bytes = bits.div_ceil(7) as usize;
+        let mut cursor = 0usize;
+        let mut values = Vec::with_capacity(count);
+        for index in 0..count {
+            let mut value = 0i64;
+            let mut shift = 0u32;
+            let mut complete = false;
+            for _ in 0..max_bytes {
+                let byte = *encoded
+                    .get(cursor)
+                    .ok_or_else(|| format!("LEB128 block ended before value {index}"))?;
+                cursor += 1;
+                value |= i64::from(byte & 0x7f)
+                    .checked_shl(shift)
+                    .ok_or_else(|| "LEB128 shift overflow".to_owned())?;
+                shift += 7;
+                if byte & 0x80 == 0 {
+                    if shift < 64 && byte & 0x40 != 0 {
+                        value |= (!0i64) << shift;
+                    }
+                    complete = true;
+                    break;
+                }
+            }
+            if !complete {
+                return Err(format!("LEB128 value {index} exceeds {max_bytes} bytes"));
+            }
+            if !(minimum..=maximum).contains(&value) {
+                return Err(format!(
+                    "LEB128 value {index} is outside the supported signed range"
+                ));
+            }
+            values.push(value);
+        }
+        if cursor != encoded.len() {
+            return Err(format!(
+                "LEB128 block has {} unconsumed bytes",
+                encoded.len() - cursor
+            ));
+        }
+        Ok(values)
+    }
+
     fn validate_nnue_schema_preamble(
         path: &Path,
         schema_id: &str,
@@ -422,7 +492,7 @@ mod native_stockfish {
         };
         let expected_feature_hash = match schema_id {
             "stockfish19_legacy" => SF19_FEATURE_HASH,
-            "stockfish17_1_halfka_big" => SF17_FEATURE_HASH,
+            "stockfish_2025_fullthreats_halfka_big" => SF17_FEATURE_HASH,
             "stockfish_current_k32h3" => {
                 let magic = read_u32(&mut file, "layer-stack table hash")?;
                 let raw = read_u32(&mut file, "raw layer-stack count")?;
@@ -462,6 +532,10 @@ mod native_stockfish {
         let actual = read_u32(&mut file, "feature-transformer hash")?;
         if actual != expected_feature_hash {
             return Err(format!("NNUE feature-transformer hash mismatch: expected 0x{expected_feature_hash:08x}, found 0x{actual:08x}"));
+        }
+        if schema_id == "stockfish_2025_fullthreats_halfka_big" {
+            let _biases =
+                read_signed_leb128_block(&mut file, 1024, 16, i16::MIN as i64, i16::MAX as i64)?;
         }
         Ok(())
     }
@@ -2743,7 +2817,8 @@ mod native_stockfish {
     mod engine_integrity_tests {
         use super::{
             classify_nnue_header, discover_syzygy_tables, nnue_runtime_line_matches,
-            poll_ultra_nnue_audit, queue_ultra_nnue_audit, validate_nnue_schema_preamble,
+            poll_ultra_nnue_audit, queue_ultra_nnue_audit, read_signed_leb128_block,
+            validate_nnue_schema_preamble,
         };
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -2784,13 +2859,44 @@ mod native_stockfish {
 
             let (ok, detail, schema, _) = classify_nnue_header(0x7AF3_2F20, 0xEC10_2EF2);
             assert!(!ok);
-            assert_eq!(schema, "stockfish17_1_halfka_big");
+            assert_eq!(schema, "stockfish_2025_fullthreats_halfka_big");
             assert!(detail.contains("HalfKAv2_hm"));
 
             let (ok, detail, schema, _) = classify_nnue_header(0x6A44_8AFA, 0x9A4F_CB66);
             assert!(!ok);
             assert_eq!(schema, "stockfish_current_k32h3");
             assert!(detail.contains("K32H3"));
+        }
+
+        #[test]
+        fn nnue_signed_leb128_decoder_handles_signed_edges_and_rejects_bad_blocks() {
+            let mut block = b"COMPRESSED_LEB128".to_vec();
+            let values = [
+                0x00, 0x01, 0x7f, 0x80, 0x7f, 0xff, 0x00, 0xff, 0xff, 0x01, 0x80, 0x80, 0x7e,
+            ];
+            block.extend_from_slice(&(values.len() as u32).to_le_bytes());
+            block.extend_from_slice(&values);
+            let decoded = read_signed_leb128_block(
+                &mut block.as_slice(),
+                7,
+                16,
+                i16::MIN as i64,
+                i16::MAX as i64,
+            )
+            .unwrap();
+            assert_eq!(decoded, [0, 1, -1, -128, 127, 32767, -32768]);
+
+            let mut invalid = b"COMPRESSED_LEB128".to_vec();
+            invalid.extend_from_slice(&3u32.to_le_bytes());
+            invalid.extend_from_slice(&[0x80, 0x80, 0x02]);
+            assert!(read_signed_leb128_block(
+                &mut invalid.as_slice(),
+                1,
+                16,
+                i16::MIN as i64,
+                i16::MAX as i64,
+            )
+            .is_err());
         }
 
         #[test]
@@ -2811,8 +2917,12 @@ mod native_stockfish {
             bytes.extend_from_slice(&0xEC10_2EF2u32.to_le_bytes());
             bytes.extend_from_slice(&0u32.to_le_bytes());
             bytes.extend_from_slice(&0x8F23_44B8u32.to_le_bytes());
+            bytes.extend_from_slice(b"COMPRESSED_LEB128");
+            bytes.extend_from_slice(&1024u32.to_le_bytes());
+            bytes.extend(std::iter::repeat_n(0u8, 1024));
             fs::write(&old, bytes).unwrap();
-            validate_nnue_schema_preamble(&old, "stockfish17_1_halfka_big", 0).unwrap();
+            validate_nnue_schema_preamble(&old, "stockfish_2025_fullthreats_halfka_big", 0)
+                .unwrap();
 
             let current = root.join("current.nnue");
             let mut bytes = Vec::new();
@@ -2828,6 +2938,22 @@ mod native_stockfish {
             bytes.extend_from_slice(&0xA306_0B95u32.to_le_bytes());
             fs::write(&current, bytes).unwrap();
             validate_nnue_schema_preamble(&current, "stockfish_current_k32h3", 0).unwrap();
+
+            for (fixture, schema) in [
+                (
+                    "/workspace/nnue-research/nn-c288c895ea92.nnue",
+                    "stockfish_2025_fullthreats_halfka_big",
+                ),
+                (
+                    "/workspace/nnue-research/nn-68c2eb0df1cd.nnue",
+                    "stockfish_current_k32h3",
+                ),
+            ] {
+                let fixture = std::path::Path::new(fixture);
+                if fixture.exists() {
+                    validate_nnue_schema_preamble(fixture, schema, 84).unwrap();
+                }
+            }
 
             fs::remove_dir_all(root).unwrap();
         }
