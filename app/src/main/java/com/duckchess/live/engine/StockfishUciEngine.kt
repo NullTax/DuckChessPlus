@@ -824,7 +824,12 @@ class StockfishUciEngine(private val context: Context) {
             }
             val hashKey = "${settings.thinkingLevel}/$effectiveHashOverride"
             val startup = NativeStockfishTransport.start(
-                handle, bin.absolutePath, hashKey, profile.first, profile.second
+                handle,
+                bin.absolutePath,
+                hashKey,
+                File(context.filesDir, "stockfish19/syzygy").absolutePath,
+                profile.first,
+                profile.second
             )
             synchronized(processLock) {
                 nativeProcessHandle = handle

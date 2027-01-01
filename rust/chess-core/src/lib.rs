@@ -293,7 +293,9 @@ mod native_stockfish {
     use jni::sys::{jboolean, jint, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
     use jni::JNIEnv;
     use std::collections::{BTreeMap, HashMap};
+    use std::fs;
     use std::io::{BufReader, Read, Write};
+    use std::path::Path;
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -303,6 +305,8 @@ mod native_stockfish {
 
     pub(super) const MAX_UCI_LINE_BYTES: usize = 4096;
     const MAX_UCI_COMMAND_BYTES: usize = 8192;
+    type SyzygyInventory = (String, usize, usize);
+    type NativeStartupDetails = (String, String, String, String, Option<SyzygyInventory>);
 
     enum ReadEvent {
         Line(String),
@@ -438,10 +442,8 @@ mod native_stockfish {
             if !line.contains(" pv ") {
                 return false;
             }
-            let Some(encoded) = parse_uci_info_json(&self.fen, line) else {
-                return false;
-            };
-            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&encoded) else {
+            // Reuse the accumulator's parsed position and avoid a JSON round-trip per info line.
+            let Some(mut value) = parse_uci_info_value(&self.position, line) else {
                 return false;
             };
             let Some(rank) = value
@@ -645,23 +647,26 @@ mod native_stockfish {
         if line.len() > MAX_UCI_LINE_BYTES || !line.starts_with("info ") || !line.is_ascii() {
             return false;
         }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let Some(index) = tokens.iter().position(|token| *token == "score") else {
+        let mut tokens = line.split_whitespace();
+        if tokens.next() != Some("info") {
             return false;
-        };
-        tokens.get(index + 1) == Some(&"mate")
-            && tokens
-                .get(index + 2)
-                .and_then(|value| value.parse::<i64>().ok())
-                == Some(0)
+        }
+        while let Some(token) = tokens.next() {
+            if token == "score" {
+                return tokens.next() == Some("mate")
+                    && tokens.next().and_then(|value| value.parse::<i64>().ok()) == Some(0);
+            }
+        }
+        false
     }
 
-    fn parse_uci_info_json(fen: &str, line: &str) -> Option<String> {
-        use crate::live::position::Position;
+    fn parse_uci_info_value(
+        position: &crate::live::position::Position,
+        line: &str,
+    ) -> Option<serde_json::Value> {
         if line.len() > MAX_UCI_LINE_BYTES || !line.starts_with("info ") || !line.is_ascii() {
             return None;
         }
-        let position = Position::parse(fen)?;
         let tokens: Vec<&str> = line.split_whitespace().collect();
         let (mut depth, mut sel_depth, mut hash_full, mut multipv) = (0i32, 0i32, 0i32, 1i32);
         let (mut nodes, mut nps, mut tablebase_hits, mut elapsed_ms) = (0i64, 0i64, 0i64, 0i64);
@@ -775,16 +780,19 @@ mod native_stockfish {
             pv.push(movement.to_string());
         }
         let movement = pv.first()?.clone();
-        Some(
-            serde_json::json!({
-                "rank": multipv, "move": movement, "score_type": score_type,
-                "score_value": score_value, "white_expected_score": white_expected_score,
-                "depth": depth, "pv": pv, "sel_depth": sel_depth, "nodes": nodes,
-                "nodes_per_second": nps, "hash_full_permille": hash_full,
-                "tablebase_hits": tablebase_hits, "elapsed_ms": elapsed_ms
-            })
-            .to_string(),
-        )
+        Some(serde_json::json!({
+            "rank": multipv, "move": movement, "score_type": score_type,
+            "score_value": score_value, "white_expected_score": white_expected_score,
+            "depth": depth, "pv": pv, "sel_depth": sel_depth, "nodes": nodes,
+            "nodes_per_second": nps, "hash_full_permille": hash_full,
+            "tablebase_hits": tablebase_hits, "elapsed_ms": elapsed_ms
+        }))
+    }
+
+    #[cfg(test)]
+    fn parse_uci_info_json(fen: &str, line: &str) -> Option<String> {
+        let position = crate::live::position::Position::parse(fen)?;
+        parse_uci_info_value(&position, line).map(|value| value.to_string())
     }
 
     fn clamp_stockfish_multipv(requested: i32, legal_move_count: usize) -> i32 {
@@ -828,6 +836,106 @@ mod native_stockfish {
             Err(TrySendError::Full(event)) => sender.send(event).is_ok(),
             Err(TrySendError::Disconnected(_)) => false,
         }
+    }
+
+    fn discover_syzygy_tables(root: &str) -> Option<SyzygyInventory> {
+        if root.is_empty()
+            || root.len() > 4096
+            || root.chars().any(char::is_control)
+            || root.contains(';')
+        {
+            return None;
+        }
+        let directory = Path::new(root);
+        if !directory.exists() && fs::create_dir_all(directory).is_err() {
+            return None;
+        }
+        if !directory.is_dir() {
+            return None;
+        }
+        let mut wdl_files = 0usize;
+        let mut dtz_files = 0usize;
+        for entry in fs::read_dir(directory).ok()?.flatten() {
+            if !entry.file_type().ok()?.is_file() || entry.metadata().ok()?.len() < 64 {
+                continue;
+            }
+            match entry
+                .path()
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("rtbw") => wdl_files = wdl_files.saturating_add(1),
+                Some("rtbz") => dtz_files = dtz_files.saturating_add(1),
+                _ => {}
+            }
+        }
+        if wdl_files == 0 && dtz_files == 0 {
+            return None;
+        }
+        let canonical = directory.canonicalize().ok()?;
+        let canonical = canonical.to_str()?.to_owned();
+        if canonical.chars().any(char::is_control) || canonical.contains(';') {
+            return None;
+        }
+        Some((canonical, wdl_files, dtz_files))
+    }
+
+    fn nnue_runtime_line_matches(eval_file: &str, line: &str) -> bool {
+        let expected_name = Path::new(eval_file)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(eval_file);
+        let Some(runtime_name) = line
+            .split("NNUE evaluation using ")
+            .nth(1)
+            .and_then(|value| value.split_whitespace().next())
+        else {
+            return false;
+        };
+        Path::new(runtime_name)
+            .file_name()
+            .and_then(|name| name.to_str())
+            == Some(expected_name)
+    }
+
+    fn verify_nnue_runtime(
+        entry: &Arc<Mutex<NativeProcess>>,
+        receiver: &Arc<Mutex<Receiver<ReadEvent>>>,
+        eval_file: &str,
+    ) -> Result<String, String> {
+        if eval_file.trim().is_empty() {
+            return Err("Stockfish did not advertise an EvalFile network".to_owned());
+        }
+        let expected_name = Path::new(eval_file)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(eval_file);
+        write_process(entry, "eval")?;
+        // UCI processes eval synchronously; readyok fences completion of its output.
+        write_process(entry, "isready")?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let mut loaded_network = None;
+        while std::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if let Some(line) =
+                read_process_line(receiver, remaining.min(Duration::from_millis(250)))?
+            {
+                if nnue_runtime_line_matches(eval_file, &line) {
+                    loaded_network = Some(line.trim().to_owned());
+                }
+                if line.trim() == "readyok" {
+                    return loaded_network.ok_or_else(|| format!(
+                        "Stockfish EvalFile '{}' was advertised but runtime NNUE evaluation did not confirm it",
+                        expected_name
+                    ));
+                }
+            }
+        }
+        Err("Stockfish NNUE runtime verification timed out".to_owned())
     }
 
     fn start_process(path: &str) -> Result<(Child, ChildStdin, Receiver<ReadEvent>), String> {
@@ -1007,6 +1115,7 @@ mod native_stockfish {
         handle: jlong,
         path: JString<'_>,
         hash_key: JString<'_>,
+        tablebase_root: JString<'_>,
         threads: jint,
         hash_mb: jint,
     ) -> jstring {
@@ -1028,6 +1137,9 @@ mod native_stockfish {
         if hash_key.is_empty() || hash_key.len() > 128 || !hash_key.is_ascii() {
             return return_java_string(&mut env, "\0ERROR:Invalid native Stockfish resource key");
         }
+        let Some(tablebase_root) = read_java_string(&mut env, &tablebase_root) else {
+            return return_java_string(&mut env, "\0ERROR:Invalid native Syzygy directory");
+        };
         super::core_log(&format!(
             "stockfish.start handle={} threads={} hash_mb={} executable={}",
             handle, threads, hash_mb, path
@@ -1059,12 +1171,13 @@ mod native_stockfish {
                 return return_java_string(&mut env, "\0ERROR:Native process lock failed");
             }
         };
-        let startup = (|| -> Result<(String, String, String), String> {
+        let startup = (|| -> Result<NativeStartupDetails, String> {
             write_process(&entry, "uci")?;
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let mut engine_name = String::new();
             let mut eval_file = String::new();
             let mut eval_file_small = String::new();
+            let mut has_syzygy_path = false;
             let mut uci_ok = false;
             while std::time::Instant::now() < deadline {
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -1094,6 +1207,9 @@ mod native_stockfish {
                             .take(160)
                             .collect();
                     }
+                    if line.starts_with("option name SyzygyPath ") {
+                        has_syzygy_path = true;
+                    }
                     if line.trim() == "uciok" {
                         uci_ok = true;
                         break;
@@ -1102,6 +1218,32 @@ mod native_stockfish {
             }
             if !uci_ok {
                 return Err("Native Stockfish UCI handshake timed out".to_owned());
+            }
+            let syzygy = if has_syzygy_path {
+                discover_syzygy_tables(&tablebase_root)
+            } else {
+                None
+            };
+            if let Some((path, wdl_files, dtz_files)) = syzygy.as_ref() {
+                write_process(&entry, &format!("setoption name SyzygyPath value {path}"))?;
+                super::core_log(&format!(
+                    "stockfish.syzygy.configured path={} wdl_files={} dtz_files={}",
+                    path, wdl_files, dtz_files
+                ));
+            } else {
+                super::core_log(&format!(
+                    "stockfish.syzygy.unavailable path={} reason=no_valid_tablebase_files_or_uci_option",
+                    tablebase_root
+                ));
+            }
+            if syzygy.is_some() {
+                for command in [
+                    "setoption name SyzygyProbeDepth value 1",
+                    "setoption name SyzygyProbeLimit value 7",
+                    "setoption name Syzygy50MoveRule value true",
+                ] {
+                    write_process(&entry, command)?;
+                }
             }
             for command in [
                 format!("setoption name Threads value {threads}"),
@@ -1133,9 +1275,20 @@ mod native_stockfish {
                     "Native Stockfish resource allocation/isready handshake timed out".to_owned(),
                 );
             }
-            Ok((engine_name, eval_file, eval_file_small))
+            let loaded_network = verify_nnue_runtime(&entry, &receiver, &eval_file)?;
+            super::core_log(&format!(
+                "stockfish.nnue.verified engine={} advertised_eval_file={} runtime={}",
+                engine_name, eval_file, loaded_network
+            ));
+            Ok((
+                engine_name,
+                eval_file,
+                eval_file_small,
+                loaded_network,
+                syzygy,
+            ))
         })();
-        let (engine_name, eval_file, eval_file_small) = match startup {
+        let (engine_name, eval_file, eval_file_small, loaded_network, syzygy) = match startup {
             Ok(details) => details,
             Err(error) => {
                 terminate_entry(&entry);
@@ -1154,6 +1307,12 @@ mod native_stockfish {
             "engine_name": engine_name,
             "eval_file": eval_file,
             "eval_file_small": eval_file_small,
+            "nnue_verified": true,
+            "nnue_runtime": loaded_network,
+            "syzygy_configured": syzygy.is_some(),
+            "syzygy_path": syzygy.as_ref().map(|value| value.0.as_str()).unwrap_or(""),
+            "syzygy_wdl_files": syzygy.as_ref().map(|value| value.1).unwrap_or(0),
+            "syzygy_dtz_files": syzygy.as_ref().map(|value| value.2).unwrap_or(0),
             "threads": threads,
             "hash_mb": hash_mb
         })
@@ -2124,6 +2283,62 @@ mod native_stockfish {
             assert!(
                 matches!(receiver.recv(), Ok(ReadEvent::Line(line)) if line == "bestmove e2e4")
             );
+        }
+    }
+
+    #[cfg(test)]
+    mod engine_integrity_tests {
+        use super::{discover_syzygy_tables, nnue_runtime_line_matches};
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        fn temporary_directory(label: &str) -> std::path::PathBuf {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir()
+                .join(format!("duckchess-{label}-{}-{nonce}", std::process::id()));
+            fs::create_dir_all(&path).unwrap();
+            path
+        }
+
+        #[test]
+        fn nnue_verification_requires_runtime_confirmation_of_the_advertised_network() {
+            assert!(nnue_runtime_line_matches(
+                "nn-1a298aa575a0.nnue",
+                "info string NNUE evaluation using nn-1a298aa575a0.nnue (109MiB)"
+            ));
+            assert!(!nnue_runtime_line_matches(
+                "nn-1a298aa575a0.nnue",
+                "info string NNUE evaluation using nn-other-network.nnue (109MiB)"
+            ));
+            assert!(!nnue_runtime_line_matches(
+                "nn-1a298aa575a0.nnue",
+                "info string evaluation completed"
+            ));
+        }
+
+        #[test]
+        fn syzygy_discovery_counts_only_nonempty_wdl_and_dtz_files() {
+            let root = temporary_directory("syzygy");
+            fs::write(root.join("KQvK.rtbw"), vec![1u8; 128]).unwrap();
+            fs::write(root.join("KQvK.rtbz"), vec![2u8; 128]).unwrap();
+            fs::write(root.join("empty.rtbw"), []).unwrap();
+            fs::write(root.join("notes.txt"), vec![3u8; 128]).unwrap();
+            let found = discover_syzygy_tables(root.to_str().unwrap()).unwrap();
+            assert_eq!(found.1, 1);
+            assert_eq!(found.2, 1);
+            assert_eq!(found.0, root.canonicalize().unwrap().to_string_lossy());
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn syzygy_discovery_rejects_empty_and_injected_paths() {
+            let root = temporary_directory("syzygy-invalid");
+            assert!(discover_syzygy_tables(root.to_str().unwrap()).is_none());
+            assert!(discover_syzygy_tables(&format!("{};other", root.display())).is_none());
+            fs::remove_dir_all(root).unwrap();
         }
     }
 
