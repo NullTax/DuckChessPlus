@@ -51,6 +51,7 @@ import com.duckchess.live.debug.DebuggingPhase
 import com.duckchess.live.debug.WirelessDebuggingStatus
 import com.duckchess.live.engine.StockfishEngineAssets
 import com.duckchess.live.engine.StockfishPrEngineAssets
+import com.duckchess.live.engine.SyzygyTablebaseAssets
 import com.duckchess.live.model.LiveStateListener
 import com.duckchess.live.model.LiveStateRepository
 import com.duckchess.live.model.LiveStatusSnapshot
@@ -697,6 +698,34 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SYZYGY_IMPORT && resultCode == RESULT_OK && data?.data != null) {
+            val treeUri = data.data!!
+            try {
+                contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    data.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // Some document providers grant only transient access; import immediately regardless.
+            }
+            Toast.makeText(this, "Importing Syzygy files…", Toast.LENGTH_SHORT).show()
+            Thread({
+                val result = runCatching { SyzygyTablebaseAssets.importTree(this, treeUri) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    result.onSuccess { inventory ->
+                        Toast.makeText(
+                            this,
+                            "Syzygy: ${inventory.wdl} WDL, ${inventory.dtz} DTZ; ${inventory.imported} imported, ${inventory.skipped} already present. Available next engine startup.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }.onFailure { error ->
+                        Toast.makeText(this, "Syzygy import failed: ${error.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }, "duckchess-syzygy-import").start()
+            return
+        }
         if (requestCode == REQ_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
             if (!Settings.canDrawOverlays(this)) return
             val svc = Intent(this, LiveCaptureService::class.java).apply {
@@ -1267,6 +1296,27 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
             setSelection(if (selected >= 0) selected else 0)
         }
         box.addView(engineSpinner)
+        box.addView(makeInfoLabel(
+            "SYZYGY TABLEBASES",
+            "Import genuine Syzygy .rtbw/.rtbz files from a folder you choose. Files are copied into app-private storage without replacing existing files. Stockfish detects imported tables on its next startup; the current engine search is not restarted."
+        ))
+        val syzygyImportButton = Button(this).apply {
+            text = "Import Syzygy tablebases"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#E8EBE2"))
+            background = cardBg("#222B1B", "#5E7429", 10)
+            setOnClickListener {
+                startActivityForResult(
+                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    ),
+                    REQ_SYZYGY_IMPORT
+                )
+            }
+        }
+        box.addView(syzygyImportButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
+        ).apply { topMargin = dp(4) })
 
         box.addView(makeInfoLabel(
             "YOUR PLAYING SIDE",
@@ -1825,6 +1875,7 @@ class LiveMainActivity : AppCompatActivity(), LiveStateListener {
 
     companion object {
         private const val REQ_MEDIA_PROJECTION = 4101
+        private const val REQ_SYZYGY_IMPORT = 4102
         private const val REQ_CHESS_PLUS_LEGACY_STORAGE = 4111
         private const val MAX_UPDATE_JSON_BYTES = 256 * 1024
         private const val GITHUB_LATEST_RELEASE_API =
