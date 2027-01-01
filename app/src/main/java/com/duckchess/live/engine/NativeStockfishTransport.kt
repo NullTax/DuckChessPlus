@@ -83,6 +83,24 @@ internal object NativeStockfishTransport {
         return result
     }
 
+    /** Queue a Rust-owned background NNUE audit without touching a live engine search. */
+    fun queueUltraNnueAudit(target: String, path: String): Long {
+        if (!loaded || target !in setOf("ultra_full", "ultra_lite") || path.isBlank() || path.length > 4096) return 0L
+        return try { nativeQueueUltraNnueAudit(target, path).takeIf { it > 0L } ?: 0L }
+        catch (_: UnsatisfiedLinkError) { 0L }
+        catch (_: SecurityException) { 0L }
+        catch (_: RuntimeException) { 0L }
+    }
+
+    /** Poll the latest generation for one Ultra backend; null means no audit was queued. */
+    fun pollUltraNnueAudit(target: String): JSONObject? {
+        if (!loaded || target !in setOf("ultra_full", "ultra_lite")) return null
+        return try { nativePollUltraNnueAudit(target)?.let(::JSONObject) }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+        catch (_: RuntimeException) { null }
+    }
+
     fun destroy(handle: Long) {
         if (loaded && handle > 0L) runCatching { nativeDestroy(handle) }
     }
@@ -102,5 +120,7 @@ internal object NativeStockfishTransport {
         handle: Long, positionCommand: String, fen: String, movetimeMs: Long, multipv: Int,
         elo: Int, continuous: Boolean, searchDepth: Int, streamUpdates: Boolean, onInfo: java.util.function.Consumer<String>
     ): String?
+    @JvmStatic private external fun nativeQueueUltraNnueAudit(target: String, path: String): Long
+    @JvmStatic private external fun nativePollUltraNnueAudit(target: String): String?
     @JvmStatic private external fun nativeDestroy(handle: Long)
 }
