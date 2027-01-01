@@ -16,6 +16,7 @@ tract-onnx = { version = "0.23.11", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 libadb = { version = "0.10.0", default-features = false, features = ["tokio", "pairing", "host-keys"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
+sha2 = "0.10"
 
 [build-dependencies]
 sha1 = "0.10"

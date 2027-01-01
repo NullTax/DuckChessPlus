@@ -308,6 +308,260 @@ mod native_stockfish {
     type SyzygyInventory = (String, usize, usize, usize);
     type NativeStartupDetails = (String, String, String, String, Option<SyzygyInventory>);
 
+    const SF19_NNUE_VERSION: u32 = 0x6A44_8AFA;
+    const SF19_NNUE_ARCH_HASH: u32 = 0xA85B_2205;
+    const SF19_NNUE_PAYLOAD_BYTES: u64 = 98_511_087;
+    const MAX_NNUE_BYTES: u64 = 256 * 1024 * 1024;
+    #[derive(Clone)]
+    struct UltraNnueAudit {
+        generation: u64,
+        target: String,
+        path: String,
+        status: &'static str,
+        detail: String,
+        bytes: u64,
+        version: u32,
+        arch_hash: u32,
+        description: String,
+        sha256: String,
+        format_compatible: bool,
+    }
+    struct UltraNnueJob {
+        generation: u64,
+        target: String,
+        path: String,
+    }
+    struct UltraNnueWorker {
+        sender: Option<SyncSender<UltraNnueJob>>,
+        generation: std::sync::atomic::AtomicU64,
+        records: Arc<Mutex<HashMap<String, UltraNnueAudit>>>,
+    }
+    type UltraNnueInspection = (u64, u32, u32, String, String, bool, String);
+    static ULTRA_NNUE_WORKER: OnceLock<UltraNnueWorker> = OnceLock::new();
+    fn classify_nnue_header(version: u32, arch_hash: u32) -> (bool, String) {
+        if version == SF19_NNUE_VERSION && arch_hash == SF19_NNUE_ARCH_HASH {
+            (
+                true,
+                "Exact Stockfish 19 serialization and architecture fingerprint".to_owned(),
+            )
+        } else if version != SF19_NNUE_VERSION {
+            (false,format!("Serialization 0x{version:08x} is not Stockfish 19 0x{SF19_NNUE_VERSION:08x}; header rewriting cannot convert tensor architecture"))
+        } else {
+            (false,format!("Architecture 0x{arch_hash:08x} is not Stockfish 19 0x{SF19_NNUE_ARCH_HASH:08x}"))
+        }
+    }
+    fn inspect_nnue_file(path: &str) -> Result<UltraNnueInspection, String> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
+            return Err("Invalid NNUE path".to_owned());
+        }
+        let canonical = Path::new(path)
+            .canonicalize()
+            .map_err(|e| format!("Cannot resolve NNUE: {e}"))?;
+        let mut file = fs::File::open(canonical).map_err(|e| format!("Cannot open NNUE: {e}"))?;
+        let bytes = file
+            .metadata()
+            .map_err(|e| format!("Cannot inspect NNUE: {e}"))?
+            .len();
+        if !(16..=MAX_NNUE_BYTES).contains(&bytes) {
+            return Err(format!("NNUE file size rejected: {bytes} bytes"));
+        }
+        let mut header = [0u8; 12];
+        file.read_exact(&mut header)
+            .map_err(|e| format!("Truncated NNUE header: {e}"))?;
+        let version = u32::from_le_bytes(header[0..4].try_into().map_err(|_| "Bad version")?);
+        let arch = u32::from_le_bytes(header[4..8].try_into().map_err(|_| "Bad architecture")?);
+        let desc_len = u32::from_le_bytes(header[8..12].try_into().map_err(|_| "Bad description")?);
+        if desc_len > 4096 || 12 + u64::from(desc_len) > bytes {
+            return Err(format!("NNUE description length rejected: {desc_len}"));
+        }
+        if version == SF19_NNUE_VERSION && arch == SF19_NNUE_ARCH_HASH {
+            let payload = bytes.saturating_sub(12 + u64::from(desc_len));
+            if payload != SF19_NNUE_PAYLOAD_BYTES {
+                return Err(format!(
+                    "Stockfish 19 NNUE tensor payload size mismatch: {payload} bytes"
+                ));
+            }
+        }
+        let mut desc = vec![0u8; desc_len as usize];
+        file.read_exact(&mut desc)
+            .map_err(|e| format!("Truncated NNUE description: {e}"))?;
+        let description = String::from_utf8_lossy(&desc)
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect::<String>();
+        let mut digest = Sha256::new();
+        digest.update(header);
+        digest.update(&desc);
+        let mut buffer = [0u8; 1024 * 1024];
+        let mut count = 12u64 + u64::from(desc_len);
+        loop {
+            let n = file
+                .read(&mut buffer)
+                .map_err(|e| format!("NNUE payload read failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            count = count.saturating_add(n as u64);
+            if count > MAX_NNUE_BYTES {
+                return Err("NNUE candidate grew beyond maximum size".to_owned());
+            }
+            digest.update(&buffer[..n]);
+        }
+        if count != bytes {
+            return Err(format!(
+                "NNUE candidate changed while inspected: expected {bytes}, read {count}"
+            ));
+        }
+        let sha = digest
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let (ok, detail) = classify_nnue_header(version, arch);
+        Ok((bytes, version, arch, description, sha, ok, detail))
+    }
+    fn ultra_nnue_worker() -> &'static UltraNnueWorker {
+        ULTRA_NNUE_WORKER.get_or_init(|| {
+            let (tx, rx) = mpsc::sync_channel::<UltraNnueJob>(4);
+            let records = Arc::new(Mutex::new(HashMap::<String, UltraNnueAudit>::new()));
+            let shared = Arc::clone(&records);
+            let worker = thread::Builder::new()
+                .name("duckchess-ultra-nnue-audit".to_owned())
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        if shared
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&job.target).map(|r| r.generation))
+                            != Some(job.generation)
+                        {
+                            continue;
+                        }
+                        if let Ok(mut m) = shared.lock() {
+                            if let Some(r) = m.get_mut(&job.target) {
+                                if r.generation == job.generation {
+                                    r.status = "inspecting";
+                                }
+                            }
+                        }
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            inspect_nnue_file(&job.path)
+                        }));
+                        if let Ok(mut m) = shared.lock() {
+                            if let Some(r) = m.get_mut(&job.target) {
+                                if r.generation != job.generation {
+                                    continue;
+                                }
+                                match result {
+                                    Ok(Ok((
+                                        bytes,
+                                        version,
+                                        arch,
+                                        desc,
+                                        sha,
+                                        compatible,
+                                        detail,
+                                    ))) => {
+                                        r.bytes = bytes;
+                                        r.version = version;
+                                        r.arch_hash = arch;
+                                        r.description = desc;
+                                        r.sha256 = sha;
+                                        r.format_compatible = compatible;
+                                        r.detail = detail;
+                                        r.status = if compatible {
+                                            "stockfish19_format_compatible"
+                                        } else {
+                                            "unsupported_architecture"
+                                        };
+                                    }
+                                    Ok(Err(e)) => {
+                                        r.status = "rejected";
+                                        r.detail = e;
+                                    }
+                                    Err(_) => {
+                                        r.status = "failed";
+                                        r.detail =
+                                            "Recovered from NNUE audit worker panic".to_owned();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            UltraNnueWorker {
+                sender: worker.ok().map(|_| tx),
+                generation: std::sync::atomic::AtomicU64::new(0),
+                records,
+            }
+        })
+    }
+    fn queue_ultra_nnue_audit(target: &str, path: &str) -> Result<u64, String> {
+        if !matches!(target, "ultra_full" | "ultra_lite")
+            || path.is_empty()
+            || path.len() > 4096
+            || path.chars().any(char::is_control)
+        {
+            return Err("Invalid Ultra NNUE target or path".to_owned());
+        }
+        let w = ultra_nnue_worker();
+        let generation = w
+            .generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+            .max(1);
+        w.records
+            .lock()
+            .map_err(|_| "Ultra NNUE audit state lock poisoned".to_owned())?
+            .insert(
+                target.to_owned(),
+                UltraNnueAudit {
+                    generation,
+                    target: target.to_owned(),
+                    path: path.to_owned(),
+                    status: "queued",
+                    detail: "Background audit queued; active search is untouched".to_owned(),
+                    bytes: 0,
+                    version: 0,
+                    arch_hash: 0,
+                    description: String::new(),
+                    sha256: String::new(),
+                    format_compatible: false,
+                },
+            );
+        let tx = w
+            .sender
+            .as_ref()
+            .ok_or_else(|| "Ultra NNUE audit worker unavailable".to_owned())?;
+        tx.try_send(UltraNnueJob {
+            generation,
+            target: target.to_owned(),
+            path: path.to_owned(),
+        })
+        .map_err(|e| {
+            if let Ok(mut m) = w.records.lock() {
+                if let Some(r) = m.get_mut(target) {
+                    if r.generation == generation {
+                        r.status = "rejected";
+                        r.detail =
+                            "Background audit queue full; active search unchanged".to_owned();
+                    }
+                }
+            }
+            format!("Could not queue NNUE audit: {e}")
+        })?;
+        Ok(generation)
+    }
+    fn poll_ultra_nnue_audit(target: &str) -> Option<String> {
+        let w = ultra_nnue_worker();
+        let m = w.records.lock().ok()?;
+        let r = m.get(target)?;
+        Some(serde_json::json!({"generation":r.generation,"target":r.target,"path":r.path,"status":r.status,"detail":r.detail,"file_bytes":r.bytes,"format_version":r.version,"architecture_hash":format!("0x{:08x}",r.arch_hash),"description":r.description,"sha256":r.sha256,"format_compatible":r.format_compatible,"conversion_available":false,"direct_rust_evaluator_available":false,"active_search_modified":false}).to_string())
+    }
+
     enum ReadEvent {
         Line(String),
         Eof,
@@ -820,6 +1074,48 @@ mod native_stockfish {
             .unwrap_or(std::ptr::null_mut())
     }
 
+    #[no_mangle]
+    pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeQueueUltraNnueAudit(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        target: JString<'_>,
+        path: JString<'_>,
+    ) -> jlong {
+        let Some(target) = read_java_string(&mut env, &target) else {
+            return 0;
+        };
+        let Some(path) = read_java_string(&mut env, &path) else {
+            return 0;
+        };
+        match queue_ultra_nnue_audit(&target, &path) {
+            Ok(generation) => generation.min(jlong::MAX as u64) as jlong,
+            Err(error) => {
+                crate::core_log(&format!(
+                    "ultra.nnue.audit.queue_failed target={target} error={error}"
+                ));
+                0
+            }
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativePollUltraNnueAudit(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        target: JString<'_>,
+    ) -> jstring {
+        let Some(target) = read_java_string(&mut env, &target) else {
+            return std::ptr::null_mut();
+        };
+        if !matches!(target.as_str(), "ultra_full" | "ultra_lite") {
+            return std::ptr::null_mut();
+        }
+        match poll_ultra_nnue_audit(&target) {
+            Some(payload) => return_java_string(&mut env, &payload),
+            None => std::ptr::null_mut(),
+        }
+    }
+
     fn enqueue_reader_event(sender: &SyncSender<ReadEvent>, event: ReadEvent) -> bool {
         match sender.try_send(event) {
             Ok(()) => true,
@@ -863,7 +1159,10 @@ mod native_stockfish {
             let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
                 continue;
             };
-            let Some(stem) = name.strip_suffix(".rtbw").or_else(|| name.strip_suffix(".rtbz")) else {
+            let Some(stem) = name
+                .strip_suffix(".rtbw")
+                .or_else(|| name.strip_suffix(".rtbz"))
+            else {
                 continue;
             };
             let Some((white, black)) = stem.split_once('v') else {
@@ -1255,7 +1554,10 @@ mod native_stockfish {
             if syzygy.is_some() {
                 for command in [
                     "setoption name SyzygyProbeDepth value 1",
-                    &format!("setoption name SyzygyProbeLimit value {}", syzygy.as_ref().map(|value| value.3).unwrap_or(0)),
+                    &format!(
+                        "setoption name SyzygyProbeLimit value {}",
+                        syzygy.as_ref().map(|value| value.3).unwrap_or(0)
+                    ),
                     "setoption name Syzygy50MoveRule value true",
                 ] {
                     write_process(&entry, command)?;
@@ -2305,7 +2607,10 @@ mod native_stockfish {
 
     #[cfg(test)]
     mod engine_integrity_tests {
-        use super::{discover_syzygy_tables, nnue_runtime_line_matches};
+        use super::{
+            classify_nnue_header, discover_syzygy_tables, nnue_runtime_line_matches,
+            poll_ultra_nnue_audit, queue_ultra_nnue_audit,
+        };
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2334,6 +2639,72 @@ mod native_stockfish {
                 "nn-1a298aa575a0.nnue",
                 "info string evaluation completed"
             ));
+        }
+
+        #[test]
+        fn nnue_header_classifier_accepts_only_exact_stockfish19_format() {
+            assert!(classify_nnue_header(0x6A44_8AFA, 0xA85B_2205).0);
+            let (ok, detail) = classify_nnue_header(0x7AF3_2F20, 0x9A4F_CB66);
+            assert!(!ok);
+            assert!(detail.contains("Serialization"));
+        }
+
+        #[test]
+        fn nnue_parser_accepts_stockfish19_header_and_exact_tensor_payload_size() {
+            let root = temporary_directory("nnue-valid-shape");
+            let path = root.join("candidate.nnue");
+            let description = [b' '; 84];
+            let mut header = Vec::new();
+            header.extend_from_slice(&0x6A44_8AFAu32.to_le_bytes());
+            header.extend_from_slice(&0xA85B_2205u32.to_le_bytes());
+            header.extend_from_slice(&84u32.to_le_bytes());
+            header.extend_from_slice(&description);
+            fs::write(&path, header).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(12 + 84 + 98_511_087)
+                .unwrap();
+            let inspected = super::inspect_nnue_file(path.to_str().unwrap()).unwrap();
+            assert_eq!(inspected.0, 98_511_183);
+            assert!(inspected.5);
+            assert_eq!(inspected.4.len(), 64);
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn ultra_nnue_audit_is_asynchronous_and_rejects_truncated_payload() {
+            let root = temporary_directory("nnue-async");
+            let path = root.join("candidate.nnue");
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&0x6A44_8AFAu32.to_le_bytes());
+            bytes.extend_from_slice(&0xA85B_2205u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(b"payload");
+            fs::write(&path, bytes).unwrap();
+            let generation = queue_ultra_nnue_audit("ultra_full", path.to_str().unwrap()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let payload = poll_ultra_nnue_audit("ultra_full").unwrap();
+                let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+                assert_eq!(value["generation"].as_u64(), Some(generation));
+                if value["status"] == "rejected" {
+                    assert_eq!(value["active_search_modified"], false);
+                    assert_eq!(value["format_compatible"], false);
+                    assert!(value["detail"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("payload size mismatch"));
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "NNUE audit did not finish: {payload}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            fs::remove_dir_all(root).unwrap();
         }
 
         #[test]
