@@ -312,6 +312,11 @@ mod native_stockfish {
     const SF19_NNUE_ARCH_HASH: u32 = 0xA85B_2205;
     const SF19_NNUE_PAYLOAD_BYTES: u64 = 98_511_087;
     const MAX_NNUE_BYTES: u64 = 256 * 1024 * 1024;
+    const SF19_FEATURE_HASH: u32 = 0xCB68_5313;
+    const SF17_FEATURE_HASH: u32 = 0x8F23_44B8;
+    const CURRENT_FEATURE_HASH: u32 = 0xA306_0B95;
+    const CURRENT_LAYER_TABLE_HASH: u32 = 0x5A7A_B1E5;
+    const CURRENT_RAW_LAYER_STACKS: u32 = 192;
 
     #[derive(Clone, Copy)]
     struct NnueSchema {
@@ -399,6 +404,68 @@ mod native_stockfish {
         };
         (false, detail, "unknown".to_owned(), None)
     }
+    fn validate_nnue_schema_preamble(
+        path: &Path,
+        schema_id: &str,
+        desc_len: u32,
+    ) -> Result<(), String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file =
+            fs::File::open(path).map_err(|e| format!("Cannot reopen NNUE header: {e}"))?;
+        file.seek(SeekFrom::Start(12 + u64::from(desc_len)))
+            .map_err(|e| format!("Cannot seek NNUE header: {e}"))?;
+        let read_u32 = |file: &mut fs::File, label: &str| -> Result<u32, String> {
+            let mut bytes = [0u8; 4];
+            file.read_exact(&mut bytes)
+                .map_err(|e| format!("Truncated {label}: {e}"))?;
+            Ok(u32::from_le_bytes(bytes))
+        };
+        let expected_feature_hash = match schema_id {
+            "stockfish19_legacy" => SF19_FEATURE_HASH,
+            "stockfish17_1_halfka_big" => SF17_FEATURE_HASH,
+            "stockfish_current_k32h3" => {
+                let magic = read_u32(&mut file, "layer-stack table hash")?;
+                let raw = read_u32(&mut file, "raw layer-stack count")?;
+                let stored = read_u32(&mut file, "stored layer-stack count")?;
+                if magic != CURRENT_LAYER_TABLE_HASH
+                    || raw != CURRENT_RAW_LAYER_STACKS
+                    || !(1..=raw).contains(&stored)
+                {
+                    return Err("Current Stockfish layer-stack table header is invalid".to_owned());
+                }
+                let mut fallback = vec![0u16; raw as usize];
+                for value in &mut fallback {
+                    let mut bytes = [0u8; 2];
+                    file.read_exact(&mut bytes)
+                        .map_err(|e| format!("Truncated layer-stack fallback table: {e}"))?;
+                    *value = u16::from_le_bytes(bytes);
+                    if u32::from(*value) >= raw {
+                        return Err("Layer-stack fallback index is out of range".to_owned());
+                    }
+                }
+                let roots = fallback
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, value)| **value as usize == *i)
+                    .count();
+                if roots != stored as usize
+                    || fallback
+                        .iter()
+                        .any(|value| fallback[*value as usize] != *value)
+                {
+                    return Err("Layer-stack fallback table is inconsistent".to_owned());
+                }
+                CURRENT_FEATURE_HASH
+            }
+            _ => return Err("No structural parser is registered for this NNUE schema".to_owned()),
+        };
+        let actual = read_u32(&mut file, "feature-transformer hash")?;
+        if actual != expected_feature_hash {
+            return Err(format!("NNUE feature-transformer hash mismatch: expected 0x{expected_feature_hash:08x}, found 0x{actual:08x}"));
+        }
+        Ok(())
+    }
+
     fn inspect_nnue_file(path: &str) -> Result<UltraNnueInspection, String> {
         use sha2::{Digest, Sha256};
         use std::io::Read;
@@ -408,7 +475,7 @@ mod native_stockfish {
         let canonical = Path::new(path)
             .canonicalize()
             .map_err(|e| format!("Cannot resolve NNUE: {e}"))?;
-        let mut file = fs::File::open(canonical).map_err(|e| format!("Cannot open NNUE: {e}"))?;
+        let mut file = fs::File::open(&canonical).map_err(|e| format!("Cannot open NNUE: {e}"))?;
         let bytes = file
             .metadata()
             .map_err(|e| format!("Cannot inspect NNUE: {e}"))?
@@ -443,6 +510,9 @@ mod native_stockfish {
             .filter(|c| !c.is_control())
             .take(256)
             .collect::<String>();
+        if schema_id != "unknown" {
+            validate_nnue_schema_preamble(&canonical, &schema_id, desc_len)?;
+        }
         let mut digest = Sha256::new();
         digest.update(header);
         digest.update(&desc);
@@ -2673,7 +2743,7 @@ mod native_stockfish {
     mod engine_integrity_tests {
         use super::{
             classify_nnue_header, discover_syzygy_tables, nnue_runtime_line_matches,
-            poll_ultra_nnue_audit, queue_ultra_nnue_audit,
+            poll_ultra_nnue_audit, queue_ultra_nnue_audit, validate_nnue_schema_preamble,
         };
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -2724,6 +2794,45 @@ mod native_stockfish {
         }
 
         #[test]
+        fn nnue_schema_preamble_validates_legacy_and_layer_stack_formats() {
+            let root = temporary_directory("nnue-preamble");
+            let legacy = root.join("legacy.nnue");
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&0x6A44_8AFAu32.to_le_bytes());
+            bytes.extend_from_slice(&0xA85B_2205u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0xCB68_5313u32.to_le_bytes());
+            fs::write(&legacy, bytes).unwrap();
+            validate_nnue_schema_preamble(&legacy, "stockfish19_legacy", 0).unwrap();
+
+            let old = root.join("sf17.nnue");
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&0x7AF3_2F20u32.to_le_bytes());
+            bytes.extend_from_slice(&0xEC10_2EF2u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0x8F23_44B8u32.to_le_bytes());
+            fs::write(&old, bytes).unwrap();
+            validate_nnue_schema_preamble(&old, "stockfish17_1_halfka_big", 0).unwrap();
+
+            let current = root.join("current.nnue");
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&0x6A44_8AFAu32.to_le_bytes());
+            bytes.extend_from_slice(&0x9A4F_CB66u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0x5A7A_B1E5u32.to_le_bytes());
+            bytes.extend_from_slice(&192u32.to_le_bytes());
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            for _ in 0..192 {
+                bytes.extend_from_slice(&0u16.to_le_bytes());
+            }
+            bytes.extend_from_slice(&0xA306_0B95u32.to_le_bytes());
+            fs::write(&current, bytes).unwrap();
+            validate_nnue_schema_preamble(&current, "stockfish_current_k32h3", 0).unwrap();
+
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
         fn nnue_parser_accepts_stockfish19_header_and_exact_tensor_payload_size() {
             let root = temporary_directory("nnue-valid-shape");
             let path = root.join("candidate.nnue");
@@ -2733,6 +2842,7 @@ mod native_stockfish {
             header.extend_from_slice(&0xA85B_2205u32.to_le_bytes());
             header.extend_from_slice(&84u32.to_le_bytes());
             header.extend_from_slice(&description);
+            header.extend_from_slice(&0xCB68_5313u32.to_le_bytes());
             fs::write(&path, header).unwrap();
             fs::OpenOptions::new()
                 .write(true)
