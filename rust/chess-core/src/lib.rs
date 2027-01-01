@@ -312,6 +312,43 @@ mod native_stockfish {
     const SF19_NNUE_ARCH_HASH: u32 = 0xA85B_2205;
     const SF19_NNUE_PAYLOAD_BYTES: u64 = 98_511_087;
     const MAX_NNUE_BYTES: u64 = 256 * 1024 * 1024;
+
+    #[derive(Clone, Copy)]
+    struct NnueSchema {
+        id: &'static str,
+        version: u32,
+        architecture_hash: u32,
+        expected_payload_bytes: u64,
+        stockfish19_compatible: bool,
+        description: &'static str,
+    }
+
+    const NNUE_SCHEMAS: [NnueSchema; 3] = [
+        NnueSchema {
+            id: "stockfish19_legacy",
+            version: SF19_NNUE_VERSION,
+            architecture_hash: SF19_NNUE_ARCH_HASH,
+            expected_payload_bytes: SF19_NNUE_PAYLOAD_BYTES,
+            stockfish19_compatible: true,
+            description: "Stockfish 19 HalfKAv2_hm legacy architecture",
+        },
+        NnueSchema {
+            id: "stockfish17_1_halfka_big",
+            version: 0x7AF3_2F20,
+            architecture_hash: 0xEC10_2EF2,
+            expected_payload_bytes: 108_919_498,
+            stockfish19_compatible: false,
+            description: "Stockfish 17.1 HalfKAv2_hm big-network architecture",
+        },
+        NnueSchema {
+            id: "stockfish_current_k32h3",
+            version: SF19_NNUE_VERSION,
+            architecture_hash: 0x9A4F_CB66,
+            expected_payload_bytes: 138_360_432,
+            stockfish19_compatible: false,
+            description: "Current Stockfish K32H3 / FullThreats / PP_3Wide architecture",
+        },
+    ];
     #[derive(Clone)]
     struct UltraNnueAudit {
         generation: u64,
@@ -325,6 +362,7 @@ mod native_stockfish {
         description: String,
         sha256: String,
         format_compatible: bool,
+        schema_id: String,
     }
     struct UltraNnueJob {
         generation: u64,
@@ -336,19 +374,30 @@ mod native_stockfish {
         generation: std::sync::atomic::AtomicU64,
         records: Arc<Mutex<HashMap<String, UltraNnueAudit>>>,
     }
-    type UltraNnueInspection = (u64, u32, u32, String, String, bool, String);
+    type UltraNnueInspection = (u64, u32, u32, String, String, bool, String, String);
     static ULTRA_NNUE_WORKER: OnceLock<UltraNnueWorker> = OnceLock::new();
-    fn classify_nnue_header(version: u32, arch_hash: u32) -> (bool, String) {
-        if version == SF19_NNUE_VERSION && arch_hash == SF19_NNUE_ARCH_HASH {
-            (
-                true,
-                "Exact Stockfish 19 serialization and architecture fingerprint".to_owned(),
-            )
-        } else if version != SF19_NNUE_VERSION {
-            (false,format!("Serialization 0x{version:08x} is not Stockfish 19 0x{SF19_NNUE_VERSION:08x}; header rewriting cannot convert tensor architecture"))
-        } else {
-            (false,format!("Architecture 0x{arch_hash:08x} is not Stockfish 19 0x{SF19_NNUE_ARCH_HASH:08x}"))
+
+    fn find_nnue_schema(version: u32, arch_hash: u32) -> Option<&'static NnueSchema> {
+        NNUE_SCHEMAS
+            .iter()
+            .find(|schema| schema.version == version && schema.architecture_hash == arch_hash)
+    }
+
+    fn classify_nnue_header(version: u32, arch_hash: u32) -> (bool, String, String, Option<u64>) {
+        if let Some(schema) = find_nnue_schema(version, arch_hash) {
+            return (
+                schema.stockfish19_compatible,
+                schema.description.to_owned(),
+                schema.id.to_owned(),
+                Some(schema.expected_payload_bytes),
+            );
         }
+        let detail = if version != SF19_NNUE_VERSION {
+            format!("Unknown serialization 0x{version:08x}; rewriting the header cannot convert tensor architecture")
+        } else {
+            format!("Unknown architecture hash 0x{arch_hash:08x} for Stockfish 19 serialization")
+        };
+        (false, detail, "unknown".to_owned(), None)
     }
     fn inspect_nnue_file(path: &str) -> Result<UltraNnueInspection, String> {
         use sha2::{Digest, Sha256};
@@ -376,11 +425,13 @@ mod native_stockfish {
         if desc_len > 4096 || 12 + u64::from(desc_len) > bytes {
             return Err(format!("NNUE description length rejected: {desc_len}"));
         }
-        if version == SF19_NNUE_VERSION && arch == SF19_NNUE_ARCH_HASH {
-            let payload = bytes.saturating_sub(12 + u64::from(desc_len));
-            if payload != SF19_NNUE_PAYLOAD_BYTES {
+        let payload_bytes = bytes.saturating_sub(12 + u64::from(desc_len));
+        let (compatible, detail, schema_id, expected_payload_bytes) =
+            classify_nnue_header(version, arch);
+        if let Some(expected) = expected_payload_bytes {
+            if payload_bytes != expected {
                 return Err(format!(
-                    "Stockfish 19 NNUE tensor payload size mismatch: {payload} bytes"
+                    "NNUE tensor payload size mismatch for {schema_id}: expected {expected}, found {payload_bytes}"
                 ));
             }
         }
@@ -420,8 +471,16 @@ mod native_stockfish {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        let (ok, detail) = classify_nnue_header(version, arch);
-        Ok((bytes, version, arch, description, sha, ok, detail))
+        Ok((
+            bytes,
+            version,
+            arch,
+            description,
+            sha,
+            compatible,
+            detail,
+            schema_id,
+        ))
     }
     fn ultra_nnue_worker() -> &'static UltraNnueWorker {
         ULTRA_NNUE_WORKER.get_or_init(|| {
@@ -464,6 +523,7 @@ mod native_stockfish {
                                         sha,
                                         compatible,
                                         detail,
+                                        schema_id,
                                     ))) => {
                                         r.bytes = bytes;
                                         r.version = version;
@@ -471,9 +531,12 @@ mod native_stockfish {
                                         r.description = desc;
                                         r.sha256 = sha;
                                         r.format_compatible = compatible;
+                                        r.schema_id = schema_id.clone();
                                         r.detail = detail;
                                         r.status = if compatible {
                                             "stockfish19_format_compatible"
+                                        } else if schema_id != "unknown" {
+                                            "known_incompatible_architecture"
                                         } else {
                                             "unsupported_architecture"
                                         };
@@ -530,6 +593,7 @@ mod native_stockfish {
                     description: String::new(),
                     sha256: String::new(),
                     format_compatible: false,
+                    schema_id: "pending".to_owned(),
                 },
             );
         let tx = w
@@ -559,7 +623,7 @@ mod native_stockfish {
         let w = ultra_nnue_worker();
         let m = w.records.lock().ok()?;
         let r = m.get(target)?;
-        Some(serde_json::json!({"generation":r.generation,"target":r.target,"path":r.path,"status":r.status,"detail":r.detail,"file_bytes":r.bytes,"format_version":r.version,"architecture_hash":format!("0x{:08x}",r.arch_hash),"description":r.description,"sha256":r.sha256,"format_compatible":r.format_compatible,"conversion_available":false,"direct_rust_evaluator_available":false,"active_search_modified":false}).to_string())
+        Some(serde_json::json!({"generation":r.generation,"target":r.target,"path":r.path,"status":r.status,"detail":r.detail,"file_bytes":r.bytes,"format_version":r.version,"architecture_hash":format!("0x{:08x}",r.arch_hash),"description":r.description,"sha256":r.sha256,"format_compatible":r.format_compatible,"schema_id":r.schema_id,"conversion_available":false,"direct_rust_evaluator_available":false,"active_search_modified":false}).to_string())
     }
 
     enum ReadEvent {
@@ -2643,10 +2707,20 @@ mod native_stockfish {
 
         #[test]
         fn nnue_header_classifier_accepts_only_exact_stockfish19_format() {
-            assert!(classify_nnue_header(0x6A44_8AFA, 0xA85B_2205).0);
-            let (ok, detail) = classify_nnue_header(0x7AF3_2F20, 0x9A4F_CB66);
+            let (ok, _, schema, payload) = classify_nnue_header(0x6A44_8AFA, 0xA85B_2205);
+            assert!(ok);
+            assert_eq!(schema, "stockfish19_legacy");
+            assert_eq!(payload, Some(98_511_087));
+
+            let (ok, detail, schema, _) = classify_nnue_header(0x7AF3_2F20, 0xEC10_2EF2);
             assert!(!ok);
-            assert!(detail.contains("Serialization"));
+            assert_eq!(schema, "stockfish17_1_halfka_big");
+            assert!(detail.contains("HalfKAv2_hm"));
+
+            let (ok, detail, schema, _) = classify_nnue_header(0x6A44_8AFA, 0x9A4F_CB66);
+            assert!(!ok);
+            assert_eq!(schema, "stockfish_current_k32h3");
+            assert!(detail.contains("K32H3"));
         }
 
         #[test]
