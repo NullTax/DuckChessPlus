@@ -305,7 +305,7 @@ mod native_stockfish {
 
     pub(super) const MAX_UCI_LINE_BYTES: usize = 4096;
     const MAX_UCI_COMMAND_BYTES: usize = 8192;
-    type SyzygyInventory = (String, usize, usize);
+    type SyzygyInventory = (String, usize, usize, usize);
     type NativeStartupDetails = (String, String, String, String, Option<SyzygyInventory>);
 
     enum ReadEvent {
@@ -855,23 +855,39 @@ mod native_stockfish {
         }
         let mut wdl_files = 0usize;
         let mut dtz_files = 0usize;
+        let mut wdl_max_pieces = 0usize;
         for entry in fs::read_dir(directory).ok()?.flatten() {
             if !entry.file_type().ok()?.is_file() || entry.metadata().ok()?.len() < 64 {
                 continue;
             }
-            match entry
-                .path()
-                .extension()
-                .and_then(|value| value.to_str())
-                .map(str::to_ascii_lowercase)
-                .as_deref()
+            let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
+                continue;
+            };
+            let Some(stem) = name.strip_suffix(".rtbw").or_else(|| name.strip_suffix(".rtbz")) else {
+                continue;
+            };
+            let Some((white, black)) = stem.split_once('v') else {
+                continue;
+            };
+            if white.matches('k').count() != 1
+                || black.matches('k').count() != 1
+                || !white.chars().all(|c| c.is_ascii_alphanumeric())
+                || !black.chars().all(|c| c.is_ascii_alphanumeric())
             {
-                Some("rtbw") => wdl_files = wdl_files.saturating_add(1),
-                Some("rtbz") => dtz_files = dtz_files.saturating_add(1),
-                _ => {}
+                continue;
+            }
+            let pieces = white.len().saturating_add(black.len());
+            if !(3..=7).contains(&pieces) {
+                continue;
+            }
+            if name.ends_with(".rtbw") {
+                wdl_files = wdl_files.saturating_add(1);
+                wdl_max_pieces = wdl_max_pieces.max(pieces);
+            } else {
+                dtz_files = dtz_files.saturating_add(1);
             }
         }
-        if wdl_files == 0 && dtz_files == 0 {
+        if wdl_files == 0 {
             return None;
         }
         let canonical = directory.canonicalize().ok()?;
@@ -879,7 +895,7 @@ mod native_stockfish {
         if canonical.chars().any(char::is_control) || canonical.contains(';') {
             return None;
         }
-        Some((canonical, wdl_files, dtz_files))
+        Some((canonical, wdl_files, dtz_files, wdl_max_pieces))
     }
 
     fn nnue_runtime_line_matches(eval_file: &str, line: &str) -> bool {
@@ -1224,11 +1240,11 @@ mod native_stockfish {
             } else {
                 None
             };
-            if let Some((path, wdl_files, dtz_files)) = syzygy.as_ref() {
+            if let Some((path, wdl_files, dtz_files, wdl_max_pieces)) = syzygy.as_ref() {
                 write_process(&entry, &format!("setoption name SyzygyPath value {path}"))?;
                 super::core_log(&format!(
-                    "stockfish.syzygy.configured path={} wdl_files={} dtz_files={}",
-                    path, wdl_files, dtz_files
+                    "stockfish.syzygy.configured path={} wdl_files={} dtz_files={} wdl_max_pieces={}",
+                    path, wdl_files, dtz_files, wdl_max_pieces
                 ));
             } else {
                 super::core_log(&format!(
@@ -1239,7 +1255,7 @@ mod native_stockfish {
             if syzygy.is_some() {
                 for command in [
                     "setoption name SyzygyProbeDepth value 1",
-                    "setoption name SyzygyProbeLimit value 7",
+                    &format!("setoption name SyzygyProbeLimit value {}", syzygy.as_ref().map(|value| value.3).unwrap_or(0)),
                     "setoption name Syzygy50MoveRule value true",
                 ] {
                     write_process(&entry, command)?;
@@ -1313,6 +1329,7 @@ mod native_stockfish {
             "syzygy_path": syzygy.as_ref().map(|value| value.0.as_str()).unwrap_or(""),
             "syzygy_wdl_files": syzygy.as_ref().map(|value| value.1).unwrap_or(0),
             "syzygy_dtz_files": syzygy.as_ref().map(|value| value.2).unwrap_or(0),
+            "syzygy_wdl_max_pieces": syzygy.as_ref().map(|value| value.3).unwrap_or(0),
             "threads": threads,
             "hash_mb": hash_mb
         })
@@ -2326,9 +2343,12 @@ mod native_stockfish {
             fs::write(root.join("KQvK.rtbz"), vec![2u8; 128]).unwrap();
             fs::write(root.join("empty.rtbw"), []).unwrap();
             fs::write(root.join("notes.txt"), vec![3u8; 128]).unwrap();
+            fs::write(root.join("QQvK.rtbw"), vec![4u8; 128]).unwrap();
+            fs::write(root.join("KQvKK.rtbw"), vec![5u8; 128]).unwrap();
             let found = discover_syzygy_tables(root.to_str().unwrap()).unwrap();
             assert_eq!(found.1, 1);
             assert_eq!(found.2, 1);
+            assert_eq!(found.3, 3);
             assert_eq!(found.0, root.canonicalize().unwrap().to_string_lossy());
             fs::remove_dir_all(root).unwrap();
         }
