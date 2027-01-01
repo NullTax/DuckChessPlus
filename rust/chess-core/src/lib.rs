@@ -1703,8 +1703,10 @@ mod native_stockfish {
         const READ_POLL_INTERVAL: Duration = Duration::from_millis(40);
         let idle_timeout = Duration::from_secs(120);
         let mut last_output_at = std::time::Instant::now();
-        // With a depth target plus infinite, Stockfish waits for stop after the target.
-        let mut depth_limit_reached = search_depth <= 0;
+        // Depth is a Rust-side milestone for continuous searches. UCI combines
+        // depth and infinite as independent stop conditions, so continuous searches
+        // must send only `go infinite` and keep the stall watchdog active throughout.
+        let mut depth_target_logged = search_depth <= 0;
         let search_deadline =
             std::time::Instant::now() + Duration::from_millis(clamped_movetime as u64 + 2_500);
         loop {
@@ -1743,7 +1745,7 @@ mod native_stockfish {
                 );
             }
             let wait = if continuous == JNI_TRUE {
-                if !depth_limit_reached && last_output_at.elapsed() >= idle_timeout {
+                if last_output_at.elapsed() >= idle_timeout {
                     search_active.store(false, Ordering::Release);
                     go_sent.store(false, Ordering::Release);
                     super::core_log(&format!(
@@ -1774,12 +1776,15 @@ mod native_stockfish {
                 Ok(Some(line)) if line.starts_with("info ") => {
                     last_output_at = std::time::Instant::now();
                     if search_depth > 0
+                        && !depth_target_logged
                         && super::uci_info_depth(&line).is_some_and(|depth| depth >= search_depth)
                     {
-                        depth_limit_reached = true;
+                        depth_target_logged = true;
                         super::core_log(&format!(
-                            "stockfish.search.depth_target_reached handle={} depth={}",
-                            handle, search_depth
+                            "stockfish.search.depth_target_reached handle={} target={} actual={}",
+                            handle,
+                            search_depth,
+                            super::uci_info_depth(&line).unwrap_or(search_depth)
                         ));
                     }
                     let processing_started = std::time::Instant::now();
@@ -2249,12 +2254,16 @@ fn engine_search_depth(thinking_level: &str) -> i32 {
 }
 
 fn stockfish_go_command(search_depth: i32, continuous: bool, movetime_ms: i64) -> String {
-    let depth = (1..=120).contains(&search_depth).then_some(search_depth);
-    match (depth, continuous) {
-        (Some(depth), true) => format!("go depth {depth} infinite"),
-        (Some(depth), false) => format!("go depth {depth}"),
-        (None, true) => "go infinite".to_owned(),
-        (None, false) => format!("go movetime {}", movetime_ms.clamp(50, 120_000)),
+    // UCI depth and infinite are separate termination limits; combining them still
+    // stops at depth. Continuous Maximum/Ultra must remain unbounded, so depth is
+    // observed as a Rust-side milestone while the engine receives `go infinite`.
+    if continuous {
+        return "go infinite".to_owned();
+    }
+    if (1..=120).contains(&search_depth) {
+        format!("go depth {search_depth}")
+    } else {
+        format!("go movetime {}", movetime_ms.clamp(50, 120_000))
     }
 }
 
@@ -2377,12 +2386,11 @@ mod engine_search_depth_policy_tests {
     }
 
     #[test]
-    fn ultra_stacks_depth_target_with_infinite_lifecycle() {
-        assert_eq!(
-            stockfish_go_command(120, true, 120_000),
-            "go depth 120 infinite"
-        );
-        assert_eq!(stockfish_go_command(0, true, 120_000), "go infinite");
+    fn continuous_ultra_keeps_unbounded_search_and_tracks_depth_separately() {
+        assert_eq!(engine_search_depth("ultra"), 120);
+        assert_eq!(stockfish_go_command(120, true, 120_000), "go infinite");
+        assert_eq!(stockfish_go_command(0, true, 30_000), "go infinite");
+        assert_eq!(stockfish_go_command(120, false, 120_000), "go depth 120");
         assert_eq!(stockfish_go_command(0, false, 4_000), "go movetime 4000");
     }
 
