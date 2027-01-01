@@ -1057,7 +1057,7 @@ class StockfishUciEngine(private val context: Context) {
             var gotBestMove = false
             var noLegalBestMove = false
             var firstInfoLogged = false
-            var depthLimitReached = forcedDepth <= 0
+            var depthTargetLogged = forcedDepth <= 0
             val timeoutAt = if (continuous) Long.MAX_VALUE else System.currentTimeMillis() + clampedMovetime + 2800L
 
             var lastEngineActivityAt = System.currentTimeMillis()
@@ -1074,7 +1074,7 @@ class StockfishUciEngine(private val context: Context) {
                     throw WasmEngineFatalException("WASM Stockfish did not acknowledge stop within ${WasmEngineStopPolicy.ACK_TIMEOUT_MS}ms")
                 }
                 if (ev == null) {
-                    if (continuous && !depthLimitReached && System.currentTimeMillis() - lastEngineActivityAt > CONTINUOUS_IDLE_TIMEOUT_MS) {
+                    if (continuous && System.currentTimeMillis() - lastEngineActivityAt > CONTINUOUS_IDLE_TIMEOUT_MS) {
                         throw WasmEngineFatalException("WASM Stockfish stopped streaming analysis")
                     }
                     continue
@@ -1086,8 +1086,15 @@ class StockfishUciEngine(private val context: Context) {
                     is WebViewStockfishEngine.EngineEvent.UciLine -> {
                         val line = ev.text
                         if (line.startsWith("info ")) {
-                            if (forcedDepth > 0 && RustChessCore.uciInfoDepth(line)?.let { it >= forcedDepth } == true) {
-                                depthLimitReached = true
+                            val reportedDepth = RustChessCore.uciInfoDepth(line)
+                            if (forcedDepth > 0 && !depthTargetLogged &&
+                                reportedDepth != null && reportedDepth >= forcedDepth
+                            ) {
+                                depthTargetLogged = true
+                                Log.i(
+                                    "DuckChessEngine",
+                                    "wasm_depth_target_reached generation=$reqGen target=$forcedDepth actual=$reportedDepth"
+                                )
                             }
                             val payload = RustChessCore.accumulateWasmUciInfo(
                                 nativeRecoverySessionId, reqGen, line, onUpdate != null
