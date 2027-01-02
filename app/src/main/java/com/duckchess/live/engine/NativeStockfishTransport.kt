@@ -92,6 +92,15 @@ internal object NativeStockfishTransport {
         catch (_: RuntimeException) { 0L }
     }
 
+    /** Queue every top-level NNUE candidate in the shared bank for Rust background inspection. */
+    fun scanUltraNnueBank(target: String, directory: String): JSONObject? {
+        if (!loaded || target !in setOf("ultra_full", "ultra_lite") || directory.isBlank() || directory.length > 4096) return null
+        return try { nativeScanUltraNnueBank(target, directory)?.let(::JSONObject) }
+        catch (_: UnsatisfiedLinkError) { null }
+        catch (_: SecurityException) { null }
+        catch (_: RuntimeException) { null }
+    }
+
     /** Poll the latest generation for one Ultra backend; null means no audit was queued. */
     fun pollUltraNnueAudit(target: String): JSONObject? {
         if (!loaded || target !in setOf("ultra_full", "ultra_lite")) return null
@@ -121,6 +130,7 @@ internal object NativeStockfishTransport {
         elo: Int, continuous: Boolean, searchDepth: Int, streamUpdates: Boolean, onInfo: java.util.function.Consumer<String>
     ): String?
     @JvmStatic private external fun nativeQueueUltraNnueAudit(target: String, path: String): Long
+    @JvmStatic private external fun nativeScanUltraNnueBank(target: String, directory: String): String?
     @JvmStatic private external fun nativePollUltraNnueAudit(target: String): String?
     @JvmStatic private external fun nativeDestroy(handle: Long)
 }

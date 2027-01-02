@@ -371,7 +371,7 @@ mod native_stockfish {
     }
     struct UltraNnueJob {
         generation: u64,
-        target: String,
+        record_key: String,
         path: String,
     }
     struct UltraNnueWorker {
@@ -628,7 +628,7 @@ mod native_stockfish {
     }
     fn ultra_nnue_worker() -> &'static UltraNnueWorker {
         ULTRA_NNUE_WORKER.get_or_init(|| {
-            let (tx, rx) = mpsc::sync_channel::<UltraNnueJob>(4);
+            let (tx, rx) = mpsc::sync_channel::<UltraNnueJob>(64);
             let records = Arc::new(Mutex::new(HashMap::<String, UltraNnueAudit>::new()));
             let shared = Arc::clone(&records);
             let worker = thread::Builder::new()
@@ -638,13 +638,13 @@ mod native_stockfish {
                         if shared
                             .lock()
                             .ok()
-                            .and_then(|m| m.get(&job.target).map(|r| r.generation))
+                            .and_then(|m| m.get(&job.record_key).map(|r| r.generation))
                             != Some(job.generation)
                         {
                             continue;
                         }
                         if let Ok(mut m) = shared.lock() {
-                            if let Some(r) = m.get_mut(&job.target) {
+                            if let Some(r) = m.get_mut(&job.record_key) {
                                 if r.generation == job.generation {
                                     r.status = "inspecting";
                                 }
@@ -654,7 +654,7 @@ mod native_stockfish {
                             inspect_nnue_file(&job.path)
                         }));
                         if let Ok(mut m) = shared.lock() {
-                            if let Some(r) = m.get_mut(&job.target) {
+                            if let Some(r) = m.get_mut(&job.record_key) {
                                 if r.generation != job.generation {
                                     continue;
                                 }
@@ -720,15 +720,31 @@ mod native_stockfish {
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1)
             .max(1);
-        w.records
-            .lock()
-            .map_err(|_| "Ultra NNUE audit state lock poisoned".to_owned())?
-            .insert(
-                target.to_owned(),
+        let canonical = Path::new(path)
+            .canonicalize()
+            .map_err(|e| format!("Cannot resolve NNUE candidate: {e}"))?;
+        let canonical_path = canonical.to_string_lossy().into_owned();
+        let record_key = format!("{target}\0{canonical_path}");
+        {
+            let mut records = w
+                .records
+                .lock()
+                .map_err(|_| "Ultra NNUE audit state lock poisoned".to_owned())?;
+            if !records.contains_key(&record_key) && records.len() >= 64 {
+                if let Some(oldest) = records
+                    .iter()
+                    .min_by_key(|(_, record)| record.generation)
+                    .map(|(key, _)| key.clone())
+                {
+                    records.remove(&oldest);
+                }
+            }
+            records.insert(
+                record_key.clone(),
                 UltraNnueAudit {
                     generation,
                     target: target.to_owned(),
-                    path: path.to_owned(),
+                    path: canonical_path.clone(),
                     status: "queued",
                     detail: "Background audit queued; active search is untouched".to_owned(),
                     bytes: 0,
@@ -740,18 +756,19 @@ mod native_stockfish {
                     schema_id: "pending".to_owned(),
                 },
             );
+        }
         let tx = w
             .sender
             .as_ref()
             .ok_or_else(|| "Ultra NNUE audit worker unavailable".to_owned())?;
         tx.try_send(UltraNnueJob {
             generation,
-            target: target.to_owned(),
-            path: path.to_owned(),
+            record_key: record_key.clone(),
+            path: canonical_path,
         })
         .map_err(|e| {
             if let Ok(mut m) = w.records.lock() {
-                if let Some(r) = m.get_mut(target) {
+                if let Some(r) = m.get_mut(&record_key) {
                     if r.generation == generation {
                         r.status = "rejected";
                         r.detail =
@@ -764,10 +781,85 @@ mod native_stockfish {
         Ok(generation)
     }
     fn poll_ultra_nnue_audit(target: &str) -> Option<String> {
-        let w = ultra_nnue_worker();
-        let m = w.records.lock().ok()?;
-        let r = m.get(target)?;
-        Some(serde_json::json!({"generation":r.generation,"target":r.target,"path":r.path,"status":r.status,"detail":r.detail,"file_bytes":r.bytes,"format_version":r.version,"architecture_hash":format!("0x{:08x}",r.arch_hash),"description":r.description,"sha256":r.sha256,"format_compatible":r.format_compatible,"schema_id":r.schema_id,"conversion_available":false,"direct_rust_evaluator_available":false,"active_search_modified":false}).to_string())
+        if !matches!(target, "ultra_full" | "ultra_lite") {
+            return None;
+        }
+        let worker = ultra_nnue_worker();
+        let records = worker.records.lock().ok()?;
+        let mut networks = records
+            .values()
+            .filter(|record| record.target == target)
+            .collect::<Vec<_>>();
+        networks.sort_by(|left, right| left.path.cmp(&right.path));
+        Some(serde_json::json!({
+            "target": target,
+            "networks": networks.iter().map(|record| serde_json::json!({
+                "generation": record.generation, "path": record.path, "status": record.status,
+                "detail": record.detail, "file_bytes": record.bytes, "format_version": record.version,
+                "architecture_hash": format!("0x{:08x}", record.arch_hash),
+                "description": record.description, "sha256": record.sha256,
+                "format_compatible": record.format_compatible, "schema_id": record.schema_id,
+                "conversion_available": false, "direct_rust_evaluator_available": false,
+                "active_search_modified": false
+            })).collect::<Vec<_>>()
+        }).to_string())
+    }
+
+    fn scan_ultra_nnue_bank(target: &str, directory: &str) -> Result<String, String> {
+        if !matches!(target, "ultra_full" | "ultra_lite")
+            || directory.is_empty()
+            || directory.len() > 4096
+            || directory.chars().any(char::is_control)
+        {
+            return Err("Invalid Ultra NNUE bank target or directory".to_owned());
+        }
+        let root = Path::new(directory)
+            .canonicalize()
+            .map_err(|e| format!("Cannot resolve NNUE bank directory: {e}"))?;
+        if !root.is_dir() {
+            return Err("NNUE bank path is not a directory".to_owned());
+        }
+        let mut candidates = Vec::new();
+        for entry in fs::read_dir(&root).map_err(|e| format!("Cannot enumerate NNUE bank: {e}"))? {
+            let entry = entry.map_err(|e| format!("Cannot read NNUE bank entry: {e}"))?;
+            let path = entry.path();
+            let metadata = entry
+                .metadata()
+                .map_err(|e| format!("Cannot inspect NNUE bank entry: {e}"))?;
+            if !metadata.is_file()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("nnue"))
+            {
+                continue;
+            }
+            let canonical = path
+                .canonicalize()
+                .map_err(|e| format!("Cannot resolve NNUE candidate: {e}"))?;
+            if canonical.starts_with(&root) {
+                candidates.push(canonical.to_string_lossy().into_owned());
+            }
+            if candidates.len() >= 32 {
+                break;
+            }
+        }
+        candidates.sort();
+        let mut queued = Vec::new();
+        let mut rejected = Vec::new();
+        for path in candidates {
+            match queue_ultra_nnue_audit(target, &path) {
+                Ok(generation) => {
+                    queued.push(serde_json::json!({"path":path,"generation":generation}))
+                }
+                Err(error) => rejected.push(serde_json::json!({"path":path,"error":error})),
+            }
+        }
+        Ok(
+            serde_json::json!({"target":target,"directory":root.to_string_lossy(),
+            "queued":queued.len(),"candidates":queued,"rejected":rejected,
+            "active_search_modified":false})
+            .to_string(),
+        )
     }
 
     enum ReadEvent {
@@ -1302,6 +1394,35 @@ mod native_stockfish {
                     "ultra.nnue.audit.queue_failed target={target} error={error}"
                 ));
                 0
+            }
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_duckchess_live_engine_NativeStockfishTransport_nativeScanUltraNnueBank(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        target: JString<'_>,
+        directory: JString<'_>,
+    ) -> jstring {
+        let Some(target) = read_java_string(&mut env, &target) else {
+            return std::ptr::null_mut();
+        };
+        let Some(directory) = read_java_string(&mut env, &directory) else {
+            return std::ptr::null_mut();
+        };
+        match scan_ultra_nnue_bank(&target, &directory) {
+            Ok(payload) => return_java_string(&mut env, &payload),
+            Err(error) => {
+                crate::core_log(&format!(
+                    "ultra.nnue.bank.scan_failed target={target} error={error}"
+                ));
+                return_java_string(
+                    &mut env,
+                    &serde_json::json!({"target":target,"queued":0,
+                    "error":error,"active_search_modified":false})
+                    .to_string(),
+                )
             }
         }
     }
@@ -2818,7 +2939,7 @@ mod native_stockfish {
         use super::{
             classify_nnue_header, discover_syzygy_tables, nnue_runtime_line_matches,
             poll_ultra_nnue_audit, queue_ultra_nnue_audit, read_signed_leb128_block,
-            validate_nnue_schema_preamble,
+            scan_ultra_nnue_bank, validate_nnue_schema_preamble,
         };
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -2998,11 +3119,16 @@ mod native_stockfish {
             loop {
                 let payload = poll_ultra_nnue_audit("ultra_full").unwrap();
                 let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
-                assert_eq!(value["generation"].as_u64(), Some(generation));
-                if value["status"] == "rejected" {
-                    assert_eq!(value["active_search_modified"], false);
-                    assert_eq!(value["format_compatible"], false);
-                    assert!(value["detail"]
+                let record = value["networks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["generation"].as_u64() == Some(generation))
+                    .unwrap();
+                if record["status"] == "rejected" {
+                    assert_eq!(record["active_search_modified"], false);
+                    assert_eq!(record["format_compatible"], false);
+                    assert!(record["detail"]
                         .as_str()
                         .unwrap_or("")
                         .contains("payload size mismatch"));
@@ -3011,6 +3137,34 @@ mod native_stockfish {
                 assert!(
                     std::time::Instant::now() < deadline,
                     "NNUE audit did not finish: {payload}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn ultra_nnue_bank_scan_queues_multiple_candidates_for_each_target() {
+            let root = temporary_directory("nnue-bank-scan");
+            fs::write(root.join("full-a.nnue"), b"candidate-a").unwrap();
+            fs::write(root.join("full-b.NNUE"), b"candidate-b").unwrap();
+            fs::write(root.join("ignore.txt"), b"not a network").unwrap();
+            fs::create_dir_all(root.join("nested")).unwrap();
+            fs::write(root.join("nested").join("nested.nnue"), b"not top-level").unwrap();
+            let result = scan_ultra_nnue_bank("ultra_lite", root.to_str().unwrap()).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+            assert_eq!(value["queued"].as_u64(), Some(2));
+            assert_eq!(value["active_search_modified"], false);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let payload = poll_ultra_nnue_audit("ultra_lite").unwrap();
+                let records: serde_json::Value = serde_json::from_str(&payload).unwrap();
+                if records["networks"].as_array().is_some_and(|items| items.len() == 2) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "NNUE bank records not published: {payload}"
                 );
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }

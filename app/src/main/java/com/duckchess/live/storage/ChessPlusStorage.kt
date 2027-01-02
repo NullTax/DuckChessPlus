@@ -52,6 +52,7 @@ object ChessPlusStorage {
     @Volatile private var previousCrashHandler: Thread.UncaughtExceptionHandler? = null
     @Volatile private var crashHandlerInstalled = false
     @Volatile private var trackingStartupCleanupAttempted = false
+    @Volatile private var nnueStartupScanAttempted = false
     @Volatile private var lastEngineContext = "unknown"
 
     fun hasValidAccess(context: Context): Boolean {
@@ -105,8 +106,25 @@ object ChessPlusStorage {
                 requireWritableDirectory(File(root, "Tracking/position_history"))
                 requireWritableDirectory(File(root, "Tracking/resource_history"))
                 requireWritableDirectory(File(root, "Games"))
-                // Both built-in Ultra NNUE files share this one directory; no mode-specific folders.
-                requireWritableDirectory(File(root, "NNUE"))
+                // Both Ultra backends share one bank; Rust inspects every candidate off the live path.
+                val nnueDirectory = requireWritableDirectory(File(root, "NNUE"))
+                val shouldScanNnue = synchronized(this) {
+                    if (nnueStartupScanAttempted) false else {
+                        nnueStartupScanAttempted = true
+                        true
+                    }
+                }
+                if (shouldScanNnue) {
+                    listOf("ultra_full", "ultra_lite").forEach { target ->
+                        val scan = com.duckchess.live.engine.NativeStockfishTransport
+                            .scanUltraNnueBank(target, nnueDirectory.absolutePath)
+                        if (scan == null) {
+                            Log.w(TAG, "Rust NNUE bank scan unavailable for $target.")
+                        } else {
+                            Log.i(TAG, "Rust NNUE bank scan queued ${scan.optInt("queued", 0)} candidates for $target.")
+                        }
+                    }
+                }
                 requireWritableDirectory(File(root, "Diagnostics"))
                 requireWritableDirectory(File(root, "Crash"))
                 val settings = readJson(File(config, SETTINGS_FILE))
