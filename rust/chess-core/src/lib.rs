@@ -1046,9 +1046,9 @@ mod native_stockfish {
         pub(super) fn should_publish(&self, enabled: bool, now: std::time::Instant) -> bool {
             enabled
                 && !self.lines.is_empty()
-                && self.last_published_at.map_or(true, |last| {
-                    now.duration_since(last) >= Duration::from_millis(40)
-                })
+                && self
+                    .last_published_at
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(40))
         }
 
         pub(super) fn snapshot_payload(
@@ -3898,13 +3898,13 @@ pub mod live {
             arrows: &[Arrow],
             orientation_black: bool,
         ) -> Vec<bool> {
-            if board_size < 64 || board_size > 768 || board_size % 8 != 0 {
+            if !(64..=768).contains(&board_size) || board_size % 8 != 0 {
                 return Vec::new();
             }
             let mut mask = vec![false; board_size * board_size];
             let coords = arrow_coordinates(arrows, orientation_black);
             let cell = board_size as f32 / 8.0;
-            for points in coords.chunks_exact(4) {
+            for points in coords.as_chunks::<4>().0 {
                 let (x1, y1, x2, y2) = (
                     points[0] * board_size as f32,
                     points[1] * board_size as f32,
@@ -3953,7 +3953,7 @@ pub mod live {
                     promotion: 0,
                 };
                 assert_eq!(
-                    arrow_coordinates(&[arrow.clone()], false),
+                    arrow_coordinates(std::slice::from_ref(&arrow), false),
                     vec![0.0625, 0.9375, 0.9375, 0.0625]
                 );
                 assert_eq!(
@@ -3970,7 +3970,9 @@ pub mod live {
                     category: 1,
                     promotion: 0,
                 };
-                let first = p.publish(2, "fen", false, &[a.clone()]).unwrap();
+                let first = p
+                    .publish(2, "fen", false, std::slice::from_ref(&a))
+                    .unwrap();
                 let second = p.publish(2, "fen", false, &[a]).unwrap();
                 assert_eq!(first.revision, second.revision);
             }
@@ -4484,7 +4486,7 @@ pub mod live {
                     if self
                         .current_position
                         .as_ref()
-                        .map_or(true, |position| position.fen() != current_fen)
+                        .is_none_or(|position| position.fen() != current_fen)
                     {
                         self.reset(current_fen);
                     }
@@ -4507,7 +4509,7 @@ pub mod live {
                     .or_else(|| self.replay());
                 if replay
                     .as_ref()
-                    .map_or(true, |position| position.fen() != previous_fen)
+                    .is_none_or(|position| position.fen() != previous_fen)
                 {
                     self.anchor_fen = Some(previous_fen.to_owned());
                     self.moves.clear();
@@ -5151,7 +5153,7 @@ pub mod live {
             array: &JObjectArray<'_>,
         ) -> Option<Vec<String>> {
             let len = env.get_array_length(array).ok()?;
-            if len < 0 || len > 24 {
+            if !(0..=24).contains(&len) {
                 return None;
             }
             let mut values = Vec::with_capacity(len as usize);
@@ -5424,7 +5426,7 @@ pub mod live {
                         || pipeline.duck_idler.mode() != DuckIdlerMode::Active
                         || frame_sequence % 4 == 0;
                     let analyze = pipeline.frame_gate.should_analyze(
-                        &argb,
+                        argb,
                         width as usize,
                         height as usize,
                         forced || retry_dispute || retry_board_discovery,
@@ -5506,7 +5508,7 @@ pub mod live {
                         Ordering::Relaxed,
                     );
                     super::vision::scan_frame_with_workspace(
-                        &argb,
+                        argb,
                         width as usize,
                         height as usize,
                         &overlay_arrows,
@@ -5525,7 +5527,7 @@ pub mod live {
                         .store(0, Ordering::Relaxed);
                     let mut fallback = super::vision::VisionWorkspace::default();
                     super::vision::scan_frame_with_workspace(
-                        &argb,
+                        argb,
                         width as usize,
                         height as usize,
                         &overlay_arrows,
@@ -5565,7 +5567,7 @@ pub mod live {
                         .snapshot
                         .position
                         .as_ref()
-                        .map_or(true, |position| position.board != obs.board);
+                        .is_none_or(|position| position.board != obs.board);
                     let probe_awake = !pipeline.duck_idler.orientation_locked()
                         || checkmate_probe
                         || board_changed;
@@ -6711,8 +6713,7 @@ pub mod live {
                 return std::ptr::null_mut();
             };
             let length = env.get_array_length(&moves).unwrap_or(-1);
-            if length < 0
-                || length > 24
+            if !(0..=24).contains(&length)
                 || env.get_array_length(&categories).unwrap_or(-1) != length
             {
                 return std::ptr::null_mut();
@@ -7272,10 +7273,8 @@ pub mod live {
                 .unwrap_or(false);
             if white_in_check && !black_in_check {
                 true
-            } else if black_in_check && !white_in_check {
-                false
             } else {
-                true
+                !(black_in_check && !white_in_check)
             }
         }
 
@@ -7353,8 +7352,7 @@ pub mod live {
                     .get(from)
                     .copied()
                     .unwrap_or(b'.')
-                    .to_ascii_lowercase()
-                    == b'p'
+                    .eq_ignore_ascii_case(&b'p')
                     && to as i32 == position.ep_square)
         }
 
@@ -7364,8 +7362,7 @@ pub mod live {
                 .get(from)
                 .copied()
                 .unwrap_or(b'.')
-                .to_ascii_lowercase()
-                == b'p'
+                .eq_ignore_ascii_case(&b'p')
                 && ((position.white_to_move && to / 8 == 7)
                     || (!position.white_to_move && to / 8 == 0))
         }
@@ -7436,7 +7433,7 @@ pub mod live {
                 if victim == b'.'
                     || victim.is_ascii_uppercase() != mover_white
                     || square == to
-                    || victim.to_ascii_lowercase() == b'k'
+                    || victim.eq_ignore_ascii_case(&b'k')
                 {
                     continue;
                 }
@@ -9767,7 +9764,7 @@ pub mod live {
                 self.active
                     .as_ref()
                     .map(ThemeProfile::packed)
-                    .unwrap_or_else(|| universal_prior_pack())
+                    .unwrap_or_else(universal_prior_pack)
             }
 
             fn upsert(&mut self, profile: ThemeProfile) {
@@ -10215,10 +10212,10 @@ pub mod live {
                 }
 
                 let needed = image.data.len();
-                if self.entries[index].len() >= SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE {
-                    if !self.remove_ranked_victim(Some(index), sequence) {
-                        return;
-                    }
+                if self.entries[index].len() >= SQUARE_CACHE_MAX_VARIANTS_PER_SQUARE
+                    && !self.remove_ranked_victim(Some(index), sequence)
+                {
+                    return;
                 }
 
                 while self.bytes.saturating_add(needed) > SQUARE_CACHE_MAX_BYTES {
@@ -11124,6 +11121,7 @@ pub mod live {
         #[derive(Clone, Debug)]
         #[cfg(test)]
         #[allow(dead_code)]
+        #[derive(Default)]
         struct VCacheSquareEventHistory {
             events: [VCacheSquareEvent; 32],
             cursor: usize,
@@ -11134,18 +11132,6 @@ pub mod live {
 
         #[cfg(test)]
         #[allow(dead_code)]
-        impl Default for VCacheSquareEventHistory {
-            fn default() -> Self {
-                Self {
-                    events: [VCacheSquareEvent::default(); 32],
-                    cursor: 0,
-                    len: 0,
-                    total_events: 0,
-                    dropped_events: 0,
-                }
-            }
-        }
-
         #[cfg(test)]
         #[allow(dead_code)]
         impl VCacheSquareEventHistory {
@@ -11787,6 +11773,7 @@ pub mod live {
         #[derive(Clone, Debug)]
         #[cfg(test)]
         #[allow(dead_code)]
+        #[derive(Default)]
         struct VCacheFrameHistory {
             frames: [VCacheFrameMetrics; 32],
             cursor: usize,
@@ -11798,19 +11785,6 @@ pub mod live {
 
         #[cfg(test)]
         #[allow(dead_code)]
-        impl Default for VCacheFrameHistory {
-            fn default() -> Self {
-                Self {
-                    frames: [VCacheFrameMetrics::default(); 32],
-                    cursor: 0,
-                    len: 0,
-                    total_frames: 0,
-                    total_cache_hits: 0,
-                    total_cache_misses: 0,
-                }
-            }
-        }
-
         #[cfg(test)]
         #[allow(dead_code)]
         impl VCacheFrameHistory {
@@ -12692,6 +12666,7 @@ pub mod live {
             }
         }
 
+        #[derive(Default)]
         pub(super) struct VisionWorkspace {
             scratch: ScanScratch,
             cache: SquareRecognitionCache,
@@ -12699,19 +12674,6 @@ pub mod live {
             model_epoch: VCacheModelEpoch,
             scan_sequence: u64,
             geometry: Option<VisionGeometryKey>,
-        }
-
-        impl Default for VisionWorkspace {
-            fn default() -> Self {
-                Self {
-                    scratch: ScanScratch::default(),
-                    cache: SquareRecognitionCache::default(),
-                    lookup_stats: VCacheLookupStats::default(),
-                    model_epoch: VCacheModelEpoch::default(),
-                    scan_sequence: 0,
-                    geometry: None,
-                }
-            }
         }
 
         fn resize_image_buffer(image: &mut Image, width: usize, height: usize, channels: usize) {
@@ -12954,7 +12916,7 @@ pub mod live {
             if let Ok(mut cached) = cache.try_lock() {
                 let refresh = cached
                     .as_ref()
-                    .map_or(true, |(old_arrows, old_orientation, _)| {
+                    .is_none_or(|(old_arrows, old_orientation, _)| {
                         *old_orientation != orientation_black || old_arrows.as_slice() != arrows
                     });
                 if refresh {
@@ -13047,7 +13009,7 @@ pub mod live {
                     .store(0, Ordering::Relaxed);
             }
             // Keep stale pruning before lookup, as in the original recognition path.
-            if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
+            if scan_sequence.is_multiple_of(SQUARE_CACHE_MAINTENANCE_INTERVAL) {
                 let maintenance_started = Instant::now();
                 workspace.cache.prune_stale(scan_sequence);
                 cache_prune_us = maintenance_started.elapsed().as_micros() as u64;
@@ -13110,7 +13072,7 @@ pub mod live {
                 let left = *vertical.first().ok_or("missing_vertical_grid")? as i32;
                 let right = *vertical.last().ok_or("missing_vertical_grid")? as i32;
                 copy_squares_reusing_buffers(&mut scratch.squares, &sliced.squares);
-                (sliced.score as f64, left, top, right, bottom)
+                (sliced.score, left, top, right, bottom)
             };
             vision_performance().last_prepare_us.store(
                 prepare_started.elapsed().as_micros() as u64,
@@ -13360,7 +13322,7 @@ pub mod live {
                     }
                 }
             }
-            if scan_sequence % SQUARE_CACHE_MAINTENANCE_INTERVAL == 0 {
+            if scan_sequence.is_multiple_of(SQUARE_CACHE_MAINTENANCE_INTERVAL) {
                 let maintenance_started = Instant::now();
                 let integrity = workspace.cache.audit_integrity(scan_sequence, true);
                 cache_audit_us = maintenance_started.elapsed().as_micros() as u64;
@@ -14592,13 +14554,8 @@ pub mod live {
     const ORIENTATION_LOCK_PIECE_MIN_MARGIN: f32 = 0.08;
     const ORIENTATION_LOCK_MIN_OVERALL_CONFIDENCE: f32 = 0.82;
 
-    const STARTING_POSITION_BOARD: [u8; 64] = [
-        b'R', b'N', b'B', b'Q', b'K', b'B', b'N', b'R', b'P', b'P', b'P', b'P', b'P', b'P', b'P',
-        b'P', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
-        b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.',
-        b'.', b'.', b'.', b'p', b'p', b'p', b'p', b'p', b'p', b'p', b'p', b'r', b'n', b'b', b'q',
-        b'k', b'b', b'n', b'r',
-    ];
+    const STARTING_POSITION_BOARD: [u8; 64] =
+        *b"RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr";
 
     // This runs against the same live scan already used for the frame; it does not
     // trigger a second capture or vision pass. Unknown squares are tolerated, but every
@@ -17163,9 +17120,12 @@ mod recognizer {
                 channels: 1,
                 data: vec![235; 64 * 64],
             };
-            assert_eq!(rec.classify_names(&[blank.clone()]).unwrap(), vec!["empty"]);
+            assert_eq!(
+                rec.classify_names(std::slice::from_ref(&blank)).unwrap(),
+                vec!["empty"]
+            );
             let classified = rec
-                .classify_board_with_confidence(&[blank.clone()])
+                .classify_board_with_confidence(std::slice::from_ref(&blank))
                 .unwrap();
             assert_eq!(classified[0].0, None);
             assert!(classified[0].1.is_finite() && (0.0..=1.0).contains(&classified[0].1));
@@ -18114,14 +18074,9 @@ pub mod live_intelligence {
             let decode_frame = match next_mode {
                 LiveOperatingMode::ActiveBoard | LiveOperatingMode::BoardCandidate => true,
                 LiveOperatingMode::DeepIdle => {
-                    if self.last_probe_at_ms <= 0
+                    self.last_probe_at_ms <= 0
                         || now_ms < self.last_probe_at_ms
                         || now_ms.saturating_sub(self.last_probe_at_ms) >= IDLE_PROBE_INTERVAL_MS
-                    {
-                        true
-                    } else {
-                        false
-                    }
                 }
                 LiveOperatingMode::HudDragPause | LiveOperatingMode::NotificationShadePause => {
                     false
@@ -19931,9 +19886,7 @@ fn update_native_engine_selection_state(
         return None;
     }
     let key = native_engine_selection_key(configured_mode, engine_version, thinking_level)?;
-    let changed = states
-        .get(&session_id)
-        .map_or(true, |current| current != &key);
+    let changed = states.get(&session_id) != Some(&key);
     states.insert(session_id, key);
     Some(changed)
 }
@@ -20852,7 +20805,7 @@ fn attack_map(board: &[u8], by_white: bool) -> u64 {
                 }
             }
             b'n' | b'k' => {
-                let deltas: &[(i32, i32)] = if piece.to_ascii_lowercase() == b'n' {
+                let deltas: &[(i32, i32)] = if piece.eq_ignore_ascii_case(&b'n') {
                     &KNIGHTS
                 } else {
                     &KING
@@ -20868,10 +20821,10 @@ fn attack_map(board: &[u8], by_white: bool) -> u64 {
             b'b' | b'r' | b'q' => {
                 for (idx, (dr, df)) in RAYS.iter().enumerate() {
                     let diagonal = idx >= 4;
-                    if piece.to_ascii_lowercase() == b'b' && !diagonal {
+                    if piece.eq_ignore_ascii_case(&b'b') && !diagonal {
                         continue;
                     }
-                    if piece.to_ascii_lowercase() == b'r' && diagonal {
+                    if piece.eq_ignore_ascii_case(&b'r') && diagonal {
                         continue;
                     }
                     let mut r = rank + dr;
@@ -20998,7 +20951,7 @@ fn repair_material_overflow(board: &[u8], costs: &[f32]) -> Option<[u8; 64]> {
             let current = work[square];
             if current == b'.'
                 || current.is_ascii_uppercase() != source_white
-                || current.to_ascii_lowercase() == b'k'
+                || current.eq_ignore_ascii_case(&b'k')
             {
                 continue;
             }
@@ -21147,9 +21100,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairM
         Err(_) => return std::ptr::null_mut(),
     };
     let expected_len = 64 * RECOGNITION_CLASSES.len();
-    if board.as_bytes().len() != 64
-        || env.get_array_length(&costs).unwrap_or(-1) as usize != expected_len
-    {
+    if board.len() != 64 || env.get_array_length(&costs).unwrap_or(-1) as usize != expected_len {
         return std::ptr::null_mut();
     }
 
@@ -21320,8 +21271,7 @@ fn for_each_argb_row(
         || height == 0
         || width > 4096
         || height > 4096
-        || pixel_stride < 4
-        || pixel_stride > 64
+        || !(4..=64).contains(&pixel_stride)
         || row_stride < width * pixel_stride
         || row_stride > 262_144
         || (height - 1) * row_stride + (width - 1) * pixel_stride + 4 > bytes.len()
@@ -21733,7 +21683,7 @@ fn eval_board_box(
         .min(col_parity[0])
         .min(col_parity[1]);
     let edge_factor = (min_edge / 0.22).clamp(0.04, 1.0).powi(2);
-    let (yt, yb, xl, xr) = (by.max(0), (by + bs).min(sh), bx.max(0), (bx + bs).min(sw));
+    let (yt, yb, xl, xr) = (by, (by + bs).min(sh), bx, (bx + bs).min(sw));
     let (mut v_band, mut h_band) = (0.0f32, 0.0f32);
     for k in 1..=7 {
         let vx = ((bx as f32 + k as f32 * cell).round() as i32).clamp(1, sw as i32 - 2) as usize;
@@ -22000,7 +21950,7 @@ fn locate_board_rust(
                 let e =
                     eval_board_box(x, y, size, sw, sh, stride, &ri, &gi, &bi, &gxi, &gyi, false);
                 let weighted = e.score * (size as f32 / min_side as f32).powf(1.2);
-                if best.map_or(true, |b| weighted > b.weighted) {
+                if best.is_none_or(|b| weighted > b.weighted) {
                     best = Some(BoardCandidate {
                         weighted,
                         raw: e.raw,
@@ -22075,7 +22025,7 @@ fn locate_board_rust(
                 sub.x, sub.y, sub.size, sw, sh, stride, &ri, &gi, &bi, &gxi, &gyi, true,
             );
             let ws = e.score * (sub.size as f32 / min_side as f32).sqrt();
-            if best_fine.map_or(true, |b| ws > b.weighted) {
+            if best_fine.is_none_or(|b| ws > b.weighted) {
                 best_fine = Some(BoardCandidate {
                     weighted: ws,
                     raw: e.raw,
@@ -22149,7 +22099,7 @@ static TRACKED_BOARD_CALLS: AtomicU64 = AtomicU64::new(0);
 const FULL_BOARD_RELOCALIZE_INTERVAL: u64 = 120;
 
 fn should_force_full_localization(call: u64) -> bool {
-    call > 0 && call % FULL_BOARD_RELOCALIZE_INTERVAL == 0
+    call > 0 && call.is_multiple_of(FULL_BOARD_RELOCALIZE_INTERVAL)
 }
 
 /// Shared predictive locator used by both the live scan path and the standalone JNI locator.
@@ -22467,10 +22417,10 @@ fn verify_cached_region_rust(
 ) -> bool {
     if w < 160
         || h < 160
-        || w.checked_mul(h).map_or(true, |n| n > pixels.len())
+        || w.checked_mul(h).is_none_or(|n| n > pixels.len())
         || size < 120
-        || left.checked_add(size).map_or(true, |v| v > w)
-        || top.checked_add(size).map_or(true, |v| v > h)
+        || left.checked_add(size).is_none_or(|v| v > w)
+        || top.checked_add(size).is_none_or(|v| v > h)
     {
         return false;
     }
@@ -22673,7 +22623,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeVerifyC
         return JNI_FALSE;
     }
     let (x, y, s) = (left as usize, top as usize, size as usize);
-    if x.checked_add(s).map_or(true, |v| v > w) || y.checked_add(s).map_or(true, |v| v > h) {
+    if x.checked_add(s).is_none_or(|v| v > w) || y.checked_add(s).is_none_or(|v| v > h) {
         return JNI_FALSE;
     }
     let mut raw = vec![0i32; count];
@@ -22698,7 +22648,7 @@ fn apply_for_legal_check(
     let mut next = *board;
     let moving = next[from];
     let captured = next[to];
-    if moving.to_ascii_lowercase() == b'p' && to as i32 == ep_square && captured == b'.' {
+    if moving.eq_ignore_ascii_case(&b'p') && to as i32 == ep_square && captured == b'.' {
         let cap = if white { to as i32 - 8 } else { to as i32 + 8 };
         if (0..64).contains(&cap) {
             next[cap as usize] = b'.';
@@ -22741,7 +22691,7 @@ fn in_check_board(board: &[u8; 64], white: bool) -> bool {
     (attack_map(board, !white) & (1u64 << sq)) != 0
 }
 fn push_promotions(out: &mut Vec<(usize, usize, u8)>, from: usize, to: usize) {
-    for p in [b'q', b'r', b'b', b'n'] {
+    for p in *b"qrbn" {
         out.push((from, to, p));
     }
 }
@@ -22831,10 +22781,10 @@ fn legal_moves(
             }
             b'b' | b'r' | b'q' => {
                 let mut dirs = Vec::with_capacity(8);
-                if piece.to_ascii_lowercase() != b'r' {
+                if !piece.eq_ignore_ascii_case(&b'r') {
                     dirs.extend_from_slice(&DIAG);
                 }
-                if piece.to_ascii_lowercase() != b'b' {
+                if !piece.eq_ignore_ascii_case(&b'b') {
                     dirs.extend_from_slice(&ORTHO);
                 }
                 for (dr, df) in dirs {
@@ -22971,10 +22921,10 @@ fn center_modal_occluded_rust(
 ) -> bool {
     if w < 160
         || h < 160
-        || w.checked_mul(h).map_or(true, |n| n > pixels.len())
+        || w.checked_mul(h).is_none_or(|n| n > pixels.len())
         || size < 120
-        || left.checked_add(size).map_or(true, |v| v > w)
-        || top.checked_add(size).map_or(true, |v| v > h)
+        || left.checked_add(size).is_none_or(|v| v > w)
+        || top.checked_add(size).is_none_or(|v| v > h)
     {
         return false;
     }
@@ -23152,7 +23102,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeIsCente
         return JNI_FALSE;
     }
     let (x, y, s) = (left as usize, top as usize, size as usize);
-    if x.checked_add(s).map_or(true, |v| v > w) || y.checked_add(s).map_or(true, |v| v > h) {
+    if x.checked_add(s).is_none_or(|v| v > w) || y.checked_add(s).is_none_or(|v| v > h) {
         return JNI_FALSE;
     }
     let mut raw = vec![0i32; count];
@@ -23187,7 +23137,7 @@ fn apply_position_move(
         return None;
     }
     let captured = next[to];
-    let is_pawn = moving.to_ascii_lowercase() == b'p';
+    let is_pawn = moving.eq_ignore_ascii_case(&b'p');
     let is_ep = is_pawn && to as i32 == ep_square && captured == b'.';
     if is_ep {
         let cap = if white { to as i32 - 8 } else { to as i32 + 8 };
@@ -23298,7 +23248,7 @@ fn parse_fen_compatible_rust(fen: &str) -> Option<([u8; 64], bool, i32, i32, i32
             return None;
         }
     }
-    let white = parts.get(1).map_or(true, |v| *v != "b");
+    let white = parts.get(1).is_none_or(|v| *v != "b");
     let mut castle = 0;
     if let Some(rights) = parts.get(2) {
         for c in rights.chars() {
@@ -23583,7 +23533,7 @@ fn fallback_position_in_check(position: &crate::live::position::Position) -> boo
         .board
         .iter()
         .position(|piece| *piece == king)
-        .map_or(true, |square| {
+        .is_none_or(|square| {
             crate::attack_map(&position.board, !position.white_to_move) & (1u64 << square) != 0
         })
 }
@@ -23692,7 +23642,7 @@ fn fallback_negamax(
             .board
             .iter()
             .position(|p| *p == king)
-            .map_or(false, |sq| {
+            .is_some_and(|sq| {
                 crate::attack_map(&position.board, !position.white_to_move) & (1u64 << sq) != 0
             });
         return if checked { -95_000 - depth } else { 0 };
@@ -23957,9 +23907,10 @@ fn alien_guidance(position: &crate::live::position::Position) -> Option<(String,
             ));
         }
     }
-    let in_check = board.iter().position(|p| *p == b'K').map_or(true, |sq| {
-        crate::attack_map(board, false) & (1u64 << sq) != 0
-    });
+    let in_check = board
+        .iter()
+        .position(|p| *p == b'K')
+        .is_none_or(|sq| crate::attack_map(board, false) & (1u64 << sq) != 0);
     if in_check && (board[38] == b'N' || board[36] == b'N') {
         for pref in ["c1d2", "c2c3", "b1c3", "f1e2", "d1d2"] {
             if legal_set.contains(pref) {
@@ -24652,7 +24603,7 @@ pub extern "system" fn Java_com_duckchess_live_service_NativeLivePipeline_native
         Ok(v) => v.into(),
         Err(_) => return std::ptr::null_mut(),
     };
-    if status.len() > 64 || move_count < 0 || move_count > 128 {
+    if status.len() > 64 || !(0..=128).contains(&move_count) {
         return std::ptr::null_mut();
     }
     let (start, preserve) = move_quality_tracking_decision(
@@ -25310,7 +25261,7 @@ fn select_legal_visual_position(
                 ) {
                     let mut motion_bonus = 0.0f32;
                     for (from, to, _) in path.iter() {
-                        for hint in motion_hints.chunks_exact(3) {
+                        for hint in motion_hints.as_chunks::<3>().0 {
                             if hint[0] == *from as i32 && hint[1] == *to as i32 {
                                 motion_bonus = motion_bonus
                                     .max((hint[2].clamp(0, 1000) as f32 / 1000.0) * 0.08);
@@ -25321,7 +25272,7 @@ fn select_legal_visual_position(
                     score = (score - motion_bonus).max(0.0);
                     if best
                         .as_ref()
-                        .map_or(true, |(best_score, _)| score < *best_score)
+                        .is_none_or(|(best_score, _)| score < *best_score)
                     {
                         best = Some((score, next_board));
                     }
@@ -25375,7 +25326,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeSelectL
         return std::ptr::null_mut();
     }
     let hint_len = env.get_array_length(&motion_hints).unwrap_or(-1);
-    if hint_len < 0 || hint_len > 12 || hint_len % 3 != 0 {
+    if !(0..=12).contains(&hint_len) || hint_len % 3 != 0 {
         return std::ptr::null_mut();
     }
     let mut costs = vec![f32::MAX; 64 * 13];
@@ -25628,7 +25579,7 @@ fn vision_extract_color_features(
                     for sx in 3..VISION_SIG - 3 {
                         let sdx = sx as f32 - sig_center;
                         let sr2 = sdx * sdx + sdy * sdy;
-                        if sr2 >= 48.0 && sr2 <= 185.0 {
+                        if (48.0..=185.0).contains(&sr2) {
                             re += sig[VISION_SIG_AREA + sy * VISION_SIG + sx];
                             rc += 1;
                         }
@@ -25994,7 +25945,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeClassif
         return std::ptr::null_mut();
     }
     let n = env.get_array_length(&occupied).unwrap_or(-1);
-    if n < 2 || n > 64 {
+    if !(2..=64).contains(&n) {
         return std::ptr::null_mut();
     }
     let mut labs = vec![0.0f32; 192];
@@ -26724,10 +26675,14 @@ fn classify_piece_signatures_rust(
             (occ_bb & bit) == 0
         };
         let mut label = b'.';
-        let confidence: f32;
+
         let mut distances = [f32::MAX; 13];
-        if empty_gate {
-            confidence = if mask_allowed { 0.94 } else { 0.8 };
+        let confidence: f32 = if empty_gate {
+            if mask_allowed {
+                0.94
+            } else {
+                0.8
+            }
         } else {
             if restrict_to_army {
                 if (white_bb & bit) != 0 && !white.is_empty() {
@@ -26745,8 +26700,7 @@ fn classify_piece_signatures_rust(
             let mask36 = if mask_allowed
                 && use_mask
                 && !mask.is_empty()
-                && mask_frac >= 0.08
-                && mask_frac <= 0.88
+                && (0.08..=0.88).contains(&mask_frac)
             {
                 Some(build_mask36_rust(mask, vis))
             } else {
@@ -26787,14 +26741,14 @@ fn classify_piece_signatures_rust(
                 1.0
             };
             let absolute = 1.0 / (1.0 + best_dist * 12.0);
-            confidence = if mask_allowed {
+            if mask_allowed {
                 (0.7 * margin + 0.3 * absolute).clamp(0.0, 1.0)
             } else if second_dist < f32::MAX && margin < AMBIGUOUS_MARGIN {
                 (1.0 / (1.0 + best_dist * 10.0)).clamp(0.0, AMBIGUOUS_CONFIDENCE)
             } else {
                 (1.0 / (1.0 + best_dist * 10.0)).clamp(0.0, 1.0)
-            };
-        }
+            }
+        };
         result[1 + vis] = label as f32;
         result[1 + 64 + vis] = confidence;
         let offset = 1 + 64 + 64 + vis * 13;
@@ -27866,7 +27820,7 @@ mod tests {
         counts[0] = 1;
         counts[1] = 1;
         counts[7] = 1;
-        let proto_a = 1 * 8 * 2592;
+        let proto_a = 8 * 2592;
         let proto_b = 7 * 8 * 2592;
         for i in 0..2592 {
             protos[proto_a + i] = if i < 1296 { 0.15 } else { 0.8 };
@@ -27886,7 +27840,7 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(result[1], b'P' as u8 as f32);
+        assert_eq!(result[1], b'P' as f32);
         assert_eq!(result.len(), 1 + 64 + 64 + 64 * 13 + 1);
     }
 
@@ -27923,7 +27877,7 @@ mod tests {
         let confidence = result[1 + 64];
         let piece_distance = result[1 + 64 + 64 + 1];
         let enemy_distance = result[1 + 64 + 64 + 7];
-        assert!(confidence.is_finite() && confidence >= 0.0 && confidence <= 1.0);
+        assert!(confidence.is_finite() && (0.0..=1.0).contains(&confidence));
         assert!(piece_distance.abs() < 1e-7);
         assert!(enemy_distance > piece_distance);
     }
@@ -27952,7 +27906,7 @@ mod tests {
         )
         .unwrap();
         for vis in 0..64 {
-            assert_eq!(result[1 + vis], b'.' as u8 as f32);
+            assert_eq!(result[1 + vis], b'.' as f32);
             assert!((result[1 + 64 + vis] - 0.8).abs() < 1e-6);
         }
     }
@@ -28058,7 +28012,7 @@ fn overlay_arrow_coordinates(moves: &[i32], black_orientation: bool) -> Option<V
         return None;
     }
     let mut output = Vec::with_capacity((moves.len() / 2) * 4);
-    for pair in moves.chunks_exact(2) {
+    for pair in moves.as_chunks::<2>().0 {
         if !(0..64).contains(&pair[0]) || !(0..64).contains(&pair[1]) || pair[0] == pair[1] {
             return None;
         }
@@ -28077,7 +28031,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeOverlay
     black_orientation: jboolean,
 ) -> jfloatArray {
     let len = env.get_array_length(&moves).unwrap_or(-1);
-    if len < 0 || len > 96 || len % 2 != 0 {
+    if !(0..=96).contains(&len) || len % 2 != 0 {
         return std::ptr::null_mut();
     }
     let mut values = vec![0i32; len as usize];
@@ -28339,7 +28293,7 @@ fn build_overlay_arrow_mask_rust(
             continue;
         }
         let shift = if dup > 0 {
-            (if dup % 2 == 1 { 1.0 } else { -1.0 }) * (((dup + 1) / 2) as f32) * cell * 0.055
+            (if dup % 2 == 1 { 1.0 } else { -1.0 }) * (dup.div_ceil(2) as f32) * cell * 0.055
         } else {
             0.0
         };
@@ -29227,7 +29181,7 @@ mod complete_piece_cost_tests {
             }
         }
         let mut initial = vec![f32::MAX; 64 * 13];
-        initial[0 * 13 + 1] = 0.123;
+        initial[1] = 0.123;
         let result = complete_piece_class_distances_rust(
             &signatures,
             &codes,
@@ -29255,7 +29209,7 @@ mod complete_piece_cost_tests {
             codes[index] = *piece as i32;
         }
         counts[1] = 1;
-        let pbase = 1 * 8 * 2592;
+        let pbase = 8 * 2592;
         prototypes[pbase..pbase + 2592].fill(0.25);
         // Chess square a2 (index 8) is visual index 48 in White orientation,
         // and visual index 15 in Black orientation.
@@ -29779,7 +29733,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeRepairL
         Ok(value) => value.into(),
         Err(_) => return std::ptr::null_mut(),
     };
-    if board_string.as_bytes().len() != 64
+    if board_string.len() != 64
         || env.get_array_length(&costs).unwrap_or(-1) != 64 * 13
         || env.get_array_length(&fill_labs).unwrap_or(-1) != 192
     {
@@ -29901,7 +29855,7 @@ fn score_theme_profile_rust(signatures: &[f32], prototypes: &[f32]) -> Option<f3
     if signatures.len() != 64 * SIG_LEN
         || prototypes.is_empty()
         || prototypes.len() > 13 * 8 * SIG_LEN
-        || prototypes.len() % SIG_LEN != 0
+        || !prototypes.len().is_multiple_of(SIG_LEN)
     {
         return None;
     }
@@ -30297,9 +30251,9 @@ mod orientation_evidence_tests {
         for visual in 0..64 {
             let row = visual / 8;
             let occupied = if white_bottom {
-                row < 2 || row >= 6
+                !(2..6).contains(&row)
             } else {
-                row < 2 || row >= 6
+                !(2..6).contains(&row)
             };
             if occupied {
                 occupancy[visual] = 0.92;
@@ -30621,10 +30575,10 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativePositio
     let ended = moves.is_empty();
     let mut capture = false;
     let mut gives_check = false;
-    if from >= 0 && from < 64 && to >= 0 && to < 64 && from != to {
+    if (0..64).contains(&from) && (0..64).contains(&to) && from != to {
         let source = bytes[from as usize];
         capture =
-            bytes[to as usize] != b'.' || (source.to_ascii_lowercase() == b'p' && to == ep_square);
+            bytes[to as usize] != b'.' || (source.eq_ignore_ascii_case(&b'p') && to == ep_square);
         if let Some((next, next_white, _, _, _, _)) = apply_position_move(
             &raw,
             side,
