@@ -178,28 +178,65 @@ def stockfish19LiteFiles = [
     "stockfish-19-asm.js": "https://github.com/nmrugg/stockfish.js/releases/download/v19.0.2/stockfish-19-asm.js",
     "COPYING-stockfish.js.txt": "https://raw.githubusercontent.com/nmrugg/stockfish.js/v19.0.2/Copying.txt"
 ]
+def stockfish19LiteSha256 = [
+    "stockfish-19-lite-single.js": "2ecba87750dc4dbd47085c1975610980f0cedba87ebab2e47a91f43ba5c3404c",
+    "stockfish-19-lite-single.wasm": "ee4f115bdb2d32cadf96cada104a05b5ec257d7ad6f57582190b49bc71f096de",
+    "stockfish-19-asm.js": "a8ba9b24a00ec18e4b344cb9764da426869b000d995a51a7b6ae15a12b3badb5",
+    "COPYING-stockfish.js.txt": "0b383d5a63da644f628d99c33976ea6487ed89aaa59f0b3257992deac1171e6b"
+]
+def stockfish19LiteSizes = [
+    "stockfish-19-lite-single.js": 28360L,
+    "stockfish-19-lite-single.wasm": 1845971L,
+    "stockfish-19-asm.js": 3155722L,
+    "COPYING-stockfish.js.txt": 35821L
+]
 tasks.register("downloadStockfish19Lite") {
     outputs.files(stockfish19LiteFiles.keySet().collect { new File(stockfish19Dir, it) })
+    outputs.upToDateWhen { false }
     doLast {
+        def sha256 = { File input ->
+            def digest = java.security.MessageDigest.getInstance("SHA-256")
+            input.withInputStream { stream ->
+                byte[] buffer = new byte[1024 * 1024]
+                int count
+                while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+            }
+            digest.digest().collect { String.format("%02x", it & 0xff) }.join()
+        }
         stockfish19Dir.mkdirs()
         stockfish19LiteFiles.each { name, url ->
             def target = new File(stockfish19Dir, name)
-            if (!target.exists() || target.length() == 0L) {
-                logger.lifecycle("Downloading Stockfish.js 19.0.2: ${name}")
+            def expectedHash = stockfish19LiteSha256[name]
+            def expectedSize = stockfish19LiteSizes[name]
+            if (!target.isFile() || target.length() != expectedSize || sha256(target) != expectedHash) {
+                def partial = new File(stockfish19Dir, name + ".part")
+                partial.delete()
+                logger.lifecycle("Downloading verified Stockfish.js 19.0.2 asset: ${name}")
                 def connection = new URL(url).openConnection()
                 connection.connectTimeout = 20000
                 connection.readTimeout = 120000
                 connection.setRequestProperty("User-Agent", "duckchess-android-build")
-                connection.getInputStream().withCloseable { input ->
-                    target.withOutputStream { output -> input.transferTo(output) }
+                try {
+                    connection.getInputStream().withCloseable { input ->
+                        partial.withOutputStream { output -> input.transferTo(output) }
+                    }
+                } finally {
+                    if (connection instanceof HttpURLConnection) connection.disconnect()
+                }
+                if (partial.length() != expectedSize || sha256(partial) != expectedHash) {
+                    partial.delete()
+                    throw new GradleException("Stockfish.js 19.0.2 ${name} failed pinned size/SHA-256 validation")
+                }
+                target.delete()
+                if (!partial.renameTo(target)) {
+                    partial.delete()
+                    throw new GradleException("Could not finalize verified Stockfish.js 19.0.2 asset ${name}")
                 }
             }
         }
-        if (new File(stockfish19Dir, "stockfish-19-lite-single.wasm").length() != 1845971L) {
-            throw new GradleException("Stockfish 19 Lite WASM download failed size validation")
-        }
     }
 }
+
 tasks.register("buildRustCore", Exec) {
     // cargo-ndk runs cargo metadata from its working directory; use the Rust crate root.
     workingDir rootProject.file("rust/chess-core")

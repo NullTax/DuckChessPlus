@@ -780,6 +780,29 @@ mod native_stockfish {
         })?;
         Ok(generation)
     }
+    fn builtin_ultra_nnue_catalog() -> serde_json::Value {
+        serde_json::json!([
+            {
+                "target": "ultra_full",
+                "engine": "Stockfish 19 Full",
+                "engine_asset": "stockfish-19-single.wasm",
+                "network_file": "nn-1a298aa575a0.nnue",
+                "sha256": "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2",
+                "embedded_in_engine": true,
+                "activation": "engine_default"
+            },
+            {
+                "target": "ultra_lite",
+                "engine": "Stockfish.js 19.0.2 Lite",
+                "engine_asset": "stockfish-19-lite-single.wasm",
+                "network_file": "nn-61e7af4bb97d.nnue",
+                "sha256": "61e7af4bb97d51eeeb25d322916f86513b5cd3a827ce189c98c6e31946f99e5b",
+                "embedded_in_engine": true,
+                "activation": "engine_default"
+            }
+        ])
+    }
+
     fn poll_ultra_nnue_audit(target: &str) -> Option<String> {
         if !matches!(target, "ultra_full" | "ultra_lite") {
             return None;
@@ -793,6 +816,7 @@ mod native_stockfish {
         networks.sort_by(|left, right| left.path.cmp(&right.path));
         Some(serde_json::json!({
             "target": target,
+            "built_in_networks": builtin_ultra_nnue_catalog(),
             "networks": networks.iter().map(|record| serde_json::json!({
                 "generation": record.generation, "path": record.path, "status": record.status,
                 "detail": record.detail, "file_bytes": record.bytes, "format_version": record.version,
@@ -856,6 +880,7 @@ mod native_stockfish {
         }
         Ok(
             serde_json::json!({"target":target,"directory":root.to_string_lossy(),
+            "built_in_networks":builtin_ultra_nnue_catalog(),
             "queued":queued.len(),"candidates":queued,"rejected":rejected,
             "active_search_modified":false})
             .to_string(),
@@ -2937,9 +2962,9 @@ mod native_stockfish {
     #[cfg(test)]
     mod engine_integrity_tests {
         use super::{
-            classify_nnue_header, discover_syzygy_tables, nnue_runtime_line_matches,
-            poll_ultra_nnue_audit, queue_ultra_nnue_audit, read_signed_leb128_block,
-            scan_ultra_nnue_bank, validate_nnue_schema_preamble,
+            builtin_ultra_nnue_catalog, classify_nnue_header, discover_syzygy_tables,
+            nnue_runtime_line_matches, poll_ultra_nnue_audit, queue_ultra_nnue_audit,
+            read_signed_leb128_block, scan_ultra_nnue_bank, validate_nnue_schema_preamble,
         };
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -3141,6 +3166,22 @@ mod native_stockfish {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn built_in_ultra_network_catalog_keeps_full_and_lite_models_distinct() {
+            let catalog = builtin_ultra_nnue_catalog();
+            let networks = catalog.as_array().unwrap();
+            assert_eq!(networks.len(), 2);
+            assert_eq!(networks[0]["target"], "ultra_full");
+            assert_eq!(networks[0]["network_file"], "nn-1a298aa575a0.nnue");
+            assert_eq!(networks[0]["embedded_in_engine"], true);
+            assert_eq!(networks[1]["target"], "ultra_lite");
+            assert_eq!(networks[1]["network_file"], "nn-61e7af4bb97d.nnue");
+            assert_eq!(networks[1]["embedded_in_engine"], true);
+            assert_ne!(networks[0]["sha256"], networks[1]["sha256"]);
+            assert_eq!(networks[0]["sha256"].as_str().unwrap().len(), 64);
+            assert_eq!(networks[1]["sha256"].as_str().unwrap().len(), 64);
         }
 
         #[test]

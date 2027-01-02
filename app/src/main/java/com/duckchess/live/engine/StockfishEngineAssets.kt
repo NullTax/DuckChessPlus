@@ -10,6 +10,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 /**
@@ -22,6 +23,8 @@ object StockfishEngineAssets {
     private const val FULL_JS = "stockfish-19-single.js"
     private const val FULL_WASM = "stockfish-19-single.wasm"
     private const val FULL_WASM_BYTES = 99_169_054L
+    private const val FULL_JS_SHA256 = "e0e7d840d43fdd3070ff90390573dc75f89ff36798ac94b9daf1e5a83343fd08"
+    private const val FULL_WASM_SHA256 = "991bede2f253ebb08ff01fcc48270f4b9c8e66b12d5bd5f8d6f52eb3e3b3a740"
     private const val NATIVE_FILE = "libstockfish.so"
     private const val NATIVE_APK_ENTRY = "lib/arm64-v8a/libstockfish.so"
     private const val MIN_NATIVE_BYTES = 10_000_000L
@@ -33,8 +36,28 @@ object StockfishEngineAssets {
 
     fun isFullInstalled(context: Context): Boolean {
         val dir = engineDirectory(context)
-        return File(dir, FULL_JS).length() > 20_000L &&
+        return File(dir, FULL_JS).length() == 28_260L &&
             File(dir, FULL_WASM).length() == FULL_WASM_BYTES
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val hex = "0123456789abcdef"
+        return buildString(64) {
+            digest.digest().forEach { byte ->
+                val value = byte.toInt() and 0xff
+                append(hex[value ushr 4])
+                append(hex[value and 0x0f])
+            }
+        }
     }
 
     /**
@@ -139,8 +162,10 @@ object StockfishEngineAssets {
                 download("$RELEASE/$FULL_WASM", File(dir, "$FULL_WASM.part"), FULL_WASM_BYTES, onProgress)
                 val jsPart = File(dir, "$FULL_JS.part")
                 val wasmPart = File(dir, "$FULL_WASM.part")
-                check(jsPart.length() > 20_000L)
+                check(jsPart.length() == 28_260L)
                 check(wasmPart.length() == FULL_WASM_BYTES)
+                check(sha256(jsPart) == FULL_JS_SHA256)
+                check(sha256(wasmPart) == FULL_WASM_SHA256)
                 File(dir, FULL_JS).delete()
                 File(dir, FULL_WASM).delete()
                 check(jsPart.renameTo(File(dir, FULL_JS)))
