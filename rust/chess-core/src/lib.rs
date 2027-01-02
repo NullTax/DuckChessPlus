@@ -843,8 +843,34 @@ mod native_stockfish {
         if !root.is_dir() {
             return Err("NNUE bank path is not a directory".to_owned());
         }
+        let manifest_path = root.join("duckchess-built-in-networks.json");
+        let manifest_payload = serde_json::json!({
+            "schema_version": 1,
+            "networks": builtin_ultra_nnue_catalog()
+        })
+        .to_string();
+        let manifest_written = if manifest_path.exists() {
+            false
+        } else {
+            let temporary_manifest =
+                root.join(format!(".duckchess-built-in-networks-{target}.tmp"));
+            match fs::write(&temporary_manifest, manifest_payload)
+                .and_then(|_| fs::rename(&temporary_manifest, &manifest_path))
+            {
+                Ok(()) => true,
+                Err(error) => {
+                    let _ = fs::remove_file(&temporary_manifest);
+                    return Err(format!("Cannot write built-in NNUE manifest: {error}"));
+                }
+            }
+        };
         let mut candidates = Vec::new();
+        let mut scanned_entries = 0usize;
         for entry in fs::read_dir(&root).map_err(|e| format!("Cannot enumerate NNUE bank: {e}"))? {
+            if scanned_entries >= 4096 {
+                break;
+            }
+            scanned_entries += 1;
             let entry = entry.map_err(|e| format!("Cannot read NNUE bank entry: {e}"))?;
             let path = entry.path();
             let metadata = entry
@@ -863,11 +889,10 @@ mod native_stockfish {
             if canonical.starts_with(&root) {
                 candidates.push(canonical.to_string_lossy().into_owned());
             }
-            if candidates.len() >= 32 {
-                break;
-            }
         }
         candidates.sort();
+        let candidates_truncated = candidates.len() > 32;
+        candidates.truncate(32);
         let mut queued = Vec::new();
         let mut rejected = Vec::new();
         for path in candidates {
@@ -881,6 +906,10 @@ mod native_stockfish {
         Ok(
             serde_json::json!({"target":target,"directory":root.to_string_lossy(),
             "built_in_networks":builtin_ultra_nnue_catalog(),
+            "built_in_manifest_path":manifest_path.to_string_lossy(),
+            "built_in_manifest_written":manifest_written,
+            "scanned_entries":scanned_entries,
+            "candidates_truncated":candidates_truncated,
             "queued":queued.len(),"candidates":queued,"rejected":rejected,
             "active_search_modified":false})
             .to_string(),
@@ -3196,6 +3225,11 @@ mod native_stockfish {
             let value: serde_json::Value = serde_json::from_str(&result).unwrap();
             assert_eq!(value["queued"].as_u64(), Some(2));
             assert_eq!(value["active_search_modified"], false);
+            assert_eq!(value["built_in_manifest_written"], true);
+            let manifest_path = root.join("duckchess-built-in-networks.json");
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+            assert_eq!(manifest["networks"].as_array().unwrap().len(), 2);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             loop {
                 let payload = poll_ultra_nnue_audit("ultra_lite").unwrap();
@@ -3212,6 +3246,28 @@ mod native_stockfish {
                 );
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn ultra_nnue_bank_scan_sorts_before_applying_the_candidate_limit() {
+            let root = temporary_directory("nnue-bank-limit");
+            for index in (0..40).rev() {
+                fs::write(root.join(format!("network-{index:02}.nnue")), b"candidate").unwrap();
+            }
+            let result = scan_ultra_nnue_bank("ultra_full", root.to_str().unwrap()).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+            assert_eq!(value["queued"].as_u64(), Some(32));
+            assert_eq!(value["candidates_truncated"], true);
+            let paths = value["candidates"].as_array().unwrap();
+            assert!(paths[0]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("network-00.nnue"));
+            assert!(paths[31]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("network-31.nnue"));
             fs::remove_dir_all(root).unwrap();
         }
 
