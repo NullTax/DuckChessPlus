@@ -108,6 +108,15 @@ object ChessPlusStorage {
                 requireWritableDirectory(File(root, "Games"))
                 // Both Ultra backends share one bank; Rust inspects every candidate off the live path.
                 val nnueDirectory = requireWritableDirectory(File(root, "NNUE"))
+                try {
+                    val installedNetworks = com.duckchess.live.engine.StockfishEngineAssets
+                        .installBuiltinNnueAssets(app, nnueDirectory)
+                    if (installedNetworks.isNotEmpty()) {
+                        Log.i(TAG, "Installed verified built-in NNUE files: ${installedNetworks.joinToString()}")
+                    }
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not install one or more built-in NNUE files.", error)
+                }
                 val shouldScanNnue = synchronized(this) {
                     if (nnueStartupScanAttempted) false else {
                         nnueStartupScanAttempted = true

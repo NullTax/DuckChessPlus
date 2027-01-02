@@ -60,6 +60,42 @@ object StockfishEngineAssets {
         }
     }
 
+    /** Installs the pinned Stockfish 19 Full and Lite weights into Chess+/NNUE. */
+    fun installBuiltinNnueAssets(context: Context, directory: File): List<String> {
+        check(directory.isDirectory || directory.mkdirs()) { "NNUE directory is unavailable" }
+        val networks = listOf(
+            Triple("builtin-stockfish19-full-1a298aa575a0.nnue", 98_511_183L,
+                "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2"),
+            Triple("builtin-stockfish19-lite-61e7af4bb97d.nnue", 1_166_381L,
+                "61e7af4bb97d51eeeb25d322916f86513b5cd3a827ce189c98c6e31946f99e5b")
+        )
+        val installed = ArrayList<String>(networks.size)
+        networks.forEach { (name, expectedBytes, expectedHash) ->
+            val target = File(directory, name)
+            if (target.isFile && target.length() == expectedBytes && sha256(target) == expectedHash) return@forEach
+            val part = File(directory, "$name.part")
+            if (part.exists()) check(part.delete()) { "Could not clear stale NNUE temporary file" }
+            try {
+                context.applicationContext.assets.open("NNUE/$name").use { input ->
+                    FileOutputStream(part).use { output -> input.copyTo(output, 1024 * 1024); output.fd.sync() }
+                }
+                check(part.length() == expectedBytes && sha256(part) == expectedHash) {
+                    "Bundled Stockfish 19 NNUE failed size/SHA-256 verification: $name"
+                }
+                if (target.exists()) {
+                    val backup = File(directory, "$name.invalid-${System.currentTimeMillis()}")
+                    check(target.renameTo(backup)) { "Could not preserve existing NNUE file: $name" }
+                }
+                check(part.renameTo(target)) { "Could not install verified NNUE file: $name" }
+                installed.add(name)
+            } catch (error: Exception) {
+                part.delete()
+                throw error
+            }
+        }
+        return installed
+    }
+
     /**
      * Checks the real packaged ARM64 executable, not just the device ABI.
      * This keeps the Engine panel from claiming Full is built in when the APK

@@ -281,7 +281,43 @@ android.testOptions.unitTests.all { testTask ->
     }
 }
 
+def stockfish19NnueDir = file("src/main/assets/NNUE")
+def stockfish19NnueFiles = [
+    "builtin-stockfish19-full-1a298aa575a0.nnue": ["https://tests.stockfishchess.org/api/nn/nn-1a298aa575a0.nnue", 98511183L, "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2"],
+    "builtin-stockfish19-lite-61e7af4bb97d.nnue": ["https://tests.stockfishchess.org/api/nn/nn-61e7af4bb97d.nnue", 1166381L, "61e7af4bb97d51eeeb25d322916f86513b5cd3a827ce189c98c6e31946f99e5b"]
+]
+tasks.register("downloadStockfish19Nnue") {
+    outputs.files(stockfish19NnueFiles.keySet().collect { new File(stockfish19NnueDir, it) })
+    outputs.upToDateWhen { false }
+    doLast {
+        def sha256 = { File file ->
+            def digest = java.security.MessageDigest.getInstance("SHA-256")
+            file.withInputStream { input ->
+                byte[] buffer = new byte[1024 * 1024]; int count
+                while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count)
+            }
+            digest.digest().collect { String.format("%02x", it & 0xff) }.join()
+        }
+        stockfish19NnueDir.mkdirs()
+        stockfish19NnueFiles.each { name, spec ->
+            def target = new File(stockfish19NnueDir, name)
+            if (!target.isFile() || target.length() != spec[1] || sha256(target) != spec[2]) {
+                def part = new File(stockfish19NnueDir, name + ".part"); part.delete()
+                def connection = new URL(spec[0]).openConnection()
+                connection.connectTimeout = 20000; connection.readTimeout = 180000
+                connection.setRequestProperty("User-Agent", "duckchess-android-build")
+                try { connection.getInputStream().withCloseable { input -> part.withOutputStream { output -> input.transferTo(output) } } }
+                finally { if (connection instanceof HttpURLConnection) connection.disconnect() }
+                if (part.length() != spec[1] || sha256(part) != spec[2]) { part.delete(); throw new GradleException("Stockfish 19 NNUE size/SHA-256 mismatch: ${name}") }
+                target.delete()
+                if (!part.renameTo(target)) { part.delete(); throw new GradleException("Could not finalize Stockfish 19 NNUE: ${name}") }
+            }
+        }
+    }
+}
+
 tasks.named("preBuild").configure {
+    dependsOn("downloadStockfish19Nnue")
     dependsOn("downloadStockfish19Lite")
     dependsOn("downloadStockfish19Native")
     dependsOn("buildRustCore")

@@ -311,6 +311,8 @@ mod native_stockfish {
     const SF19_NNUE_VERSION: u32 = 0x6A44_8AFA;
     const SF19_NNUE_ARCH_HASH: u32 = 0xA85B_2205;
     const SF19_NNUE_PAYLOAD_BYTES: u64 = 98_511_087;
+    const SF19_LITE_NNUE_ARCH_HASH: u32 = 0x0C10_35AE;
+    const SF19_LITE_NNUE_PAYLOAD_BYTES: u64 = 1_166_285;
     const MAX_NNUE_BYTES: u64 = 256 * 1024 * 1024;
     const SF19_FEATURE_HASH: u32 = 0xCB68_5313;
     const SF17_FEATURE_HASH: u32 = 0x8F23_44B8;
@@ -325,17 +327,28 @@ mod native_stockfish {
         architecture_hash: u32,
         expected_payload_bytes: u64,
         stockfish19_compatible: bool,
+        target: &'static str,
         description: &'static str,
     }
 
-    const NNUE_SCHEMAS: [NnueSchema; 3] = [
+    const NNUE_SCHEMAS: [NnueSchema; 4] = [
         NnueSchema {
             id: "stockfish19_legacy",
             version: SF19_NNUE_VERSION,
             architecture_hash: SF19_NNUE_ARCH_HASH,
             expected_payload_bytes: SF19_NNUE_PAYLOAD_BYTES,
             stockfish19_compatible: true,
-            description: "Stockfish 19 HalfKAv2_hm legacy architecture",
+            target: "ultra_full",
+            description: "Stockfish 19 HalfKAv2_hm full architecture",
+        },
+        NnueSchema {
+            id: "stockfish19_lite_smallnet",
+            version: SF19_NNUE_VERSION,
+            architecture_hash: SF19_LITE_NNUE_ARCH_HASH,
+            expected_payload_bytes: SF19_LITE_NNUE_PAYLOAD_BYTES,
+            stockfish19_compatible: true,
+            target: "ultra_lite",
+            description: "Stockfish 19 Lite compact HalfKAv2_hm architecture",
         },
         NnueSchema {
             id: "stockfish_2025_fullthreats_halfka_big",
@@ -343,6 +356,7 @@ mod native_stockfish {
             architecture_hash: 0xEC10_2EF2,
             expected_payload_bytes: 108_919_498,
             stockfish19_compatible: false,
+            target: "rust_direct",
             description: "Stockfish 2025 FullThreats / HalfKAv2_hm big-network architecture",
         },
         NnueSchema {
@@ -351,6 +365,7 @@ mod native_stockfish {
             architecture_hash: 0x9A4F_CB66,
             expected_payload_bytes: 138_360_432,
             stockfish19_compatible: false,
+            target: "rust_direct",
             description: "Current Stockfish K32H3 / FullThreats / PP_3Wide architecture",
         },
     ];
@@ -371,6 +386,7 @@ mod native_stockfish {
     }
     struct UltraNnueJob {
         generation: u64,
+        target: String,
         record_key: String,
         path: String,
     }
@@ -404,6 +420,14 @@ mod native_stockfish {
         };
         (false, detail, "unknown".to_owned(), None)
     }
+
+    fn nnue_schema_target(schema_id: &str) -> Option<&'static str> {
+        NNUE_SCHEMAS
+            .iter()
+            .find(|schema| schema.id == schema_id)
+            .map(|schema| schema.target)
+    }
+
     fn read_signed_leb128_block(
         reader: &mut impl std::io::Read,
         count: usize,
@@ -492,6 +516,7 @@ mod native_stockfish {
         };
         let expected_feature_hash = match schema_id {
             "stockfish19_legacy" => SF19_FEATURE_HASH,
+            "stockfish19_lite_smallnet" => SF17_FEATURE_HASH,
             "stockfish_2025_fullthreats_halfka_big" => SF17_FEATURE_HASH,
             "stockfish_current_k32h3" => {
                 let magic = read_u32(&mut file, "layer-stack table hash")?;
@@ -674,11 +699,24 @@ mod native_stockfish {
                                         r.arch_hash = arch;
                                         r.description = desc;
                                         r.sha256 = sha;
-                                        r.format_compatible = compatible;
                                         r.schema_id = schema_id.clone();
-                                        r.detail = detail;
-                                        r.status = if compatible {
+                                        let target_matches = nnue_schema_target(&schema_id)
+                                            .is_some_and(|expected| expected == job.target);
+                                        r.format_compatible = compatible && target_matches;
+                                        r.detail = if compatible && !target_matches {
+                                            format!(
+                                                "{detail}; network belongs to {} rather than {}",
+                                                nnue_schema_target(&schema_id)
+                                                    .unwrap_or("an unsupported engine"),
+                                                job.target
+                                            )
+                                        } else {
+                                            detail
+                                        };
+                                        r.status = if compatible && target_matches {
                                             "stockfish19_format_compatible"
+                                        } else if compatible {
+                                            "wrong_engine_target"
                                         } else if schema_id != "unknown" {
                                             "known_incompatible_architecture"
                                         } else {
@@ -763,6 +801,7 @@ mod native_stockfish {
             .ok_or_else(|| "Ultra NNUE audit worker unavailable".to_owned())?;
         tx.try_send(UltraNnueJob {
             generation,
+            target: target.to_owned(),
             record_key: record_key.clone(),
             path: canonical_path,
         })
@@ -786,19 +825,25 @@ mod native_stockfish {
                 "target": "ultra_full",
                 "engine": "Stockfish 19 Full",
                 "engine_asset": "stockfish-19-single.wasm",
-                "network_file": "nn-1a298aa575a0.nnue",
+                "network_file": "builtin-stockfish19-full-1a298aa575a0.nnue",
+                "source_network": "nn-1a298aa575a0.nnue",
+                "file_bytes": 98511183,
+                "bank_asset": "NNUE/builtin-stockfish19-full-1a298aa575a0.nnue",
                 "sha256": "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2",
                 "embedded_in_engine": true,
-                "activation": "engine_default"
+                "activation": "stockfish19_full_eval_file"
             },
             {
                 "target": "ultra_lite",
                 "engine": "Stockfish.js 19.0.2 Lite",
                 "engine_asset": "stockfish-19-lite-single.wasm",
-                "network_file": "nn-61e7af4bb97d.nnue",
+                "network_file": "builtin-stockfish19-lite-61e7af4bb97d.nnue",
+                "source_network": "nn-61e7af4bb97d.nnue",
+                "file_bytes": 1166381,
+                "bank_asset": "NNUE/builtin-stockfish19-lite-61e7af4bb97d.nnue",
                 "sha256": "61e7af4bb97d51eeeb25d322916f86513b5cd3a827ce189c98c6e31946f99e5b",
                 "embedded_in_engine": true,
-                "activation": "engine_default"
+                "activation": "stockfish19_lite_eval_file"
             }
         ])
     }
@@ -2992,8 +3037,10 @@ mod native_stockfish {
     mod engine_integrity_tests {
         use super::{
             builtin_ultra_nnue_catalog, classify_nnue_header, discover_syzygy_tables,
-            nnue_runtime_line_matches, poll_ultra_nnue_audit, queue_ultra_nnue_audit,
-            read_signed_leb128_block, scan_ultra_nnue_bank, validate_nnue_schema_preamble,
+            nnue_runtime_line_matches, nnue_schema_target, poll_ultra_nnue_audit,
+            queue_ultra_nnue_audit, read_signed_leb128_block, scan_ultra_nnue_bank,
+            validate_nnue_schema_preamble, SF17_FEATURE_HASH, SF19_LITE_NNUE_ARCH_HASH,
+            SF19_LITE_NNUE_PAYLOAD_BYTES, SF19_NNUE_VERSION,
         };
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -3134,6 +3181,25 @@ mod native_stockfish {
         }
 
         #[test]
+        fn nnue_parser_accepts_stockfish19_lite_smallnet_and_reports_its_target() {
+            let root = temporary_directory("nnue-lite-valid-shape");
+            let path = root.join("lite.nnue");
+            let mut bytes = Vec::with_capacity(1_166_381);
+            bytes.extend_from_slice(&SF19_NNUE_VERSION.to_le_bytes());
+            bytes.extend_from_slice(&SF19_LITE_NNUE_ARCH_HASH.to_le_bytes());
+            bytes.extend_from_slice(&84u32.to_le_bytes());
+            bytes.extend(std::iter::repeat_n(b'L', 84));
+            bytes.extend_from_slice(&SF17_FEATURE_HASH.to_le_bytes());
+            bytes.resize(1_166_381, 0);
+            fs::write(&path, bytes).unwrap();
+            let inspected = super::inspect_nnue_file(path.to_str().unwrap()).unwrap();
+            assert!(inspected.5);
+            assert_eq!(inspected.7, "stockfish19_lite_smallnet");
+            assert_eq!(nnue_schema_target(&inspected.7), Some("ultra_lite"));
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
         fn nnue_parser_accepts_stockfish19_header_and_exact_tensor_payload_size() {
             let root = temporary_directory("nnue-valid-shape");
             let path = root.join("candidate.nnue");
@@ -3203,12 +3269,25 @@ mod native_stockfish {
             let networks = catalog.as_array().unwrap();
             assert_eq!(networks.len(), 2);
             assert_eq!(networks[0]["target"], "ultra_full");
-            assert_eq!(networks[0]["network_file"], "nn-1a298aa575a0.nnue");
+            assert_eq!(
+                networks[0]["network_file"],
+                "builtin-stockfish19-full-1a298aa575a0.nnue"
+            );
             assert_eq!(networks[0]["embedded_in_engine"], true);
             assert_eq!(networks[1]["target"], "ultra_lite");
-            assert_eq!(networks[1]["network_file"], "nn-61e7af4bb97d.nnue");
+            assert_eq!(
+                networks[1]["network_file"],
+                "builtin-stockfish19-lite-61e7af4bb97d.nnue"
+            );
             assert_eq!(networks[1]["embedded_in_engine"], true);
             assert_ne!(networks[0]["sha256"], networks[1]["sha256"]);
+            let (lite_compatible, _, lite_schema, lite_bytes) =
+                classify_nnue_header(SF19_NNUE_VERSION, SF19_LITE_NNUE_ARCH_HASH);
+            assert!(lite_compatible);
+            assert_eq!(lite_schema, "stockfish19_lite_smallnet");
+            assert_eq!(lite_bytes, Some(SF19_LITE_NNUE_PAYLOAD_BYTES));
+            assert_eq!(nnue_schema_target(&lite_schema), Some("ultra_lite"));
+            assert_eq!(nnue_schema_target("stockfish19_legacy"), Some("ultra_full"));
             assert_eq!(networks[0]["sha256"].as_str().unwrap().len(), 64);
             assert_eq!(networks[1]["sha256"].as_str().unwrap().len(), 64);
         }
