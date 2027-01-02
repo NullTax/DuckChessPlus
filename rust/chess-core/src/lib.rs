@@ -3159,7 +3159,10 @@ mod native_stockfish {
             loop {
                 let payload = poll_ultra_nnue_audit("ultra_lite").unwrap();
                 let records: serde_json::Value = serde_json::from_str(&payload).unwrap();
-                if records["networks"].as_array().is_some_and(|items| items.len() == 2) {
+                if records["networks"]
+                    .as_array()
+                    .is_some_and(|items| items.len() == 2)
+                {
                     break;
                 }
                 assert!(
