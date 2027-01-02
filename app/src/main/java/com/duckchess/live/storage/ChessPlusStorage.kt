@@ -105,6 +105,8 @@ object ChessPlusStorage {
                 requireWritableDirectory(File(root, "Tracking/position_history"))
                 requireWritableDirectory(File(root, "Tracking/resource_history"))
                 requireWritableDirectory(File(root, "Games"))
+                // Both built-in Ultra NNUE files share this one directory; no mode-specific folders.
+                requireWritableDirectory(File(root, "NNUE"))
                 requireWritableDirectory(File(root, "Diagnostics"))
                 requireWritableDirectory(File(root, "Crash"))
                 val settings = readJson(File(config, SETTINGS_FILE))

@@ -30628,6 +30628,7 @@ pub extern "system" fn Java_com_duckchess_live_chess_RustChessCore_nativeEnsureS
         root.join("Tracking").join("position_history"),
         root.join("Tracking").join("resource_history"),
         root.join("Games"),
+        root.join("NNUE"),
         root.join("Diagnostics"),
         root.join("Crash"),
     ];
